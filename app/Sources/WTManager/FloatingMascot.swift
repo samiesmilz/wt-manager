@@ -321,7 +321,8 @@ final class FloatingMascot {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.title = "wt-manager merge message"
-            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+            // The bubble draws its own shadow; a window shadow would square it off.
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
             p.level = .floating; p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             speech = p
@@ -332,14 +333,18 @@ final class FloatingMascot {
             spoken = speechKey
             speechOrigin = nil
             let host = NSHostingView(rootView: MergeSpeechBanner(store: store, nudge: nudge,
-                compact: true, onReview: openWindow).background(Color(nsColor: .windowBackgroundColor)))
+                compact: true, onReview: openWindow))
+            // The panel is the bubble's size, no more: a fixed box left a
+            // blank rectangle around it.
+            let fit: NSSize = host.fittingSize
             host.sizingOptions = []
-            host.frame = NSRect(origin: .zero, size: speech.frame.size)
+            speech.setContentSize(fit)
+            host.frame = NSRect(origin: .zero, size: fit)
             host.autoresizingMask = [.width, .height]
             speech.contentView = host
         }
         // Keep an unread banner still and readable while the mascot explores.
-        if speechOrigin == nil { speechOrigin = NSPoint(x: panel.frame.maxX + 8, y: panel.frame.minY) }
+        if speechOrigin == nil { speechOrigin = NSPoint(x: panel.frame.maxX - 2, y: panel.frame.minY + 4) }
         let origin = speechOrigin!
         speech.setFrame(FloatingPlacement.frame(origin: origin, size: speech.frame.size,
                         screens: NSScreen.screens.map(\.visibleFrame)), display: true)

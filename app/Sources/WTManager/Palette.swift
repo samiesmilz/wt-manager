@@ -241,12 +241,14 @@ extension Palette {
 struct WTButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, quiet, danger }
     var kind: Kind = .secondary
+    /// The quiet button's size on any kind, for tight places like a bubble.
+    var compact = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let small: Bool = kind == .quiet
+        let small: Bool = kind == .quiet || compact
         let pressed: Bool = configuration.isPressed
         let filled: Bool = kind == .primary || kind == .danger
         return configuration.label
@@ -295,7 +297,9 @@ struct WTButtonStyle: ButtonStyle {
 }
 
 extension ButtonStyle where Self == WTButtonStyle {
-    static func wt(_ kind: WTButtonStyle.Kind) -> WTButtonStyle { WTButtonStyle(kind: kind) }
+    static func wt(_ kind: WTButtonStyle.Kind, compact: Bool = false) -> WTButtonStyle {
+        WTButtonStyle(kind: kind, compact: compact)
+    }
 }
 
 /// An uppercase group label, as above every card in the design.

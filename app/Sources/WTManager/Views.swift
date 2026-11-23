@@ -250,25 +250,56 @@ struct MergeSpeechBanner: View {
             }
         }
     }
+    /// The mascot's speech bubble on the desktop: a white card with a tail
+    /// toward the character, the folder named, one clear action.
     private var compactBody: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if !compact { WityView(store: store, height: 32).accessibilityHidden(true) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: "PR #\(nudge.number) merged").font(.system(size: 12, weight: .semibold))
-                Text(message).font(.system(size: 11)).lineLimit(compact ? 3 : nil).help(message).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Review checkout") { store.preview(Store.Action(kind: .reap, paths: nudge.paths)); onReview?() }
-                        .buttonStyle(.wt(.quiet)).disabled(store.busy || store.plan != nil)
-                    if let row = LinkedPRSummary.groups(store.envelope?.worktrees ?? []).first(where: { $0.id == nudge.id }),
-                       let url = row.webURL {
-                        Link("Open PR", destination: url).controlSize(.small)
-                    }
-                    Button("Dismiss") { store.dismissMerge(nudge.id) }.buttonStyle(.wt(.quiet))
+        let folder: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
+        let size: String = nudge.occupiedKb.map { $0 > 0 ? " · " + Store.human($0) : "" } ?? ""
+        let pr: URL? = LinkedPRSummary.groups(store.envelope?.worktrees ?? []).first(where: { $0.id == nudge.id })?.webURL
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "arrow.triangle.merge").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.agentInk).frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "PR #\(nudge.number) merged").font(.system(size: 13, weight: .semibold))
+                    Text(folder + size).font(.system(size: 12, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle).help(folder)
+                    Text(nudge.repo + (nudge.blocked ? " · has local work, so review it first"
+                                                     : " · its folder can go now"))
+                        .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button { store.dismissMerge(nudge.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.muted).frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss").help("Dismiss")
+            }
+            HStack(spacing: 8) {
+                Button("Review") { store.preview(Store.Action(kind: .reap, paths: nudge.paths)); onReview?() }
+                    .buttonStyle(.wt(.primary, compact: true)).disabled(store.busy || store.plan != nil)
+                if let pr {
+                    Button("Open PR") { NSWorkspace.shared.open(pr) }.buttonStyle(.wt(.quiet))
                 }
             }
-            Spacer(minLength: 0)
+            .padding(.leading, 28)
         }
-        .modifier(BannerCard(tint: Palette.brand, outer: compact ? 0 : 20))
+        .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 12)
+        .frame(width: 288, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.line, lineWidth: 1))
+        // The tail, on the side the character stands.
+        .overlay(alignment: .bottomLeading) {
+            BubbleTail().fill(Palette.cardFill)
+                .overlay(BubbleTail(open: true).stroke(Palette.line, lineWidth: 1))
+                .frame(width: 9, height: 16)
+                .offset(x: -8, y: -18)
+        }
+        .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 16)
+        .shadow(color: Color.black.opacity(0.16), radius: 9, y: 4)
         .accessibilityElement(children: .contain)
     }
     private var message: String {
@@ -444,5 +475,19 @@ struct MenuSummary: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(width: 280, alignment: .leading)
+    }
+}
+
+/// The bubble's tail: a small wedge pointing left. `open` leaves the side that
+/// meets the card unstroked, so the border runs round bubble and tail as one.
+struct BubbleTail: Shape {
+    var open = false
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.maxX + 1, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.midY))
+        p.addLine(to: CGPoint(x: r.maxX + 1, y: r.maxY))
+        if !open { p.closeSubpath() }
+        return p
     }
 }
