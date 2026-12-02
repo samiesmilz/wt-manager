@@ -16,11 +16,7 @@ enum SettingKey {
 /// two rankings of it are not.
 @MainActor
 final class Store: ObservableObject {
-    @Published private(set) var envelope: Envelope? {
-        didSet { rebuildLocationCache() }
-    }
-    private var cachedParentCounts: [String: Int] = [:]
-    private var cachedLocations: [(id: String, count: Int)] = []
+    @Published private(set) var envelope: Envelope?
     @Published private(set) var error: String?
     @Published private(set) var busy = false
     /// What it is doing right now, so a slow pass reads as work rather than as
@@ -46,7 +42,6 @@ final class Store: ObservableObject {
     @Published var completion: Plan?
     @Published private(set) var scanProgress: Engine.Progress?
     @Published var history = CleanupHistory()
-    @Published var celebration: UUID?
     @Published var prLifecycle = PRLifecycle()
     @AppStorage("wtmanager.mergeNudges") var mergeNudges = true
     private let prLifecycleKey = "wtmanager.prLifecycle.v1"
@@ -57,7 +52,6 @@ final class Store: ObservableObject {
     func dismissReview(_ id: String) { prLifecycle.dismissReview(id); savePRLifecycle() }
     let updates = UpdateChecker()
     @AppStorage("wtmanager.automaticUpdates") var automaticUpdates = false
-    @AppStorage("wtmanager.celebrations") var celebrationsEnabled = true
     @AppStorage("wtmanager.dismissedUpdate") var dismissedUpdate = ""
     private let historyKey = "wtmanager.cleanupHistory.v1"
     func saveHistory() {
@@ -114,7 +108,7 @@ final class Store: ObservableObject {
     /// ⌘F. The filter lives on the folder list, so asking for it there.
     func focusTheFilter() { page = .folders; focusFilter += 1 }
 
-    enum Page { case folders, locations, running, compare, kept, mascots }
+    enum Page { case folders, running, kept, mascots }
     /// The sidebar's third filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
@@ -126,61 +120,11 @@ final class Store: ObservableObject {
     }
     var leftovers: [Leftover] { envelope?.leftovers ?? [] }
     @Published var page: Page = .folders
-    /// The sidebar's filters: one verdict (`safe`, `busy`, `unsaved`, `kept`)
-    /// and one location, each nil for all.
+    /// The sidebar's verdict filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
     @Published var verdictFilter: String?
-    @Published var locationFilter: String?
 
     /// Every worktree folder the engine judged, main checkouts excluded.
     var folderRows: [Worktree] { (envelope?.worktrees ?? []).filter { $0.folder != nil } }
-
-    static let elsewhere = "Elsewhere"
-
-    /// Precomputed once per envelope change so `location(of:)` is O(1).
-    private func rebuildLocationCache() {
-        var parents: [String: Int] = [:]
-        for w in folderRows { parents[Self.parent(w), default: 0] += 1 }
-        cachedParentCounts = parents
-        var counts: [String: Int] = [:]
-        for (parent, count) in parents {
-            counts[count > 1 ? parent : Self.elsewhere, default: 0] += count
-        }
-        cachedLocations = counts.map { (id: $0.key, count: $0.value) }
-            .sorted { a, b in
-                if (a.id == Self.elsewhere) != (b.id == Self.elsewhere) { return b.id == Self.elsewhere }
-                return a.count != b.count ? a.count > b.count : a.id < b.id
-            }
-    }
-
-    func location(of w: Worktree) -> String {
-        let parent = Self.parent(w)
-        return (cachedParentCounts[parent] ?? 0) > 1 ? parent : Self.elsewhere
-    }
-
-    static func parent(_ w: Worktree) -> String {
-        let home = NSHomeDirectory()
-        let p = (w.path as NSString).deletingLastPathComponent
-        return p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p
-    }
-
-    /// The places folders live, fullest first, "Elsewhere" last.
-    var locations: [(id: String, count: Int)] { cachedLocations }
-
-    /// A location's short name: its folder, with as much of the way to it as
-    /// it takes to tell it apart from another of the same name.
-    func locationLabel(_ id: String) -> String {
-        guard id != Self.elsewhere else { return id }
-        let parts = id.split(separator: "/").map(String.init)
-        // Claude Code's `<repo>/.claude/worktrees`: the repo is the name.
-        if parts.count >= 3, parts[parts.count - 1] == "worktrees", parts[parts.count - 2] == ".claude" {
-            return parts[parts.count - 3]
-        }
-        let others = locations.map(\.id).filter { $0 != id && $0 != Self.elsewhere }
-            .map { $0.split(separator: "/").map(String.init) }
-        var n = 1
-        while n < parts.count, others.contains(where: { Array($0.suffix(n)) == Array(parts.suffix(n)) }) { n += 1 }
-        return parts.suffix(n).joined(separator: "/")
-    }
 
     /// Folders that held worktrees and are empty now, as the last scan saw
     /// them, less any removed since.
@@ -202,10 +146,8 @@ final class Store: ObservableObject {
         envelope?.emptyLocations.removeAll { gone.contains($0) }
     }
 
-    /// Search and location: what a verdict count in the sidebar counts over.
-    func inScope(_ w: Worktree) -> Bool {
-        passes(w) && (locationFilter == nil || location(of: w) == locationFilter)
-    }
+    /// Search filter: what a verdict count in the sidebar counts over.
+    func inScope(_ w: Worktree) -> Bool { passes(w) }
 
     let mascot: Mascot?
     private let engine = Engine()
@@ -327,10 +269,6 @@ final class Store: ObservableObject {
                 }
                 if env.measuredDisk {
                     self.disk = (env.totalKb, env.reclaimKb)
-                    if env.notices.isEmpty {
-                        self.history.measure(roots: env.roots, totalKb: env.totalKb, rebuildableKb: env.reclaimKb)
-                        self.saveHistory()
-                    }
                     var sizes: [String: (size: Int, reclaim: Int)] = [:]
                     for w in env.worktrees { sizes[w.path] = (w.sizeKb, w.reclaimKb) }
                     self.lastSizes = sizes
@@ -382,10 +320,6 @@ final class Store: ObservableObject {
     }
 
 
-    /// The Design compare page's state. Here so the pair on screen survives
-    /// a visit to another page.
-    let compare = CompareModel()
-
     // MARK: - running
 
     /// What is listening right now. Read on its own channel, so it never
@@ -408,7 +342,7 @@ final class Store: ObservableObject {
     }
 
     func refreshRunning() {
-        guard !readingRunning, !runningIsFixture else { return }
+        guard !readingRunning else { return }
         readingRunning = true
         engine.live(["--json", "ports"]) { [weak self] result in
             guard let self else { return }
@@ -448,55 +382,6 @@ final class Store: ObservableObject {
             }
             self.refreshRunning()
         }
-    }
-
-    /// Hand the store a running list directly, for rendering without an engine.
-    /// After this the live read is off: a fixture must not be replaced by
-    /// whatever happens to be listening on the machine drawing it.
-    func load(running env: RunningEnvelope) { running = env; runningIsFixture = true }
-    private var runningIsFixture = false
-
-    /// Hand the store an envelope directly, for rendering without an engine.
-    func load(_ env: Envelope) {
-        envelope = env
-        if env.measuredDisk { disk = (env.totalKb, env.reclaimKb) }
-    }
-
-    /// A plan for the snapshot: two worktrees in, one .env set aside, one kept out.
-    static func samplePlan() -> Plan? {
-        // A raw literal: the JSON's own \n escapes must reach the decoder as
-        // escapes, and an ordinary multi-line literal turns them into newlines.
-        let json = #"""
-        {"kind":"reap","text":"skip web/feat/keys (2 unpushed — --force overrides)\n  web   feat/campaign-cards   merged 1.2G\n           keeping .env.local — set aside first\n  mobile   fix/badge-bob   empty 640M\n\n2 worktrees, 1.8G\ndry run — add --yes to remove them\n",
-         "paths":["/Users/me/worktrees/web/feat-campaign-cards","/Users/me/worktrees/mobile/fix-badge-bob"],
-         "plan":"abc123","count":2,"kb":1887436,
-         "skipped":[{"path":"/Users/me/worktrees/web/feat-keys","repo":"web","name":"feat/keys","why":"2 unpushed","override":"--force"}],
-         "precious":{"/Users/me/worktrees/web/feat-campaign-cards":[".env.local"]},
-         "kept_in":"/Users/me/.local/share/wt-manager/kept","keeps_unknown":true,
-         "unknown":{"/Users/me/worktrees/mobile/fix-badge-bob":[".wt-ports","notes.txt"]}}
-        """#
-        let r: PlanResult
-        do { r = try JSONDecoder().decode(PlanResult.self, from: Data(json.utf8)) }
-        catch { print("sample plan:", error); print(json); return nil }
-        var p = Plan(action: Action(kind: .reap))
-        p.preview = r
-        p.stage = .reviewing
-        return p
-    }
-
-    /// The same plan at another stage, so every state of the sheet can be
-    /// rendered offscreen. The working and finished states used to be visible
-    /// only by actually deleting something, which is why one of them was a
-    /// 500pt box with one line in it for as long as it was.
-    static func samplePlan(_ stage: Plan.Stage, progress: Engine.Progress? = nil) -> Plan? {
-        guard var p = samplePlan() else { return nil }
-        p.stage = stage
-        p.progress = progress
-        p.since = Date().addingTimeInterval(-48)
-        if stage == .done {
-            p.result = decodePlan(#"{"kind":"reap","text":"removed web/feat/campaign-cards\nremoved mobile/fix/badge-bob\n\n2 removed, 1.8G returned\n","paths":[],"plan":"abc123","done":true,"removed":2,"freed_kb":1887436,"completed_paths":["/demo/web/feat/campaign-cards","/demo/mobile/fix/badge-bob"]}"#)
-        }
-        return p
     }
 
     /// The id that means "not one of ours".
@@ -632,12 +517,11 @@ final class Store: ObservableObject {
     func show(_ w: Worktree) {
         query = ""
         verdictFilter = nil
-        locationFilter = nil
         page = .folders
         focusPath = w.path
     }
 
-    var filtering: Bool { !query.isEmpty || verdictFilter != nil || locationFilter != nil || madeByFilter != nil }
+    var filtering: Bool { !query.isEmpty || verdictFilter != nil || madeByFilter != nil }
 
     /// The search field: one rule for the page and the status bar's "N shown".
     func passes(_ w: Worktree) -> Bool {
@@ -997,16 +881,12 @@ extension Store {
                 self.completion = p
                 if self.history.reward(id: p.id, done: r.done, completed: r.completedPaths.count, freedKb: r.freedKb) {
                     self.saveHistory()
-                    if self.celebrationsEnabled && r.failed == 0 {
-                        self.celebration = p.id
-                        let cheer = r.freedKb > 0 ? Face.cheer(freedKb: r.freedKb) : nil
+                    if r.failed == 0, r.freedKb > 0 {
+                        let cheer = Face.cheer(freedKb: r.freedKb)
                         self.cheer = cheer
-                        let rewardID = p.id
                         Task { @MainActor [weak self] in
-                            try? await Task.sleep(nanoseconds: 2_800_000_000)
-                            if self?.celebration == rewardID { self?.celebration = nil }
-                            try? await Task.sleep(nanoseconds: 5_200_000_000)
-                            if let cheer, self?.cheer?.meaning == cheer.meaning { self?.cheer = nil }
+                            try? await Task.sleep(nanoseconds: 6_000_000_000)
+                            if self?.cheer?.meaning == cheer.meaning { self?.cheer = nil }
                         }
                     }
                 }
@@ -1094,8 +974,6 @@ extension Store {
         engine.noteReclaim(disk?.reclaim ?? 0)
         return true
     }
-
-    static func decodePlanForSnapshot(_ text: String) -> PlanResult? { decodePlan(text) }
 
     private static func decodePlan(_ text: String) -> PlanResult? {
         // The engine emits one JSON line. Parse that line independently of

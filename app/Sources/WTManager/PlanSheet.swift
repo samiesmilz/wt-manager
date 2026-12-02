@@ -83,9 +83,6 @@ struct PlanSheet: View {
         }
         .frame(width: sheetWidth, height: height)
         .background(Palette.ground)
-        .overlay { if plan.stage == .done, let id = store.celebration {
-            PixelCelebration(origin: UnitPoint(x: 0.14, y: 0.3)).id(id).allowsHitTesting(false)
-        } }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: plan.stage)
         .onAppear { remember() }
         .onChange(of: plan.stage) { stage in

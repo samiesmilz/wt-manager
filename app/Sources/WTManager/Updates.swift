@@ -16,10 +16,6 @@ final class UpdateChecker: ObservableObject {
             release = try? JSONDecoder().decode(PublishedRelease.self, from: data)
         }
     }
-    /// Read-only render fixture; it never changes persisted update state.
-    func loadSnapshotRelease(_ data: Data) {
-        release = try? JSONDecoder().decode(PublishedRelease.self, from: data)
-    }
     var availableURL: URL? { release?.updateURL(current: Self.currentVersion) }
     func check(manual: Bool = false) {
         if manual { showStatus = true }

@@ -156,9 +156,6 @@ struct MascotsView: View {
                 Hairline().padding(.horizontal, 14)
                 toggleRow("Merged pull requests", "It says so when a branch you have checked out lands.",
                           $store.mergeNudges)
-                Hairline().padding(.horizontal, 14)
-                toggleRow("Celebrate a cleanup", "Pixel sparks and a proud face when space comes back.",
-                          $store.celebrationsEnabled)
             }
         }
     }

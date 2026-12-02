@@ -10,21 +10,13 @@ import WTManagerKit
 /// owns, so the whole thing is continuous by construction.
 struct RootView: View {
     @ObservedObject var store: Store
-    /// Offscreen only: which worktree row to render expanded.
-    var openRow: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let compactBelow: CGFloat = 780
     @State private var width: CGFloat = 1000
-    /// Offscreen only: render the narrow layout whatever the width.
-    var forceCompact: Bool? = nil
 
     var body: some View {
-        // Below `compactBelow` the rail folds into a strip of chips under the
-        // header. The width is read from behind, not with a reader around the
-        // window's content: a reader has no height of its own, and the window
-        // sizes itself from what its content asks for.
-        let compact: Bool = forceCompact ?? (width < RootView.compactBelow)
+        let compact: Bool = width < RootView.compactBelow
         return HStack(spacing: 0) {
             if !compact {
                 Sidebar(store: store)
@@ -44,7 +36,6 @@ struct RootView: View {
         // and the overflow is clipped at both edges rather than scrolled.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: store.completion?.id)
-        .overlay { if let id = store.celebration, store.plan == nil { PixelCelebration().id(id).allowsHitTesting(false) } }
         .tint(Palette.action)
         .preferredColorScheme(store.colorScheme)
         .sheet(item: Binding(get: { store.planHidden ? nil : store.plan },
@@ -98,10 +89,8 @@ struct RootView: View {
             FirstRun(store: store)
         } else {
             switch store.page {
-            case .folders: FoldersView(store: store, open: openRow ?? store.focusPath)
-            case .locations: LocationsView(store: store)
+            case .folders: FoldersView(store: store, open: store.focusPath)
             case .running: RunningView(store: store)
-            case .compare: DesignCompareView(store: store)
             case .kept: KeptFilesView()
             case .mascots: MascotsView(store: store)
             }
@@ -139,23 +128,13 @@ struct Sidebar: View {
 
             let ready = store.envelope != nil && !store.unconfigured
             entry("Folders", "folder", ready && !store.folderRows.isEmpty ? "\(store.folderRows.count)" : nil,
-                  tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil && store.locationFilter == nil) {
+                  tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil) {
                 store.page = .folders
                 store.verdictFilter = nil
-                store.locationFilter = nil
-            }
-            entry("Locations", "mappin.and.ellipse", ready && !store.locations.isEmpty ? "\(store.locations.count)" : nil,
-                  tint: Palette.status("trunk"),
-                  on: store.page == .locations || (store.page == .folders && store.locationFilter != nil)) {
-                store.locationFilter = nil
-                store.page = .locations
             }
             entry("Running", "dot.radiowaves.left.and.right", store.runningCount > 0 ? "\(store.runningCount)" : nil,
                   tint: Palette.reclaim, on: store.page == .running) {
                 store.page = .running
-            }
-            entry("Design compare", "rectangle.split.2x1", nil, tint: Palette.muted, on: store.page == .compare) {
-                store.page = .compare
             }
             entry("Kept files", "archivebox", nil, tint: Palette.muted, on: store.page == .kept) {
                 store.page = .kept
@@ -171,7 +150,7 @@ struct Sidebar: View {
                         ForEach(FoldersView.Verdict.allCases, id: \.self) { v in
                             // Empty leftover folders are safe by definition.
                             let n = scoped.filter { $0.folder?.verdict == v.rawValue }.count
-                                + (v == .safe && store.locationFilter == nil && store.query.isEmpty
+                                + (v == .safe && store.query.isEmpty
                                    ? store.emptyLocations.count : 0)
                             let on = store.page == .folders && store.verdictFilter == v.rawValue
                             if n > 0 || on {
@@ -282,36 +261,6 @@ struct Sidebar: View {
     }
 }
 
-/// A small bitmap alphabet, drawn on whole cells like the app's mascot.
-struct PixelWordmark: View {
-    private let glyphs: [Character: [String]] = [
-        "w": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-        "t": ["00100", "00100", "11111", "00100", "00100", "00100", "00011"],
-        "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
-        "m": ["00000", "00000", "11011", "10101", "10101", "10101", "10101"],
-        "a": ["00000", "00000", "01110", "00001", "01111", "10001", "01111"],
-        "n": ["00000", "00000", "11110", "10001", "10001", "10001", "10001"],
-        "g": ["00000", "01111", "10001", "10001", "01111", "00001", "01110"],
-        "e": ["00000", "00000", "01110", "10001", "11111", "10000", "01111"],
-        "r": ["00000", "00000", "10110", "11001", "10000", "10000", "10000"],
-    ]
-    var body: some View {
-        Canvas { context, _ in
-            for (i, character) in "wt-manager".enumerated() {
-                for (y, row) in (glyphs[character] ?? []).enumerated() {
-                    for (x, pixel) in row.enumerated() where pixel == "1" {
-                        let rect = CGRect(x: (i * 6 + x) * 2, y: y * 2, width: 2, height: 2)
-                        context.fill(Path(rect), with: .color(i < 3 ? Palette.mascot : .primary))
-                    }
-                }
-            }
-        }
-        .frame(width: 118, height: 14)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("wt-manager")
-    }
-}
-
 // MARK: - header
 
 struct Header: View {
@@ -375,12 +324,7 @@ struct Header: View {
         guard let env = store.envelope else {
             return store.phase == "measuring disk" ? "Measuring disk…" : "Reading your repos…"
         }
-        if store.page == .locations {
-            let places = Set(store.folderRows.map(store.location(of:))).count
-            if places > 0 { return Store.count(places, "place") + (places == 1 ? " holds" : " hold") + " your worktrees" }
-        }
         if store.page == .running, let running = store.running { return running.headline }
-        if store.page == .compare { return "A design beside the running page" }
         return env.headline
     }
 

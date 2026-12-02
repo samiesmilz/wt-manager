@@ -93,9 +93,6 @@ struct SettingsSheet: View {
                       "At most once a day, in Notification Center", isOn: $store.diskNotifications)
                 .disabled(!store.systemNotifications)
             Hairline()
-            switchRow("Celebrate a cleanup",
-                      "Pixel sparks; off with Reduce Motion", isOn: $store.celebrationsEnabled)
-            Hairline()
             switchRow("Check for updates automatically",
                       "Updates are announced, never installed for you", isOn: $store.automaticUpdates)
         }

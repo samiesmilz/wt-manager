@@ -12,8 +12,6 @@ import WTManagerKit
 /// called safe here is one the button removes.
 struct FoldersView: View {
     @ObservedObject var store: Store
-    /// The window scrolls; the snapshot draws the whole page at once.
-    var scrolls = true
     /// The folders ticked for one delete, by path.
     @State var selected: Set<String> = []
     /// The verdict picked in the sidebar, if any.
@@ -146,31 +144,25 @@ struct FoldersView: View {
         let rows = allRows
         VStack(spacing: 0) {
             header(rows.filter(searched))
-            if scrolls {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        // No stack spacing under the anchor: it added a gap
-                        // above the first card that nothing else had.
-                        VStack(spacing: 0) {
-                            Color.clear.frame(height: 0).id(Self.top)
-                            content(rows)
-                        }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // No stack spacing under the anchor: it added a gap
+                    // above the first card that nothing else had.
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: 0).id(Self.top)
+                        content(rows)
                     }
-                        .safeAreaInset(edge: .bottom) { if !selected.isEmpty { selectionBar(rows) } }
-                        // Another page asked for this folder: open it and
-                        // bring it into view, then let go of the request.
-                        .onAppear { reveal(store.focusPath, proxy) }
-                        .onChange(of: store.focusPath) { reveal($0, proxy) }
-                        // A filter from the sidebar shortens the list. Left
-                        // where it was scrolled, the page showed the space
-                        // below two folders: blank, as if the place were empty.
-                        .onChange(of: store.locationFilter) { _ in proxy.scrollTo(Self.top, anchor: .top) }
-                        .onChange(of: store.verdictFilter) { _ in proxy.scrollTo(Self.top, anchor: .top) }
-                        .onChange(of: store.query) { _ in proxy.scrollTo(Self.top, anchor: .top) }
                 }
-            } else {
-                if !selected.isEmpty { selectionBar(rows) }
-                content(rows)
+                .safeAreaInset(edge: .bottom) { if !selected.isEmpty { selectionBar(rows) } }
+                // Another page asked for this folder: open it and
+                // bring it into view, then let go of the request.
+                .onAppear { reveal(store.focusPath, proxy) }
+                .onChange(of: store.focusPath) { reveal($0, proxy) }
+                // A filter from the sidebar shortens the list. Left
+                // where it was scrolled, the page showed the space
+                // below two folders: blank, as if the place were empty.
+                .onChange(of: store.verdictFilter) { _ in proxy.scrollTo(Self.top, anchor: .top) }
+                .onChange(of: store.query) { _ in proxy.scrollTo(Self.top, anchor: .top) }
             }
         }
         // A folder that went, by this page or any other, is no longer ticked.
@@ -191,25 +183,9 @@ struct FoldersView: View {
     /// scroll.
     private func header(_ rows: [Row]) -> some View {
         let safe = rows.filter { $0.verdict == .safe }
-        // Every checkout's caches, main ones included, unless the sidebar
-        // narrowed the page to one place: then that place's folders.
-        let caches = store.locationFilter == nil && store.query.isEmpty
+        let caches = store.query.isEmpty
             ? store.cacheCandidates : rows.map(\.worktree).filter { $0.reclaimKb > 0 }
         return VStack(alignment: .leading, spacing: 10) {
-            if store.locationFilter != nil {
-                // The way back to the place list, where this one was opened.
-                Button { store.locationFilter = nil; store.page = .locations } label: {
-                    Label("All locations", systemImage: "chevron.left")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.plain).foregroundStyle(Palette.ink(Palette.status("trunk")))
-                .padding(.bottom, -4)
-            }
-            if store.locationFilter != nil {
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1).truncationMode(.head)
-            }
             if let e = store.error { errorCard(e) }
             if let note = store.commandNote {
                 HStack(spacing: 8) {
@@ -305,33 +281,13 @@ struct FoldersView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// The place picked in the sidebar, or the page's own name.
-    private var title: String {
-        guard let l = store.locationFilter else { return "Folders" }
-        return store.locationLabel(l)
-    }
-
-    /// What exists only here, in colour, and a way in: it opens the folders
-    /// holding that work. Before the disk is measured, a word saying so.
+    /// Before the disk is measured, a word saying so.
     @ViewBuilder
     private func chips(_ rows: [Row]) -> some View {
-        let commits = rows.reduce(0) { $0 + max($1.worktree.atRisk, 0) }
-        let unsaved = rows.filter { $0.verdict == .unsaved }.count
         if store.disk == nil && store.envelope != nil {
             HStack(spacing: 7) {
-                if store.disk == nil, store.envelope != nil {
-                    chip(store.phase == "measuring disk" ? "measuring disk…" : "disk not measured yet",
-                         "internaldrive", Palette.status("empty"))
-                }
-                if commits < 0 {
-                    Button { store.verdictFilter = only == .unsaved ? nil : FoldersView.Verdict.unsaved.rawValue } label: {
-                        chip(Store.count(commits, "commit") + " only here"
-                             + (unsaved > 0 ? " · " + Store.count(unsaved, "folder") : ""),
-                             "arrow.up.circle", Palette.risk)
-                    }
-                    .buttonStyle(RowButtonStyle(radius: 12))
-                    .help("Show the folders holding work that is on no remote")
-                }
+                chip(store.phase == "measuring disk" ? "measuring disk…" : "disk not measured yet",
+                     "internaldrive", Palette.status("empty"))
             }
         }
     }
@@ -470,8 +426,7 @@ struct FoldersView: View {
                 HStack(spacing: 6) {
                     Text("No folders match.").foregroundStyle(Palette.muted)
                     Button("Clear the filters") {
-                        store.query = ""; store.verdictFilter = nil
-                        store.locationFilter = nil; store.madeByFilter = nil
+                        store.query = ""; store.verdictFilter = nil; store.madeByFilter = nil
                     }
                         .buttonStyle(.link)
                 }
@@ -490,6 +445,9 @@ struct FoldersView: View {
                 Text("Main checkouts are not listed: they are the repos themselves, and git never deletes one.")
                     .font(.system(size: 11)).foregroundStyle(Palette.muted)
             }
+            if only == nil, store.query.isEmpty, !store.leftovers.isEmpty {
+                LeftoversCard(store: store, items: store.leftovers)
+            }
         }
         .padding(.horizontal, 28).padding(.top, 12).padding(.bottom, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -502,7 +460,7 @@ struct FoldersView: View {
     /// Empty folders left where worktrees were, when the page is showing
     /// what is safe: all of it, or the safe filter, with no narrower search.
     private var shownEmpties: [String] {
-        guard only == nil || only == .safe, store.locationFilter == nil, store.query.isEmpty else { return [] }
+        guard only == nil || only == .safe, store.query.isEmpty else { return [] }
         return store.emptyLocations
     }
 
@@ -635,10 +593,6 @@ struct FoldersView: View {
             && (parent as NSString).lastPathComponent == ".claude"
         let repo = ((parent as NSString).deletingLastPathComponent as NSString).lastPathComponent
         let named = Text(g.elsewhere ? g.id : agentHome ? repo : name).fontWeight(.semibold).lineLimit(1)
-        // The whole way, then only its last step, then the name alone. Cut
-        // with an ellipsis, the way shrank to a stray dot beside the name.
-        let near = (parent as NSString).lastPathComponent
-        _ = near
         return named.truncationMode(.middle)
         .font(.system(size: 15))
         .help(g.elsewhere ? "Folders that sit alone in their parent" : g.id)

@@ -383,9 +383,9 @@ struct ChipBar: View {
     private var chips: [Chip] {
         var out: [Chip] = []
         let rows: [Worktree] = store.folderRows
-        let plain: Bool = store.page == .folders && store.verdictFilter == nil && store.locationFilter == nil
+        let plain: Bool = store.page == .folders && store.verdictFilter == nil
         out.append(Chip(title: "All \(rows.count)", dot: nil, on: plain) {
-            store.page = .folders; store.verdictFilter = nil; store.locationFilter = nil
+            store.page = .folders; store.verdictFilter = nil
         })
         for v in FoldersView.Verdict.allCases {
             let n: Int = rows.filter { $0.folder?.verdict == v.rawValue }.count
@@ -398,13 +398,9 @@ struct ChipBar: View {
                 store.verdictFilter = on ? nil : v.rawValue
             })
         }
-        out.append(Chip(title: "Locations", dot: nil, on: store.page == .locations) {
-            store.locationFilter = nil; store.page = .locations
-        })
         let live: Int = store.runningCount
         out.append(Chip(title: live > 0 ? "Running \(live)" : "Running", dot: live > 0 ? Palette.reclaim : nil,
                         on: store.page == .running) { store.page = .running })
-        out.append(Chip(title: "Compare", dot: nil, on: store.page == .compare) { store.page = .compare })
         out.append(Chip(title: "Kept files", dot: nil, on: store.page == .kept) { store.page = .kept })
         out.append(Chip(title: "Mascots", dot: nil, on: store.page == .mascots) { store.page = .mascots })
         out.append(Chip(title: "Settings", dot: nil, on: false) { store.showingSettings = true })
@@ -489,5 +485,29 @@ struct BubbleTail: Shape {
         p.addLine(to: CGPoint(x: r.maxX + 1, y: r.maxY))
         if !open { p.closeSubpath() }
         return p
+    }
+}
+
+struct UpdateBanner: View {
+    @ObservedObject var store: Store
+    @ObservedObject var updates: UpdateChecker
+    var body: some View {
+        if let url = updates.availableURL, let release = updates.release,
+           (release.tagName != store.dismissedUpdate || updates.showStatus) {
+            Banner(tone: .info, symbol: "arrow.up",
+                   title: "wt-manager \(release.tagName) is available",
+                   detail: "Updates are announced, never installed for you",
+                   onDismiss: { store.dismissedUpdate = release.tagName; updates.showStatus = false }) {
+                Button("Release notes") { NSWorkspace.shared.open(url) }
+            }
+        } else if updates.showStatus {
+            HStack(spacing: 10) {
+                if updates.checking { ProgressView().controlSize(.small) }
+                Text(updates.status).font(.system(size: 11))
+                Spacer(minLength: 4)
+                Button { updates.showStatus = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss update check status")
+            }.padding(.horizontal, 20).padding(.vertical, 10)
+        }
     }
 }
