@@ -1304,9 +1304,9 @@ def fetch_prs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Tuple[Dict[str, P
         _set_forge_incomplete(gitdir, "repo not visible to signed-in GitHub accounts")
         return {}, Counter(), Counter(), 0
 
-    # Salted with `open:v2:` so cache files written before review fields and
-    # `headRefOid` existed are never decoded as if those fields were empty.
-    key = hashlib.sha1(("open:v2:" + (origin or workdir)).encode()).hexdigest()[:16]
+    # Salted with `open:v3:` so cache files written before review fields and
+    # per-reviewed-PR commit timestamps existed are never misdecoded.
+    key = hashlib.sha1(("open:v3:" + (origin or workdir)).encode()).hexdigest()[:16]
     ck = cache_dir() / f"pr-{key}.json"
     if ttl > 0 and ck.exists() and (time.time() - ck.stat().st_mtime) < ttl:
         try:
@@ -1326,10 +1326,14 @@ def fetch_prs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Tuple[Dict[str, P
         except Exception:
             pass
 
+    # Do NOT request `commits` on the 100-PR list: `gh` expands it to
+    # `pullRequests(100) -> commits(100) -> authors(100)` = 1,000,000 nodes,
+    # exceeding GitHub's 500,000 GraphQL node limit. Instead, fetch `commits`
+    # below only for the handful of colleague PRs the viewer has reviewed.
     rc, out, err, acct = gh_json([
         "gh", "pr", "list", "--limit", "100", "--state", "open", "--json",
         "headRefName,headRefOid,baseRefName,number,state,isDraft,statusCheckRollup,"
-        "reviewDecision,url,author,title,latestReviews,reviews,reviewRequests,commits",
+        "reviewDecision,url,author,title,latestReviews,reviews,reviewRequests",
     ], workdir, origin)
     if rc != 0 or not out:
         if expects_forge:
@@ -1353,6 +1357,36 @@ def fetch_prs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Tuple[Dict[str, P
         return {}, Counter(), Counter(), 0
 
     viewer = viewer_for(origin, workdir, acct=acct)
+    if viewer:
+        vlow = viewer.lower()
+        for row in rows:
+            if not isinstance(row, dict) or "commits" in row:
+                continue
+            author = ((row.get("author") or {}).get("login") or "").lower()
+            if not author or author == vlow:
+                continue
+            # Only fetch commit timestamps for colleague PRs this viewer actually reviewed.
+            reviewed_by_me = any(
+                isinstance(rv, dict)
+                and ((rv.get("author") or {}).get("login") or "").lower() == vlow
+                and str(rv.get("state") or "").upper() in SUBMITTED_REVIEW_STATES
+                for bucket in (row.get("reviews") or [], row.get("latestReviews") or [])
+                for rv in bucket
+            )
+            if not reviewed_by_me:
+                continue
+            num = row.get("number")
+            if not isinstance(num, int):
+                continue
+            crc, cout, _, _ = gh_json(["gh", "pr", "view", str(num), "--json", "commits"],
+                                      workdir, origin, timeout=20)
+            if crc == 0 and cout:
+                try:
+                    parsed = json.loads(cout)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("commits"), list):
+                        row["commits"] = parsed["commits"]
+                except json.JSONDecodeError:
+                    pass
     if len(rows) >= 100:
         NOTICES.append(("other", Path(workdir).name, "open PR list capped at 100; some PRs may be missing"))
         _set_forge_incomplete(gitdir, "open PR list capped at 100")
