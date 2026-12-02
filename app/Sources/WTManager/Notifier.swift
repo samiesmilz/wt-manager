@@ -8,22 +8,61 @@ import WTManagerKit
 /// once. Clicking it opens the app; it never deletes anything.
 enum Notifier {
     private static let seenKey = "wtmanager.notifiedMerges"
+    private static let seenReviewKey = "wtmanager.notifiedReviews"
+
+    /// `UNUserNotificationCenter.current()` throws an ObjC exception when the
+    /// executable runs outside an `.app` bundle (e.g. `swift run`, CLI checks).
+    static var center: UNUserNotificationCenter? {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return UNUserNotificationCenter.current()
+    }
 
     static func requestPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        center?.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     static func merged(_ nudge: MergeNudge) {
-        var seen: [String] = UserDefaults.standard.stringArray(forKey: seenKey) ?? []
-        guard !seen.contains(nudge.id) else { return }
-        seen.append(nudge.id)
-        UserDefaults.standard.set(Array(seen.suffix(200)), forKey: seenKey)
+        guard let center else { return }
+        let existing: [String] = UserDefaults.standard.stringArray(forKey: seenKey) ?? []
+        guard !existing.contains(nudge.id) else { return }
 
         let content = UNMutableNotificationContent()
         content.title = "PR #\(nudge.number) merged"
         content.body = nudge.repo + ": its folder can be reviewed for deletion."
         let request = UNNotificationRequest(identifier: "merge-" + nudge.id, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        let id = nudge.id
+        center.add(request) { error in
+            guard error == nil else { return }
+            DispatchQueue.main.async {
+                var seen: [String] = UserDefaults.standard.stringArray(forKey: seenKey) ?? []
+                if !seen.contains(id) {
+                    seen.append(id)
+                    UserDefaults.standard.set(Array(seen.suffix(200)), forKey: seenKey)
+                }
+            }
+        }
+    }
+
+    static func reviewed(_ nudge: ReviewNudge) {
+        guard let center else { return }
+        let existing: [String] = UserDefaults.standard.stringArray(forKey: seenReviewKey) ?? []
+        guard !existing.contains(nudge.id) else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Review submitted on PR #\(nudge.number)"
+        content.body = nudge.repo + ": its review checkout can be reviewed for deletion."
+        let request = UNNotificationRequest(identifier: "review-" + nudge.id, content: content, trigger: nil)
+        let id = nudge.id
+        center.add(request) { error in
+            guard error == nil else { return }
+            DispatchQueue.main.async {
+                var seen: [String] = UserDefaults.standard.stringArray(forKey: seenReviewKey) ?? []
+                if !seen.contains(id) {
+                    seen.append(id)
+                    UserDefaults.standard.set(Array(seen.suffix(200)), forKey: seenReviewKey)
+                }
+            }
+        }
     }
 }
 
@@ -43,15 +82,18 @@ extension Notifier {
 
     /// At most once a day, and only when there is something to do about it.
     static func diskNearlyFull(used: Double, freeable: String?) {
+        guard let center else { return }
         let last: Double = UserDefaults.standard.double(forKey: diskKey)
         guard Date().timeIntervalSince1970 - last > 86400 else { return }
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: diskKey)
         let content = UNMutableNotificationContent()
         content.title = "Your disk is \(Int((used * 100).rounded()))% full"
         content.body = freeable.map { "wt-manager could free " + $0 + " from worktree folders and caches." }
             ?? "Open wt-manager to see what your worktree folders hold."
         let request = UNNotificationRequest(identifier: "disk-full", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        center.add(request) { error in
+            guard error == nil else { return }
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: diskKey)
+        }
     }
 }
 
@@ -68,5 +110,10 @@ extension Store {
     func announceMerges() {
         guard systemNotifications, mergeNudges, !NSApp.isActive else { return }
         for nudge in prLifecycle.pending { Notifier.merged(nudge) }
+    }
+
+    func announceReviews() {
+        guard systemNotifications, mergeNudges, !NSApp.isActive else { return }
+        for nudge in prLifecycle.pendingReviews { Notifier.reviewed(nudge) }
     }
 }

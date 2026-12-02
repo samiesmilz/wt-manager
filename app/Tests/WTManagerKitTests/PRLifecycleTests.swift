@@ -2,9 +2,9 @@ import XCTest
 @testable import WTManagerKit
 
 final class PRLifecycleTests: XCTestCase {
-    private func tree(_ state: String, path: String = "/tmp/pr-checkout", blocked: Bool = false) throws -> Worktree {
+    private func tree(_ state: String, path: String = "/tmp/pr-checkout", blocked: Bool = false, reviewDone: Bool = false) throws -> Worktree {
         let json = """
-        {"repo":"sample","repo_id":"repo","branch":"feature","status":"\(state == "MERGED" ? "merged" : "active")","meaning":"test","path":"\(path)","ahead":0,"behind":0,"dirty":0,"unpushed":0,"age_days":1,"size_kb":100,"reclaim_kb":50,"last_commit":1,"base":"main","base_source":"pr","primary":false,"is_base":false,"solo_log":[],"removal":{"state":"\(blocked ? "blocked" : "ready")","reason":"test"},"pr":{"number":7,"state":"\(state)","draft":false,"checks":"none","review":"none","distinct_failing":[],"endemic":[],"url":"https://github.com/example/repo/pull/7","merged_at":"","author":"me"}}
+        {"repo":"sample","repo_id":"repo","branch":"feature","status":"\(state == "MERGED" ? "merged" : "active")","meaning":"test","path":"\(path)","ahead":0,"behind":0,"dirty":0,"unpushed":0,"age_days":1,"size_kb":100,"reclaim_kb":50,"last_commit":1,"base":"main","base_source":"pr","primary":false,"is_base":false,"solo_log":[],"removal":{"state":"\(blocked ? "blocked" : "ready")","reason":"test"},"pr":{"number":7,"state":"\(state)","draft":false,"checks":"none","review":"none","distinct_failing":[],"endemic":[],"url":"https://github.com/example/repo/pull/7","merged_at":"","author":"me","review_done":\(reviewDone)}}
         """
         return try JSONDecoder().decode(Worktree.self, from: Data(json.utf8))
     }
@@ -84,5 +84,33 @@ final class PRLifecycleTests: XCTestCase {
         tracker.observe([try tree("MERGED"),try tree("OPEN",path:"/tmp/other")])
         XCTAssertTrue(tracker.pending.isEmpty)
         XCTAssertEqual(LinkedPRStats(worktrees:[try tree("MERGED"),try tree("OPEN",path:"/tmp/other")]).unconfirmed,2)
+    }
+
+    func testReviewSubmittedTransitionNudgesOnceAndClearsOnNewPush() throws {
+        // Baseline with review_done already true stays quiet.
+        var baseline = PRLifecycle()
+        baseline.observe([try tree("OPEN", reviewDone: true)])
+        XCTAssertTrue(baseline.pendingReviews.isEmpty)
+
+        // Transition false -> true emits one deduplicated ReviewNudge.
+        var tracker = PRLifecycle()
+        tracker.observe([try tree("OPEN", reviewDone: false)])
+        tracker.observe([try tree("OPEN", reviewDone: true), try tree("OPEN", path: "/tmp/other", reviewDone: true)])
+        XCTAssertEqual(tracker.pendingReviews.count, 1)
+        XCTAssertEqual(tracker.pendingReviews[0].number, 7)
+        XCTAssertEqual(tracker.pendingReviews[0].occupiedKb, 200)
+
+        // Persists across encode/decode and clears if a new push/re-request flips reviewDone back to false.
+        let data = try JSONEncoder().encode(tracker)
+        var restored = try JSONDecoder().decode(PRLifecycle.self, from: data)
+        XCTAssertEqual(restored.pendingReviews.count, 1)
+        restored.observe([try tree("OPEN", reviewDone: false)])
+        XCTAssertTrue(restored.pendingReviews.isEmpty)
+    }
+
+    func testOlderSavedPRLifecycleDecodesWithoutReviewFields() throws {
+        let legacy = #"{"states":{"https://github.com/example/repo/pull/7":"OPEN"},"initialized":true,"pending":[]}"#
+        let decoded = try JSONDecoder().decode(PRLifecycle.self, from: Data(legacy.utf8))
+        XCTAssertTrue(decoded.pendingReviews.isEmpty)
     }
 }

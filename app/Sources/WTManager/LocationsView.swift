@@ -28,30 +28,28 @@ struct LocationsView: View {
             }
     }
 
-    private func share(of place: Place) -> Double {
-        let top: Int = places.map { max($0.kb, 0) }.max() ?? 0
-        return top > 0 ? Double(max(place.kb, 0)) / Double(top) : 0
-    }
-
     var body: some View {
+        let list = places
+        let top = list.map { max($0.kb, 0) }.max() ?? 0
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 CardBox {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Where worktree folders live").font(.system(size: 15, weight: .semibold))
-                        Text(Store.count(places.count, "location") + " · biggest first")
+                        Text(Store.count(list.count, "location") + " · biggest first")
                             .font(.system(size: 12)).foregroundStyle(Palette.muted)
                     }
                     .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-                    if places.isEmpty {
+                    if list.isEmpty {
                         Hairline().padding(.horizontal, 20)
                         Text(store.envelope == nil ? "Reading your repos…" : "No worktree folders yet.")
                             .font(.system(size: 13)).foregroundStyle(Palette.muted)
                             .padding(.horizontal, 20).padding(.vertical, 14)
                     }
-                    ForEach(places) { place in
+                    ForEach(list) { place in
                         Hairline().padding(.horizontal, 20)
-                        PlaceRow(store: store, place: place, share: share(of: place))
+                        PlaceRow(store: store, place: place,
+                                 share: top > 0 ? Double(max(place.kb, 0)) / Double(top) : 0)
                     }
                 }
                 if !store.leftovers.isEmpty { LeftoversCard(store: store, items: store.leftovers) }

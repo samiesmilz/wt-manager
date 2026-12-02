@@ -99,10 +99,10 @@ enum Palette {
                               dark: Color(red: 0.227, green: 0.216, blue: 0.200))
     static let cardFill = dynamic(light: Color(red: 1, green: 1, blue: 1),
                                   dark: Color(red: 0.149, green: 0.141, blue: 0.133))
-    /// The filled button: ink on a light window. On a dark one it stays
-    /// dark enough for the white label the system draws on it.
+    /// The filled button: dark ink on light ground, light ink on dark ground
+    /// so `Palette.onAction` (`#FFFFFF` / `#1C1B19`) always holds high contrast.
     static let action = dynamic(light: Color(red: 0.122, green: 0.114, blue: 0.102),
-                                dark: Color(red: 0.42, green: 0.40, blue: 0.37))
+                                dark: Color(red: 0.925, green: 0.910, blue: 0.882))
     static let rust = dynamic(light: Color(red: 0.659, green: 0.310, blue: 0.133),
                               dark: Color(red: 0.878, green: 0.576, blue: 0.373))
 

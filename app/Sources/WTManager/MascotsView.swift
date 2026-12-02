@@ -9,7 +9,6 @@ import WTManagerKit
 /// scattered through the Appearance menu.
 struct MascotsView: View {
     @ObservedObject var store: Store
-    @ObservedObject private var pulse = Pulse.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -45,15 +44,8 @@ struct MascotsView: View {
         let still = reduceMotion
         return Button { store.figure = figure.id } label: {
             VStack(spacing: 8) {
-                SwiftUI.Group {
-                    if let image = mascot.image(figure: figure.id, gauge: 0,
-                                                eyes: !still && pulse.blinking ? "shut" : "open",
-                                                frame: still ? 0 : pulse.wag, skin: coat, tint: "#3fb27f",
-                                                fitting: 69, detailed: true, showSignal: false) {
-                        Image(nsImage: image).interpolation(.none)
-                    }
-                }
-                .frame(height: 72)
+                AnimatedMascotPortrait(mascot: mascot, figureId: figure.id, coat: coat, still: still)
+                    .frame(height: 72)
                 VStack(spacing: 2) {
                     Text(figure.name).font(.system(size: 12, weight: .semibold))
                     // Two lines' room for every tell, so the cards stay one height.
@@ -211,6 +203,25 @@ struct MascotsView: View {
                 .toggleStyle(.switch).controlSize(.small)
                 .tint(Palette.mascot)
                 .accessibilityLabel(title)
+        }
+    }
+}
+
+/// Isolated pulse observer so the 4.5 Hz animation tick only redraws the
+/// character portraits rather than re-evaluating the entire Mascots page.
+private struct AnimatedMascotPortrait: View {
+    let mascot: Mascot
+    let figureId: String
+    let coat: String
+    let still: Bool
+    @ObservedObject private var pulse = Pulse.shared
+
+    var body: some View {
+        if let image = mascot.image(figure: figureId, gauge: 0,
+                                    eyes: !still && pulse.blinking ? "shut" : "open",
+                                    frame: still ? 0 : pulse.wag, skin: coat, tint: "#3fb27f",
+                                    fitting: 69, detailed: true, showSignal: false) {
+            Image(nsImage: image).interpolation(.none)
         }
     }
 }

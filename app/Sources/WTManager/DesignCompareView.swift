@@ -132,10 +132,18 @@ enum DeviceCapture {
         task.arguments = Array(command.dropFirst())
         let out = Pipe()
         task.standardOutput = out
-        task.standardError = Pipe()
+        // Discard stderr rather than attaching an unread Pipe, which would
+        // deadlock if `simctl` or `adb` writes more than 64 KB to stderr.
+        task.standardError = FileHandle.nullDevice
         do { try task.run() } catch { return (127, Data()) }
-        let killer = DispatchWorkItem { if task.isRunning { task.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        let killer = DispatchWorkItem {
+            guard task.isRunning else { return }
+            task.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: killer)
         let data = out.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         killer.cancel()
@@ -192,14 +200,21 @@ final class CompareModel: ObservableObject {
     }
 
     private static let defaults = UserDefaults.standard
+    private nonisolated static let ciContext = CIContext()
     /// A page a dev server serves, or the screen of a simulator or phone.
     @Published var source: Source = Source(rawValue: defaults.string(forKey: "wtmanager.compare.source") ?? "") ?? .web {
-        didSet { Self.defaults.set(source.rawValue, forKey: "wtmanager.compare.source"); reload() }
+        didSet {
+            if !fixture { Self.defaults.set(source.rawValue, forKey: "wtmanager.compare.source") }
+            reload()
+        }
     }
     @Published private(set) var devices: [CaptureDevice] = []
     @Published private(set) var listingDevices = false
     @Published var deviceID: String = defaults.string(forKey: "wtmanager.compare.device") ?? "" {
-        didSet { Self.defaults.set(deviceID, forKey: "wtmanager.compare.device"); reload() }
+        didSet {
+            if !fixture { Self.defaults.set(deviceID, forKey: "wtmanager.compare.device") }
+            reload()
+        }
     }
     /// A device has no path to tell its screens apart, so the person names
     /// the one in front of them: "checkout", "settings".
@@ -209,10 +224,13 @@ final class CompareModel: ObservableObject {
     /// The width a device pair is drawn and compared at: a phone's, in points.
     static let deviceWidth = 390
     @Published var worktree: String = defaults.string(forKey: "wtmanager.compare.worktree") ?? "" {
-        didSet { Self.defaults.set(worktree, forKey: "wtmanager.compare.worktree"); reload() }
+        didSet {
+            if !fixture { Self.defaults.set(worktree, forKey: "wtmanager.compare.worktree") }
+            reload()
+        }
     }
     @Published var port: Int = defaults.integer(forKey: "wtmanager.compare.port") {
-        didSet { Self.defaults.set(port, forKey: "wtmanager.compare.port") }
+        didSet { if !fixture { Self.defaults.set(port, forKey: "wtmanager.compare.port") } }
     }
     /// What is typed. The pair follows it only when it is committed, so a
     /// half-typed path does not flash through six empty pairs.
@@ -222,10 +240,16 @@ final class CompareModel: ObservableObject {
         let saved = defaults.integer(forKey: "wtmanager.compare.width")
         return ComparePair.widths.contains(saved) ? saved : 390
     }() {
-        didSet { Self.defaults.set(width, forKey: "wtmanager.compare.width"); reload() }
+        didSet {
+            if !fixture { Self.defaults.set(width, forKey: "wtmanager.compare.width") }
+            reload()
+        }
     }
     @Published var mode: Mode = Mode(rawValue: defaults.string(forKey: "wtmanager.compare.mode") ?? "") ?? .sideBySide {
-        didSet { Self.defaults.set(mode.rawValue, forKey: "wtmanager.compare.mode") }
+        didSet {
+            if !fixture { Self.defaults.set(mode.rawValue, forKey: "wtmanager.compare.mode") }
+            if mode == .difference && difference == nil { rediff() }
+        }
     }
     @Published var opacity: Double = 0.5
     /// Where the slider's divide sits, 0...1 from the left.
@@ -234,6 +258,7 @@ final class CompareModel: ObservableObject {
     @Published private(set) var design: NSImage?
     @Published private(set) var capture: NSImage?
     @Published private(set) var difference: NSImage?
+    @Published private(set) var diffFailed = false
     @Published private(set) var capturing = false
     @Published var note: String?
 
@@ -241,12 +266,19 @@ final class CompareModel: ObservableObject {
     /// Set by the snapshot harness: images are handed in and nothing is read
     /// from or written to disk.
     private var fixture = false
+    private var loaded = false
 
-    init() { reload() }
+    init() {}
+
+    func ensureLoaded() {
+        guard !loaded, !fixture else { return }
+        loaded = true
+        reload()
+    }
 
     var pair: ComparePair {
         source == .web ? ComparePair(worktree: worktree, path: path, width: width)
-            : ComparePair(worktree: "device:" + deviceID, path: screen, width: Self.deviceWidth)
+            : ComparePair(worktree: device?.pairOwner ?? ("device:" + deviceID), path: screen, width: Self.deviceWidth)
     }
     /// Whether there is something for a design to sit beside.
     var hasTarget: Bool { source == .web ? !worktree.isEmpty : !deviceID.isEmpty }
@@ -281,11 +313,14 @@ final class CompareModel: ObservableObject {
     /// Read this pair's two images back from disk.
     func reload() {
         guard !fixture else { return }
+        loaded = true
         note = nil
+        difference = nil
+        diffFailed = false
         let pair = self.pair
         design = hasTarget ? NSImage(contentsOf: CompareLibrary.url(.design, for: pair)) : nil
         capture = hasTarget ? NSImage(contentsOf: CompareLibrary.url(.capture, for: pair)) : nil
-        rediff()
+        if mode == .difference { rediff() }
     }
 
     func loadFixture(design: NSImage?, capture: NSImage?, worktree: String, port: Int, path: String, width: Int, mode: Mode) {
@@ -332,7 +367,8 @@ final class CompareModel: ObservableObject {
                 CompareLibrary.store(png, as: .capture, for: pair)
                 if pair == self.pair {
                     self.capture = image
-                    self.rediff()
+                    self.difference = nil
+                    if self.mode == .difference { self.rediff() }
                 }
             }
         }
@@ -351,26 +387,37 @@ final class CompareModel: ObservableObject {
 
     func captureNow() {
         if source == .device { captureDevice(); return }
-        guard !capturing, !worktree.isEmpty, port > 0, let url = pair.url(port: port) else { return }
+        guard !capturing, !worktree.isEmpty, port > 0 else { return }
+        // Commit any edited path *before* deriving the URL so typing a new path
+        // and clicking Capture photographs that new path, not the previous one.
         commitPath()
         let pair = self.pair
+        guard let url = pair.url(port: port) else { return }
         capturing = true
         note = nil
         camera.capture(url, width: width) { [weak self] result in
             guard let self else { return }
-            self.capturing = false
             switch result {
             case .success(let image):
-                guard let png = Self.png(image) else {
-                    self.note = "The capture could not be saved."
-                    return
-                }
-                CompareLibrary.store(png, as: .capture, for: pair)
-                if pair == self.pair {
-                    self.capture = image
-                    self.rediff()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let png = Self.png(image)
+                    if let png { CompareLibrary.store(png, as: .capture, for: pair) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.capturing = false
+                        guard png != nil else {
+                            self.note = "The capture could not be saved."
+                            return
+                        }
+                        if pair == self.pair {
+                            self.capture = image
+                            self.difference = nil
+                            if self.mode == .difference { self.rediff() }
+                        }
+                    }
                 }
             case .failure(let error):
+                self.capturing = false
                 self.note = "Could not capture \(url.absoluteString): \(error.localizedDescription)"
             }
         }
@@ -388,7 +435,8 @@ final class CompareModel: ObservableObject {
         CompareLibrary.store(png, as: .design, for: pair)
         design = image
         note = nil
-        rediff()
+        difference = nil
+        if mode == .difference { rediff() }
         return true
     }
 
@@ -423,13 +471,17 @@ final class CompareModel: ObservableObject {
     }
 
     private func rediff() {
-        guard let design, let capture else { difference = nil; return }
+        guard let design, let capture else { difference = nil; diffFailed = false; return }
+        difference = nil
+        diffFailed = false
         let pair = self.pair
         let width = pair.width
         DispatchQueue.global(qos: .userInitiated).async {
             let image = Self.difference(design: design, capture: capture, width: width)
             DispatchQueue.main.async { [weak self] in
-                if self?.pair == pair { self?.difference = image }
+                guard let self, self.pair == pair else { return }
+                self.difference = image
+                self.diffFailed = (image == nil)
             }
         }
     }
@@ -443,7 +495,7 @@ final class CompareModel: ObservableObject {
         return image.size
     }
 
-    static func png(_ image: NSImage) -> Data? {
+    nonisolated static func png(_ image: NSImage) -> Data? {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
     }
@@ -472,7 +524,7 @@ final class CompareModel: ObservableObject {
         filter.setValue(placed(a), forKey: kCIInputImageKey)
         filter.setValue(placed(b), forKey: kCIInputBackgroundImageKey)
         guard let out = filter.outputImage?.cropped(to: canvas),
-              let cg = CIContext().createCGImage(out, from: canvas) else { return nil }
+              let cg = ciContext.createCGImage(out, from: canvas) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: target / 2, height: height / 2))
     }
 }
@@ -551,6 +603,7 @@ struct DesignCompareView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear {
+            model.ensureLoaded()
             store.refreshRunning()
             adoptFirstTarget()
             if model.source == .device { model.listDevices() }
@@ -833,6 +886,9 @@ struct DesignCompareView: View {
             case .difference:
                 if let diff = model.difference {
                     picture(diff, width: shown(cardWidth))
+                } else if model.diffFailed {
+                    Text("Could not compute a difference image for this pair.")
+                        .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
                 } else {
                     Text("Comparing…").font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
                 }

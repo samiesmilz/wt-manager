@@ -10,7 +10,7 @@ import Foundation
 /// One process, named well enough to be told apart from whatever inherits
 /// its pid: the kernel reuses process ids, so the command and the start time
 /// travel with it everywhere it goes.
-public struct ProcessRef: Decodable, Hashable {
+public struct ProcessRef: Decodable, Hashable, Sendable {
     public let pid: Int
     public let command: String
     public let started: String
@@ -27,7 +27,7 @@ public struct ProcessRef: Decodable, Hashable {
     }
 }
 
-public struct RunningServer: Decodable, Identifiable, Hashable {
+public struct RunningServer: Decodable, Identifiable, Hashable, Sendable {
     public let pid: Int
     public let command: String
     public let started: String
@@ -83,7 +83,7 @@ public struct RunningServer: Decodable, Identifiable, Hashable {
 }
 
 /// Which env files one app folder has. Names only: the engine never opens one.
-public struct EnvFolder: Decodable, Identifiable, Hashable {
+public struct EnvFolder: Decodable, Identifiable, Hashable, Sendable {
     public let folder: String
     public let present: [String]
     /// In the main checkout and not here: the usual reason a fresh worktree's
@@ -103,7 +103,7 @@ public struct EnvFolder: Decodable, Identifiable, Hashable {
     }
 }
 
-public struct RunningWorktree: Decodable, Identifiable {
+public struct RunningWorktree: Decodable, Identifiable, Equatable, Sendable {
     public let path: String
     public let name: String
     public let repo: String
@@ -142,7 +142,7 @@ public struct RunningWorktree: Decodable, Identifiable {
     }
 }
 
-public struct RunningEnvelope: Decodable {
+public struct RunningEnvelope: Decodable, Equatable, Sendable {
     public let worktrees: [RunningWorktree]
     /// Listeners whose process sits outside every known worktree.
     public let other: [RunningServer]
@@ -168,7 +168,7 @@ public struct RunningEnvelope: Decodable {
 }
 
 /// What `stop --json` answered.
-public struct StopResult: Decodable {
+public struct StopResult: Decodable, Equatable, Sendable {
     public let status: String          // stopped | gone | still_running | refused
     public let reason: String
     public let stopped: [ProcessRef]

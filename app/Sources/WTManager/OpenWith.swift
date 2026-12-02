@@ -27,8 +27,18 @@ enum OpenWith {
         App(id: "com.apple.dt.Xcode", name: "Xcode"),
     ]
 
+    @MainActor private static var installedCache: [String: (checkedAt: TimeInterval, apps: [App])] = [:]
+
+    @MainActor
     static func installed(_ apps: [App]) -> [App] {
-        apps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.id) != nil }
+        let key = apps.map(\.id).joined(separator: ",")
+        let now = ProcessInfo.processInfo.systemUptime
+        if let hit = installedCache[key], now - hit.checkedAt < 60 {
+            return hit.apps
+        }
+        let found = apps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.id) != nil }
+        installedCache[key] = (now, found)
+        return found
     }
 
     /// False when the app is not installed, so the caller can fall back.

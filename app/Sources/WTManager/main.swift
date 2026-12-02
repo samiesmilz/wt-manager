@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 import WTManagerKit
 
 /// wt-manager — an ambient reading of what you are in the middle of.
 ///
 /// The window, menu bar, and optional draggable companion all read one Store.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private var store: Store!
     private var statusItem: NSStatusItem!
     private var floating: FloatingMascot?
@@ -41,10 +42,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return menu
         }
         installKeyboardShortcuts()
+        Notifier.center?.delegate = self
         store.start()
         drawStatusItem()
         floating?.sync()
         openWindow()
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.openWindow()
+            completionHandler()
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -56,10 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// they would fire over whatever the person is actually typing in.
     private func installKeyboardShortcuts() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard let self, let window = self.window, window.isKeyWindow,
-                  event.modifierFlags.contains(.command) else { return event }
+                  mods == .command else { return event }
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "q": self.store.quit(); return nil
+            case "w": window.orderOut(nil); return nil
             case "r": self.store.refresh(measureDisk: true); return nil
             case "f": self.store.focusTheFilter(); return nil
             case ",": self.store.showingSettings = true; return nil
@@ -352,26 +367,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             w.title = "wt-manager"   // shown in Mission Control and the window list
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
-            // Required for the translucent surfaces: a visual effect view
-            // sampling what is behind the window needs the window itself to
-            // stop painting over it first.
-            w.isOpaque = false
-            w.backgroundColor = .clear
+            // RootView paints opaque grounds across the full window; keeping
+            // the window opaque avoids paying WindowServer blur compositing.
+            w.isOpaque = true
             w.isReleasedWhenClosed = false          // reopened, not rebuilt
             w.delegate = self
 
-            // One material for the whole window, underneath everything.
-            //
-            // Letting SwiftUI put a background on each pane is what made this
-            // look like two windows taped together: NavigationSplitView gives
-            // its sidebar and its detail separate materials, and a transparent
-            // window lets each one round its own corners. A single effect view
-            // as the window's content, with every SwiftUI layer clear on top of
-            // it, is one continuous surface by construction.
-            let backdrop = NSVisualEffectView()
-            backdrop.material = .underWindowBackground
-            backdrop.blendingMode = .behindWindow
-            backdrop.state = .active
+            let backdrop = NSView()
             let host = NSHostingView(rootView: RootView(store: store))
             // Constraints rather than a frame copied from `backdrop.bounds`:
             // the backdrop has no size until it becomes the content view, so
@@ -454,6 +456,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 }
 
+private var delegateAssocKey: UInt8 = 0
+
 // The delegate is main-actor isolated, so the entry point has to be too.
 @MainActor
 func start() {
@@ -465,7 +469,7 @@ func start() {
     app.setActivationPolicy(.accessory)
     // NSApplication does not retain its delegate, and nothing else here holds
     // it, so without this it deallocates and takes the store with it.
-    objc_setAssociatedObject(app, "wtmanager.delegate", delegate, .OBJC_ASSOCIATION_RETAIN)
+    objc_setAssociatedObject(app, &delegateAssocKey, delegate, .OBJC_ASSOCIATION_RETAIN)
     app.run()
 }
 

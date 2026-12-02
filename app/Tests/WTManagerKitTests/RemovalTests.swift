@@ -24,4 +24,19 @@ final class RemovalTests: XCTestCase {
         XCTAssertTrue(blocked.removalBlocked)
         XCTAssertNotEqual(ready.removalFingerprint, blocked.removalFingerprint)
     }
+    func testOlderEngineOmittingDefaultedFieldsStillDecodes() throws {
+        // Older engines omit `is_base`, `solo_log`, and newer PR fields.
+        let json = """
+        {"repo":"demo","branch":"feat","status":"active","meaning":"in flight","path":"/w/feat",
+        "ahead":1,"behind":0,"dirty":0,"unpushed":0,"age_days":1,
+        "size_kb":100,"reclaim_kb":0,"last_commit":1,"base":"origin/main","base_source":"origin/HEAD",
+        "primary":false,"pr":{"number":42,"state":"OPEN"}}
+        """
+        let w = try JSONDecoder().decode(Worktree.self, from: Data(json.utf8))
+        XCTAssertFalse(w.isBase)
+        XCTAssertEqual(w.soloLog, [])
+        XCTAssertEqual(w.pr?.number, 42)
+        XCTAssertEqual(w.pr?.draft, false)
+        XCTAssertEqual(w.pr?.distinctFailing, [])
+    }
 }

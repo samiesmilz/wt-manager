@@ -20,7 +20,12 @@ import AppKit
 public enum OwnFace {
     /// Tests use a private directory so adopting a picture never writes to the
     /// user's actual Application Support folder.
-    static var storageDirectoryOverride: URL?
+    static var storageDirectoryOverride: URL? {
+        didSet {
+            cache = nil
+            renderedCache.removeAllObjects()
+        }
+    }
 
     /// The grid. The same width as a sprite, so a face lands on the same cells
     /// the cast's faces land on and the two can sit side by side.
@@ -108,6 +113,7 @@ public enum OwnFace {
                 withIntermediateDirectories: true)
             try png.write(to: storedURL, options: .atomic)
             cache = nil
+            renderedCache.removeAllObjects()
             return true
         } catch {
             return false
@@ -117,12 +123,14 @@ public enum OwnFace {
     public static func forget() {
         try? FileManager.default.removeItem(at: storedURL)
         cache = nil
+        renderedCache.removeAllObjects()
     }
 
     /// Decoded once. The menu bar redraws several times a second, and reading
     /// a PNG off disk for each of those is the kind of cost that only shows up
     /// as a warm laptop.
     private static var cache: NSBitmapImageRep?
+    private static let renderedCache = NSCache<NSString, NSImage>()
 
     /// Which cells are inside the face, and which ring it.
     ///
@@ -171,8 +179,11 @@ public enum OwnFace {
         // cell is the smudge that grid exists to avoid.
         let scale = Swift.max(1, floor(height / CGFloat(n)))
         let edge = CGFloat(n) * scale
-        let (inside, ring) = disc(n)
         let outline = tint ?? NSColor(srgbRed: 0.10, green: 0.086, blue: 0.078, alpha: 1)
+        let srgb = outline.usingColorSpace(.sRGB) ?? outline
+        let cacheKey = "\(n)/\(Int(edge))/\(Int((srgb.redComponent * 255).rounded()))-\(Int((srgb.greenComponent * 255).rounded()))-\(Int((srgb.blueComponent * 255).rounded()))-\(Int((srgb.alphaComponent * 255).rounded()))" as NSString
+        if let hit = renderedCache.object(forKey: cacheKey) { return hit }
+        let (inside, ring) = disc(n)
 
         let out = NSImage(size: NSSize(width: edge, height: edge))
         out.lockFocus()
@@ -195,6 +206,7 @@ public enum OwnFace {
             }
         }
         out.unlockFocus()
+        renderedCache.setObject(out, forKey: cacheKey)
         return out
     }
 }

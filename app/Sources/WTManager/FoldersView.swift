@@ -739,6 +739,7 @@ private struct FolderRow: View {
     let delete: () -> Void
     @State private var hovering = false
     @State private var confirmingTrash = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -764,7 +765,7 @@ private struct FolderRow: View {
                             .foregroundStyle(Palette.onAction)
                             .scaleEffect(selected ? 1 : 0.3).opacity(selected ? 1 : 0)
                     }
-                    .animation(.spring(response: 0.24, dampingFraction: 0.62), value: selected)
+                    .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.62), value: selected)
                     .frame(width: 16, height: 16)
                     .opacity(row.deletable ? 1 : 0.4)
                     .padding(4).contentShape(Rectangle())

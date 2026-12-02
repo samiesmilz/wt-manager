@@ -632,7 +632,7 @@ struct PlanSheet: View {
     private func rawToggle(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.easeOut(duration: 0.12)) { showRaw.toggle() }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { showRaw.toggle() }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))

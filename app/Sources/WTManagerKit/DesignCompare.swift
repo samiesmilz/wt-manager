@@ -7,7 +7,7 @@ import Foundation
 /// the two halves of it live in different apps at different sizes. A pair is
 /// one worktree, one path and one width: the three things that have to match
 /// before two pictures are about the same screen.
-public struct ComparePair: Hashable {
+public struct ComparePair: Hashable, Sendable {
     public static let widths: [Int] = [390, 600, 900, 1440]
 
     public let worktree: String
@@ -58,7 +58,7 @@ public enum CompareLibrary {
         return base.appendingPathComponent("wt-manager/compare")
     }
 
-    public enum Side: String { case design, capture }
+    public enum Side: String, Sendable { case design, capture }
 
     public static func url(_ side: Side, for pair: ComparePair) -> URL {
         root.appendingPathComponent(pair.key).appendingPathComponent(side.rawValue + ".png")
@@ -93,7 +93,7 @@ public enum CompareLibrary {
 /// agreed on; the heights then say whether the page is longer or shorter
 /// than the design, which is itself a finding and is said rather than hidden
 /// by stretching either one.
-public struct CompareGeometry: Equatable {
+public struct CompareGeometry: Equatable, Sendable {
     public let design: CGSize
     public let capture: CGSize
 
@@ -121,8 +121,8 @@ public struct CompareGeometry: Equatable {
 
 /// A booted simulator or a connected Android device: something with a screen
 /// that can be photographed by asking its own tools, not by recording ours.
-public struct CaptureDevice: Hashable, Identifiable {
-    public enum Kind: String { case simulator, android }
+public struct CaptureDevice: Hashable, Identifiable, Sendable {
+    public enum Kind: String, Sendable { case simulator, android }
     public let kind: Kind
     public let id: String
     public let name: String

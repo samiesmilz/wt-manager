@@ -47,9 +47,9 @@ bundle:
 # the code in front of you is broken. That is exactly how a missing method
 # shipped.
 check:
-	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','mascot.py')]" \
+	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
 		&& echo "  parses"
-	@python3 -m unittest -q test_wtmanager
+	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art
 	@swift test --package-path app
 	@python3 mascot.py - > /dev/null && echo "  character exports"
 	@python3 wtmanager.py --here --json > /dev/null && echo "  default view"

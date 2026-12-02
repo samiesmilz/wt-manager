@@ -2757,7 +2757,8 @@ class QuietReads(unittest.TestCase):
             return 0, "", ""
         with mock.patch.object(T, "sh", side_effect=fake):
             T.git(["status"], cwd="/tmp")
-        self.assertEqual(seen["env"], {"GIT_OPTIONAL_LOCKS": "0"})
+        self.assertEqual(seen["env"].get("GIT_OPTIONAL_LOCKS"), "0")
+        self.assertEqual(seen["env"].get("GIT_TERMINAL_PROMPT"), "0")
 
     def test_status_leaves_a_locked_index_alone(self):
         isolate_caches(self)
@@ -3182,3 +3183,283 @@ class Running(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(T.main(["ports", "--json"]), 0)
         self.assertIn("worktrees", json.loads(out.getvalue()))
+
+
+class AuditFixRegressions(unittest.TestCase):
+    def test_unmerged_conflict_is_never_reported_clean(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        wt = fx.worktree("conflict-branch", "conflict-branch")
+        # Create a real merge conflict so `git status --porcelain=v2` emits `u `.
+        with open(os.path.join(fx.main, "shared.txt"), "w") as fh:
+            fh.write("main version\n")
+        git("add", "shared.txt", cwd=fx.main)
+        git("commit", "-q", "-m", "main edit", cwd=fx.main)
+        with open(os.path.join(wt, "shared.txt"), "w") as fh:
+            fh.write("branch version\n")
+        git("add", "shared.txt", cwd=wt)
+        git("commit", "-q", "-m", "branch edit", cwd=wt)
+        subprocess.run(["git", "merge", "main"], cwd=wt, capture_output=True)
+        w = T.probe_worktree(fx.gitdir, "repo", fx.main, wt, "conflict-branch", {}, Counter(), {})
+        self.assertIsNotNone(w)
+        self.assertGreater(w.dirty, 0)
+        self.assertGreater(w.would_lose, 0)
+        self.assertFalse(w.clean)
+
+    def test_decode_prs_keeps_newest_pr_on_reused_branch_name(self):
+        rows = [
+            {"headRefName": "fix", "baseRefName": "main", "number": 200, "state": "OPEN"},
+            {"headRefName": "fix", "baseRefName": "main", "number": 100, "state": "OPEN"},
+        ]
+        prs, _, _, _ = T.decode_prs(rows)
+        self.assertEqual(prs["fix"].number, 200)
+
+    def test_regular_file_named_like_build_dir_is_not_regenerable(self):
+        d = tempfile.mkdtemp(prefix="wt-reg-file-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "out"), "w") as fh:
+            fh.write("important notes\n")
+        with open(os.path.join(d, ".eslintcache"), "w") as fh:
+            fh.write("{}")
+        os.mkdir(os.path.join(d, "dist"))
+        self.assertEqual(T.classify_ignored("out", d), T.UNKNOWN)
+        self.assertEqual(T.classify_ignored(".eslintcache", d), T.SAFE)
+        self.assertEqual(T.classify_ignored("dist", d), T.SAFE)
+
+    def test_ds_store_is_not_archived_as_unknown_work(self):
+        w = T.Worktree(repo="r", path="/tmp", branch="b", primary=False,
+                       base="origin/main", base_source="origin/HEAD")
+        T.record_ignored(w, ".DS_Store")
+        T.record_ignored(w, "sub/.DS_Store")
+        self.assertEqual(w.unknown_paths, [])
+        self.assertEqual(w.precious_hits, [])
+
+    def test_symlink_to_mains_env_is_recognized_as_same_in_main(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        wt = fx.worktree("review-env", "review-env")
+        main_env = os.path.join(fx.main, ".env.local")
+        with open(main_env, "w") as fh:
+            fh.write("SECRET=1\n")
+        os.symlink(main_env, os.path.join(wt, ".env.local"))
+        w = T.Worktree(repo="repo", path=wt, branch="review-env", primary=False,
+                       base="origin/main", base_source="origin/HEAD", repo_id=fx.gitdir)
+        self.assertTrue(T.same_in_main(w, ".env.local"))
+
+    def test_node_hosted_coding_agent_is_not_in_restart_chain(self):
+        agent = T.Proc(pid=10, ppid=1, state="S", started="Mon Jan 1 00:00:00 2026", command="node")
+        runner = T.Proc(pid=20, ppid=10, state="S", started="Mon Jan 1 00:00:00 2026", command="pnpm")
+        server = T.Proc(pid=30, ppid=20, state="S", started="Mon Jan 1 00:00:00 2026", command="node")
+        table = {10: agent, 20: runner, 30: server}
+        cwds = {10: "/repo/wt", 20: "/repo/wt", 30: "/repo/wt"}
+        args_map = {10: "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                    20: "pnpm dev", 30: "node next-server"}
+        with mock.patch.object(T, "process_args", side_effect=lambda pid: args_map.get(pid, "")):
+            self.assertTrue(T.is_agent_session(agent))
+            self.assertFalse(T.is_agent_session(server))
+            chain = T.restart_chain(30, table, cwds, "/repo/wt")
+        self.assertEqual([p.pid for p in chain], [20])
+
+    def test_load_config_does_not_duplicate_precious_regexes(self):
+        tmp = tempfile.mkdtemp(prefix="wt-cfg-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cfg_dir = os.path.join(tmp, "wt-manager")
+        os.makedirs(cfg_dir)
+        with open(os.path.join(cfg_dir, "config.json"), "w") as fh:
+            json.dump({"precious": [r"^custom\.secret$"]}, fh)
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+            T.load_config()
+            count_once = len(T._PRECIOUS_RE)
+            T.load_config()
+            self.assertEqual(len(T._PRECIOUS_RE), count_once)
+        T.load_config()
+
+    def test_pr_unknown_never_marks_folder_safe(self):
+        w = wt(status=T.STALE, ahead=2, unpushed=0, age_days=30)
+        w.pr_unknown = "could not check GitHub PRs"
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "busy")
+        self.assertEqual(info["reason"], "could not check GitHub PRs")
+
+    def test_fresh_worktree_reusing_merged_branch_after_merge_is_busy(self):
+        now = int(time.time())
+        w = wt(status=T.MERGED, ahead=0, unpushed=0, age_days=30,
+               pr=T.PR(number=12, state="MERGED", draft=False, checks="none",
+                       review="none", merged_at="2025-01-01T00:00:00Z"))
+        w.created = now
+        w.head_moved = now
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "busy")
+
+    def test_unresolved_base_is_never_safe(self):
+        w = wt(status=T.EMPTY, ahead=0, unpushed=0, age_days=30,
+               base="(none)", base_source="unresolved")
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "busy")
+        self.assertIn("unresolved", info["reason"])
+
+    def test_colleague_feature_upstream_is_not_treated_as_base(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        colleague = fx.worktree("colleague", "feat/colleague-pr")
+        fx.commit(colleague, "colleague.txt", "colleague work")
+        git("push", "-q", "-u", "origin", "feat/colleague-pr", cwd=colleague)
+        review = os.path.join(fx.root, "wts", "review-12")
+        git("worktree", "add", "-q", "-b", "review/pr-12", review, "origin/feat/colleague-pr", cwd=fx.main)
+        base, source = T.resolve_base(fx.gitdir, "repo", "review/pr-12", {}, Counter(), "")
+        self.assertNotEqual(source, "upstream")
+        self.assertEqual(base, "origin/main")
+
+    def test_drop_empty_parent_never_deletes_configured_scan_root(self):
+        tmp = tempfile.mkdtemp(prefix="wt-nested-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        scan_root = os.path.join(tmp, "dev")
+        direct = os.path.join(scan_root, "wt-1")
+        os.makedirs(direct)
+        os.rmdir(direct)  # simulate worktree already removed
+        with mock.patch.object(T, "load_config", return_value={"roots": [scan_root]}):
+            self.assertFalse(T.drop_empty_parent(direct))
+        self.assertTrue(os.path.isdir(scan_root), "configured scan root must survive")
+
+    def test_agent_with_json_flag_still_emits_agent_envelope(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        with mock.patch.object(T, "load_config", return_value=dict(T.DEFAULT_CONFIG, roots=[fx.root])), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = T.main(["--json", "agent", "--no-size"])
+        self.assertEqual(rc, 0)
+        body = json.loads(out.getvalue())
+        self.assertIsInstance(body, dict)
+        self.assertIn("face", body)
+        self.assertIn("worktrees", body)
+
+
+class ReviewAwareVerdicts(unittest.TestCase):
+    def _pr_row(self, *, number=812, head="feat/colleague", oid="a" * 40, author="colleague",
+                reviews=(), requests=(), commits=None):
+        row = {
+            "number": number, "state": "OPEN", "headRefName": head, "headRefOid": oid,
+            "baseRefName": "main", "isDraft": False, "statusCheckRollup": [],
+            "reviewDecision": "REVIEW_REQUIRED", "url": f"https://github.com/o/r/pull/{number}",
+            "author": {"login": author}, "title": "Colleague PR",
+            "latestReviews": [], "reviews": list(reviews),
+            "reviewRequests": list(requests),
+        }
+        if commits is not None:
+            row["commits"] = list(commits)
+        return row
+
+    def test_submitted_review_of_any_kind_marks_colleague_pr_safe(self):
+        for state in ("APPROVED", "COMMENTED", "CHANGES_REQUESTED"):
+            with self.subTest(state=state):
+                row = self._pr_row(
+                    reviews=[{"author": {"login": "me"}, "state": state, "submittedAt": "2026-11-25T12:00:00Z"}],
+                    commits=[{"oid": "a" * 40, "committedDate": "2026-11-25T10:00:00Z"}],
+                )
+                prs, _, _, _ = T.decode_prs([row], viewer="me")
+                pr = prs["feat/colleague"]
+                self.assertTrue(pr.review_done)
+                w = wt(status=T.ACTIVE, ahead=2, unpushed=0, unpushed_mine=0, pr=pr)
+                info = T.folder_info(w)
+                self.assertEqual(info["verdict"], "safe")
+                self.assertIn("812", info["reason"])
+                self.assertIn("reviewed", info["reason"])
+                self.assertIsNone(T.reap_blocker(w, folders=True))
+
+    def test_new_push_after_review_or_rerequest_returns_to_busy(self):
+        pushed = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=[{"oid": "b" * 40, "committedDate": "2026-11-25T13:00:00Z"}],
+        )
+        pr_pushed = T.decode_prs([pushed], viewer="me")[0]["feat/colleague"]
+        self.assertFalse(pr_pushed.review_done)
+        w1 = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_pushed)
+        self.assertEqual(T.folder_info(w1)["verdict"], "busy")
+        self.assertIn("pushed since your review", T.folder_info(w1)["reason"])
+
+        rereq = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            requests=[{"login": "me"}],
+            commits=[{"oid": "a" * 40, "committedDate": "2026-11-25T10:00:00Z"}],
+        )
+        pr_rereq = T.decode_prs([rereq], viewer="me")[0]["feat/colleague"]
+        self.assertFalse(pr_rereq.review_done)
+        w2 = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_rereq)
+        self.assertEqual(T.folder_info(w2)["verdict"], "busy")
+        self.assertIn("re-requested", T.folder_info(w2)["reason"])
+
+    def test_missing_pr_data_or_viewer_work_never_produces_review_safe(self):
+        # Missing `commits` list must never claim review_done.
+        no_commits = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=None,
+        )
+        pr_missing = T.decode_prs([no_commits], viewer="me")[0]["feat/colleague"]
+        self.assertFalse(pr_missing.review_done)
+
+        # Even with review_done, pr_unknown or viewer commits/edits block `safe`.
+        done_row = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=[{"oid": "a" * 40, "committedDate": "2026-11-25T10:00:00Z"}],
+        )
+        pr_done = T.decode_prs([done_row], viewer="me")[0]["feat/colleague"]
+        w_unknown = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_done)
+        w_unknown.pr_unknown = "open PR list capped at 100"
+        self.assertEqual(T.folder_info(w_unknown)["verdict"], "busy")
+
+        w_coauthored = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_done)
+        w_coauthored.my_commits = 1
+        self.assertEqual(T.folder_info(w_coauthored)["verdict"], "busy")
+
+        w_dirty = wt(status=T.ACTIVE, ahead=2, unpushed=0, unstaged=1, pr=pr_done)
+        self.assertEqual(T.folder_info(w_dirty)["verdict"], "unsaved")
+
+    def test_renamed_review_branch_and_detached_head_match_colleague_pr(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        colleague_wt = fx.worktree("colleague", "feat/colleague-pr")
+        with open(os.path.join(colleague_wt, "colleague.txt"), "w") as fh:
+            fh.write("colleague change\n")
+        git("add", "colleague.txt", cwd=colleague_wt)
+        git("-c", "user.email=colleague@example.com", "-c", "user.name=Colleague",
+            "commit", "-qm", "colleague change", cwd=colleague_wt)
+        head_oid = git("rev-parse", "HEAD", cwd=colleague_wt)
+        git("push", "-q", "-u", "origin", "feat/colleague-pr", cwd=colleague_wt)
+        # Main/reviewer identity is `t@t` (set by Fixture).
+        row = self._pr_row(
+            number=812, head="feat/colleague-pr", oid=head_oid, author="colleague",
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=[{"oid": head_oid, "committedDate": "2026-11-25T10:00:00Z"}],
+        )
+        prs, pr_bases, _, _ = T.decode_prs([row], viewer="me", gitdir=fx.gitdir)
+
+        # 1. Local branch with different name tracking the PR's head branch.
+        renamed = os.path.join(fx.root, "wts", "review-812")
+        git("worktree", "add", "-q", "-b", "review/repo-812", renamed, "origin/feat/colleague-pr", cwd=fx.main)
+        w_renamed = T.probe_worktree(fx.gitdir, "repo", fx.main, renamed, "review/repo-812", {}, pr_bases, prs)
+        self.assertIsNotNone(w_renamed.pr)
+        self.assertEqual(w_renamed.pr.number, 812)
+        self.assertEqual(w_renamed.my_commits, 0)
+        self.assertEqual(T.folder_info(w_renamed)["verdict"], "safe")
+        self.assertIsNone(T.reap_blocker(w_renamed, folders=True))
+
+        # 2. Detached HEAD at the PR's head commit.
+        detached = os.path.join(fx.root, "wts", "detached-812")
+        git("worktree", "add", "-q", "--detach", detached, head_oid, cwd=fx.main)
+        w_detached = T.probe_worktree(fx.gitdir, "repo", fx.main, detached, None, {}, pr_bases, prs)
+        self.assertIsNotNone(w_detached.pr)
+        self.assertEqual(w_detached.pr.number, 812)
+        self.assertEqual(w_detached.my_commits, 0)
+        self.assertEqual(T.folder_info(w_detached)["verdict"], "safe")
+        self.assertIsNone(T.reap_blocker(w_detached, folders=True))
+
+    def test_oid_match_beats_colliding_branch_name(self):
+        row_real = self._pr_row(number=501, head="other-name", oid="1" * 40, author="colleague",
+                                commits=[{"oid": "1" * 40, "committedDate": "2026-11-25T10:00:00Z"}])
+        row_collide = self._pr_row(number=102, head="fix", oid="2" * 40, author="someone",
+                                   commits=[{"oid": "2" * 40, "committedDate": "2026-11-25T10:00:00Z"}])
+        prs, _, _, _ = T.decode_prs([row_real, row_collide], viewer="me")
+        matched = T.match_open_pr(prs, branch="fix", upstream="", head="1" * 40)
+        self.assertEqual(matched.number, 501)

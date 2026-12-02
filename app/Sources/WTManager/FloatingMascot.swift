@@ -49,6 +49,9 @@ final class FloatingMascot {
     private var swing = BalloonSwing(seed: UInt64(Date().timeIntervalSince1970))
     private var mirrored = false
     private var balloonTimer: Timer?
+    private var screenAsleep = false
+    private var sessionAway = false
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var lastTick: TimeInterval = 0
     private var lastOrigin: NSPoint?
     private var lastSpeed: CGFloat = 0
@@ -100,14 +103,40 @@ final class FloatingMascot {
                     self?.keepReachableAndSave(userInitiated: false)
                 }
             }
+        let ws = NSWorkspace.shared.notificationCenter
+        func watch(_ name: Notification.Name, _ update: @escaping (FloatingMascot) -> Void) {
+            workspaceObservers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    update(self)
+                    self.updateBalloonTimer()
+                }
+            })
+        }
+        watch(NSWorkspace.screensDidSleepNotification) { $0.screenAsleep = true }
+        watch(NSWorkspace.screensDidWakeNotification) { $0.screenAsleep = false }
+        watch(NSWorkspace.sessionDidResignActiveNotification) { $0.sessionAway = true }
+        watch(NSWorkspace.sessionDidBecomeActiveNotification) { $0.sessionAway = false }
     }
 
     deinit {
+        balloonTimer?.invalidate()
+        wanderWork?.cancel()
+        gaitWork?.cancel()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        let ws = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers { ws.removeObserver(obs) }
     }
 
     func sync() {
-        guard store.floatingMascot else { stopWander(at: nil); panel.orderOut(nil); speech?.orderOut(nil); return }
+        guard store.floatingMascot else {
+            stopWander(at: nil)
+            balloonTimer?.invalidate()
+            balloonTimer = nil
+            panel.orderOut(nil)
+            speech?.orderOut(nil)
+            return
+        }
         if let movingFigure, movingFigure != store.figure { stopWander(at: nil); firstWander = true }
         let pulse = Pulse.shared
         syncWander()
@@ -190,12 +219,19 @@ final class FloatingMascot {
         if shouldMirror != mirrored { swing.mirror(); mirrored = shouldMirror }
         if reduceMotion { swing.settle() }
         setBalloon(scene(now: now))
-        let animating = (view.balloon != nil || release != nil) && !reduceMotion && store.floatingMascot
+        updateBalloonTimer(now: now)
+    }
+
+    private func updateBalloonTimer(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let animating = (view.balloon != nil || release != nil) && !reduceMotion
+            && store.floatingMascot && !screenAsleep && !sessionAway
         if animating, balloonTimer == nil {
             lastTick = now
-            balloonTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+            let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tickBalloon() }
             }
+            t.tolerance = 0.02
+            balloonTimer = t
         } else if !animating, let t = balloonTimer {
             t.invalidate(); balloonTimer = nil
         }

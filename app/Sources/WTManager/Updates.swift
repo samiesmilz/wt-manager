@@ -38,11 +38,20 @@ final class UpdateChecker: ObservableObject {
                 request.timeoutInterval = 12
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
                 request.setValue("wt-manager/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+                if let etag = defaults.string(forKey: "wtmanager.updateETag"), release != nil {
+                    request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+                }
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                if response.statusCode == 304 {
+                    defaults.set(Date(), forKey: "wtmanager.updateCheckedAt")
+                    status = availableURL == nil ? "You’re up to date · v\(Self.currentVersion)" : "\(release?.tagName ?? "An update") is available"
+                    return
+                }
                 if response.statusCode == 404 {
                     release = nil
                     defaults.removeObject(forKey: "wtmanager.latestRelease")
+                    defaults.removeObject(forKey: "wtmanager.updateETag")
                     defaults.set(Date(), forKey: "wtmanager.updateCheckedAt")
                     status = "No published releases yet"
                     return
@@ -54,6 +63,9 @@ final class UpdateChecker: ObservableObject {
                 }
                 release = candidate
                 defaults.set(data, forKey: "wtmanager.latestRelease")
+                if let etag = response.value(forHTTPHeaderField: "ETag") {
+                    defaults.set(etag, forKey: "wtmanager.updateETag")
+                }
                 defaults.set(Date(), forKey: "wtmanager.updateCheckedAt")
                 status = availableURL == nil ? "You’re up to date · v\(Self.currentVersion)" : "\(candidate.tagName) is available"
             } catch {

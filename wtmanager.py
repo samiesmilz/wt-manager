@@ -67,6 +67,11 @@ REGENERABLE = {
     # misc caches
     ".cache", ".eslintcache", ".sass-cache",
 }
+# The rare entries in REGENERABLE that are legitimately regular files rather
+# than directories. Everything else (`out`, `build`, `dist`, `target`, …) must
+# be a real directory on disk before `clean` will touch it.
+REGENERABLE_FILES = {".eslintcache"}
+_BASE_REGENERABLE = frozenset(REGENERABLE)
 
 # Names that are regenerable only when the directory has the shape of the
 # artifact the name suggests. A name recognises a *class* of things that share
@@ -143,7 +148,8 @@ PRECIOUS_PATTERNS = [
     r"^\.aws$", r"^\.ssh$", r"^\.gnupg$",
     r"^google-services\.json$", r"^GoogleService-Info\.plist$",
 ]
-_PRECIOUS_RE = [re.compile(p, re.I) for p in PRECIOUS_PATTERNS]
+_BASE_PRECIOUS_RE = tuple(re.compile(p, re.I) for p in PRECIOUS_PATTERNS)
+_PRECIOUS_RE = list(_BASE_PRECIOUS_RE)
 
 # Collected non-fatal problems, surfaced in the footer. Silently degrading to
 # "no PR data" would make every open PR look like un-offered local work, which is
@@ -176,8 +182,13 @@ def classify_ignored(name: str, root: Optional[str] = None) -> str:
             return SAFE
         return UNKNOWN
     if base in REGENERABLE:
-        if full and precious_inside(full):
-            return UNKNOWN
+        if full:
+            if os.path.islink(full):
+                return UNKNOWN
+            if not os.path.isdir(full) and base not in REGENERABLE_FILES:
+                return UNKNOWN
+            if precious_inside(full):
+                return UNKNOWN
         return SAFE
     if full and (signed(full) or cache_tagged(full)) and not precious_inside(full):
         return SAFE
@@ -188,11 +199,17 @@ def recognized_output(name: str, root: str) -> bool:
     """Whether the folder is known build output, before protected-file checks."""
     base = name.rstrip("/").split("/")[-1]
     full = os.path.join(root, name)
-    return (base in REGENERABLE
+    if os.path.islink(full):
+        return False
+    is_reg = base in REGENERABLE and (os.path.isdir(full) or base in REGENERABLE_FILES)
+    return (is_reg
             or (base in SHAPED and SHAPED[base](full)) or signed(full) or cache_tagged(full))
 
 
 def record_ignored(w: Worktree, entry: str) -> str:
+    # Finder litter is never user work to archive in `kept/`, nor a build cache.
+    if entry.rstrip("/").split("/")[-1] == ".DS_Store":
+        return "litter"
     kind = classify_ignored(entry, w.path)
     if kind == PRECIOUS:
         w.precious_hits.append(entry)
@@ -319,13 +336,35 @@ def load_config() -> dict:
             cfg.update(json.loads(p.read_text()))
         except Exception as e:
             warn(f"ignoring unreadable config {p}: {e}")
+    REGENERABLE.clear()
+    REGENERABLE.update(_BASE_REGENERABLE)
     REGENERABLE.update(cfg.get("regenerable") or [])
+    compiled = list(_BASE_PRECIOUS_RE)
     for pat in cfg.get("precious") or []:
         try:
-            _PRECIOUS_RE.append(re.compile(pat, re.I))
+            compiled.append(re.compile(pat, re.I))
         except re.error as e:
             warn(f"bad 'precious' regex {pat!r}: {e}")
+    _PRECIOUS_RE[:] = compiled
     return cfg
+
+
+def _atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
+    """Write a private file atomically so concurrent readers/writers never see
+    truncated JSON or world-readable permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", delete=False) as stream:
+            temporary = Path(stream.name)
+            os.chmod(temporary, mode)
+            stream.write(text)
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def cache_dir() -> Path:
@@ -405,6 +444,8 @@ def sh(args: Sequence[str], cwd: Optional[str] = None, timeout: int = 30,
         return 124, "", "timed out"
     except FileNotFoundError:
         return 127, "", "not found"
+    except OSError as e:
+        return 126, "", str(e)
 
 
 def git(args: Sequence[str], cwd: Optional[str] = None, gitdir: Optional[str] = None,
@@ -421,7 +462,7 @@ def git(args: Sequence[str], cwd: Optional[str] = None, gitdir: Optional[str] = 
 # own `git add` then fails with "index.lock: File exists". This is git's own
 # switch for exactly this caller: locks a command needs are still taken, the
 # opportunistic ones are not.
-GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
+GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def have(tool: str) -> bool:
@@ -476,6 +517,12 @@ class PR:
     failing: List[str] = field(default_factory=list)   # failing check names, raw
     distinct_failing: List[str] = field(default_factory=list)  # minus repo baseline
     endemic: List[str] = field(default_factory=list)   # failing repo-wide, not yours
+    viewer: str = ""                # gh login that read this PR
+    viewer_review_state: str = ""   # APPROVED | COMMENTED | CHANGES_REQUESTED | ""
+    viewer_reviewed_at: str = ""    # ISO8601 submittedAt of viewer's latest review
+    viewer_rerequested: bool = False
+    last_commit_at: str = ""        # ISO8601 latest commit timestamp on the PR
+    review_done: bool = False       # viewer reviewed, not re-requested, no commit pushed after
 
 
 @dataclass
@@ -539,6 +586,12 @@ class Worktree:
     # Removal is refused outright: no override, since what was not read cannot
     # have been set aside.
     uncertain: str = ""
+    # Non-empty when GitHub/forge PR data could not be read completely for this
+    # repo (offline, auth failure, rate limit, or 100-PR cap). Unknown is never safe.
+    pr_unknown: str = ""
+    # Commits on this checkout (base..HEAD) authored by the viewer, checked for
+    # colleague PR review checkouts so co-authored branches stay protected.
+    my_commits: int = 0
 
     @property
     def dirty(self) -> int:
@@ -625,8 +678,7 @@ def find_repos(roots: Sequence[str], max_depth: int = 3) -> List[str]:
                         stack.append((e, depth + 1))
     found = sorted(seen.values())
     try:
-        ck.write_text(json.dumps(found))
-        os.chmod(ck, 0o600)
+        _atomic_write(ck, json.dumps(found))
     except OSError:
         pass
     return found
@@ -777,15 +829,26 @@ def _resolve_base(gitdir: str, repo: str, branch: Optional[str], cfg: dict,
         if ref_exists(gitdir, override):
             return override, "config"
 
-    # 2. the branch's own configured upstream, when it names something else
+    # 2. the branch's own configured upstream, when it names a shared base
+    #    branch (e.g. stacked on `develop`/`beta`/`main`), not a colleague's
+    #    PR feature branch checked out under a local review branch name.
     if branch:
         _, merge, _ = git(["config", "--get", f"branch.{branch}.merge"], gitdir=gitdir)
         _, remote, _ = git(["config", "--get", f"branch.{branch}.remote"], gitdir=gitdir)
         up = merge.replace("refs/heads/", "", 1) if merge else ""
         if up and up != branch and remote:
-            ref = f"{remote}/{up}"
-            if ref_exists(gitdir, ref):
-                return ref, "upstream"
+            default, _ = repo_facts(gitdir)
+            default_short = default.split("/", 1)[-1] if default else ""
+            known_base = (
+                up in ("main", "master", "develop", "dev", "trunk", "staging", "beta", "canary", "next")
+                or up.startswith(("release/", "releases/"))
+                or (bool(default_short) and up == default_short)
+                or (bool(pr_bases) and up in pr_bases)
+            )
+            if known_base:
+                ref = f"{remote}/{up}"
+                if ref_exists(gitdir, ref):
+                    return ref, "upstream"
 
     # 3. the most common base among the repo's OPEN prs.
     #
@@ -1055,9 +1118,7 @@ def remembered_account(origin: str) -> Optional[Account]:
 
 def remember_account(origin: str, acct: Account) -> None:
     try:
-        f = _seen_by_file(origin)
-        f.write_text(f"{acct[0]}\t{acct[1]}")
-        os.chmod(f, 0o600)
+        _atomic_write(_seen_by_file(origin), f"{acct[0]}\t{acct[1]}")
     except OSError:
         pass
 
@@ -1112,10 +1173,14 @@ def gh_json(args: Sequence[str], workdir: str, origin: str,
                 remember_account(origin, acct)
             return rc, out, err, acct
         last = (rc, out, err)
-        # Only "this account cannot see the repo" is worth asking someone else
-        # about. A timeout or a rate limit will fail the same way for every
-        # account, and trying each of them turns one slow call into N.
-        if UNRESOLVED not in err:
+        # Try another account when this one cannot see the repo, lacks SAML/auth,
+        # or hit its own rate limit. Only stop early on timeouts or offline/DNS
+        # failures that affect every account alike.
+        low = err.lower()
+        retryable = (UNRESOLVED in err or "403" in low or "401" in low
+                     or "saml" in low or "rate limit" in low or "not accessible" in low
+                     or "unauthorized" in low or "authentication" in low)
+        if rc == 124 or not retryable:
             break
     return last[0], last[1], last[2], None
 
@@ -1159,7 +1224,7 @@ def known_unseen(origin: str) -> bool:
 
 def mark_unseen(origin: str) -> None:
     try:
-        _unseen_file(origin).write_text("")
+        _atomic_write(_unseen_file(origin), "")
     except OSError:
         pass
 
@@ -1169,6 +1234,51 @@ def mark_unseen(origin: str) -> None:
 # almost every run missed, which is why the runtime swung between 5 and 13
 # seconds for no visible reason.
 PR_TTL = 180
+_forge_incomplete: Dict[str, str] = {}
+_open_prs_by_oid: Dict[str, Dict[str, PR]] = {}
+_forge_lock = threading.Lock()
+_viewer_cache: Dict[str, str] = {}
+_viewer_lock = threading.Lock()
+
+
+def viewer_for(origin: str, workdir: str, acct: Optional[Account] = None) -> str:
+    """Resolve the GitHub login that owns the `gh` view of this repo."""
+    if acct and acct[0]:
+        return acct[0]
+    seen = seen_by(origin) if origin else None
+    if seen and seen[0]:
+        return seen[0]
+    accounts = gh_accounts()
+    if accounts:
+        return accounts[0][0]
+    key = origin or workdir
+    with _viewer_lock:
+        if key in _viewer_cache:
+            return _viewer_cache[key]
+    rc, out, _ = sh(["gh", "api", "user", "--jq", ".login"], cwd=workdir, timeout=10)
+    login = out.strip() if rc == 0 else ""
+    with _viewer_lock:
+        _viewer_cache[key] = login
+    return login
+
+
+def is_forge_origin(origin: str) -> bool:
+    """True when `origin` points at GitHub or any host configured in `gh`."""
+    if not origin:
+        return False
+    low = origin.lower()
+    if "github.com" in low:
+        return True
+    hosts = {host.lower() for _, host in gh_accounts() if host}
+    return any(h in low for h in hosts)
+
+
+def _set_forge_incomplete(gitdir: str, reason: str) -> None:
+    with _forge_lock:
+        if reason:
+            _forge_incomplete[gitdir] = reason
+        else:
+            _forge_incomplete.pop(gitdir, None)
 
 
 def fetch_prs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Tuple[Dict[str, PR], Counter, Counter, int]:
@@ -1180,28 +1290,46 @@ def fetch_prs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Tuple[Dict[str, P
     make that set unbounded. We never need it — whether work landed is answered
     by git, locally and for free.
     """
-    if not have("gh"):
-        return {}, Counter(), Counter(), 0
+    _set_forge_incomplete(gitdir, "")
+    with _forge_lock:
+        _open_prs_by_oid.pop(gitdir, None)
     origin = repo_facts(gitdir)[1]
-    expects_forge = "github.com" in origin
+    expects_forge = is_forge_origin(origin)
+    if not have("gh"):
+        if expects_forge:
+            _set_forge_incomplete(gitdir, "gh CLI unavailable — cannot check PRs")
+        return {}, Counter(), Counter(), 0
     if expects_forge and known_unseen(origin):
         NOTICES.append(("unseen", Path(workdir).name, "not visible to any signed-in account"))
+        _set_forge_incomplete(gitdir, "repo not visible to signed-in GitHub accounts")
         return {}, Counter(), Counter(), 0
 
-    # A short cache makes repeated runs free without ever showing stale state
-    # long enough to mislead. Skipped entirely when the answer would be useless.
-    # str.__hash__ is salted per process, so it can never produce a stable key.
-    key = hashlib.sha1((origin or workdir).encode()).hexdigest()[:16]
+    # Salted with `open:v2:` so cache files written before review fields and
+    # `headRefOid` existed are never decoded as if those fields were empty.
+    key = hashlib.sha1(("open:v2:" + (origin or workdir)).encode()).hexdigest()[:16]
     ck = cache_dir() / f"pr-{key}.json"
     if ttl > 0 and ck.exists() and (time.time() - ck.stat().st_mtime) < ttl:
         try:
-            return decode_prs(json.loads(ck.read_text()))
+            cached = json.loads(ck.read_text())
+            if isinstance(cached, dict) and isinstance(cached.get("rows"), list):
+                rows = cached["rows"]
+                viewer = str(cached.get("viewer") or "")
+            elif isinstance(cached, list):
+                rows = cached
+                viewer = viewer_for(origin, workdir)
+            else:
+                raise ValueError("unexpected cache shape")
+            if len(rows) >= 100:
+                _set_forge_incomplete(gitdir, "open PR list capped at 100")
+            prs, bases, failure_rate, total = decode_prs(rows, viewer=viewer, gitdir=gitdir)
+            return prs, bases, failure_rate, total
         except Exception:
             pass
 
-    rc, out, err, _ = gh_json([
+    rc, out, err, acct = gh_json([
         "gh", "pr", "list", "--limit", "100", "--state", "open", "--json",
-        "headRefName,baseRefName,number,state,isDraft,statusCheckRollup,reviewDecision,url,author,title",
+        "headRefName,headRefOid,baseRefName,number,state,isDraft,statusCheckRollup,"
+        "reviewDecision,url,author,title,latestReviews,reviews,reviewRequests,commits",
     ], workdir, origin)
     if rc != 0 or not out:
         if expects_forge:
@@ -1214,21 +1342,26 @@ def fetch_prs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Tuple[Dict[str, P
             if kind == "unseen":
                 mark_unseen(origin)
             NOTICES.append((kind, Path(workdir).name, detail[:100]))
+            _set_forge_incomplete(gitdir, "could not check GitHub PRs")
         return {}, Counter(), Counter(), 0
     try:
         rows = json.loads(out)
     except json.JSONDecodeError:
         if expects_forge:
             NOTICES.append(("other", Path(workdir).name, "unreadable pull request data"))
+            _set_forge_incomplete(gitdir, "could not read GitHub PR data")
         return {}, Counter(), Counter(), 0
 
+    viewer = viewer_for(origin, workdir, acct=acct)
+    if len(rows) >= 100:
+        NOTICES.append(("other", Path(workdir).name, "open PR list capped at 100; some PRs may be missing"))
+        _set_forge_incomplete(gitdir, "open PR list capped at 100")
     if ttl > 0:
         try:
-            ck.write_text(json.dumps(rows))
-            os.chmod(ck, 0o600)
+            _atomic_write(ck, json.dumps({"viewer": viewer, "rows": rows}))
         except OSError:
             pass
-    return decode_prs(rows)
+    return decode_prs(rows, viewer=viewer, gitdir=gitdir)
 
 
 MergedRef = Dict[str, object]     # number, url, merged_at, author, head_oid
@@ -1250,7 +1383,7 @@ def fetch_merged_refs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Dict[str,
     if not have("gh"):
         return {}
     origin = repo_facts(gitdir)[1]
-    if "github.com" not in origin or known_unseen(origin):
+    if not is_forge_origin(origin) or known_unseen(origin):
         return {}
     key = hashlib.sha1(("merged:" + (origin or workdir)).encode()).hexdigest()[:16]
     ck = cache_dir() / f"pr-{key}.json"
@@ -1269,19 +1402,25 @@ def fetch_merged_refs(workdir: str, gitdir: str, ttl: int = PR_TTL) -> Dict[str,
     if rc != 0 or not out:
         return {}
     try:
-        refs = {r["headRefName"]: {"number": int(r["number"]), "url": r.get("url", ""),
-                                   "title": r.get("title") or "",
-                                   "merged_at": r.get("mergedAt", ""),
-                                   "author": (r.get("author") or {}).get("login", ""),
-                                   "head_oid": r.get("headRefOid", ""),
-                                   "merge_oid": (r.get("mergeCommit") or {}).get("oid", "")}
-                for r in json.loads(out)}
+        # `gh pr list` returns newest first; keep the first entry per branch
+        # name so an older reused branch does not overwrite the latest merge.
+        refs: Dict[str, MergedRef] = {}
+        for r in json.loads(out):
+            name = r["headRefName"]
+            if name not in refs:
+                refs[name] = {
+                    "number": int(r["number"]), "url": r.get("url", ""),
+                    "title": r.get("title") or "",
+                    "merged_at": r.get("mergedAt", ""),
+                    "author": (r.get("author") or {}).get("login", ""),
+                    "head_oid": r.get("headRefOid", ""),
+                    "merge_oid": (r.get("mergeCommit") or {}).get("oid", ""),
+                }
     except (json.JSONDecodeError, KeyError, ValueError):
         return {}
     if ttl > 0:
         try:
-            ck.write_text(json.dumps(refs))
-            os.chmod(ck, 0o600)
+            _atomic_write(ck, json.dumps(refs))
         except OSError:
             pass
     return refs
@@ -1295,8 +1434,13 @@ def attach_closed_pr(w: Worktree, gitdir: str, workdir: str, ttl: int = PR_TTL) 
     """
     if w.pr or not w.branch or w.primary or w.is_base or not have("gh"):
         return
+    # A branch whose commits are all strictly local has never been on the forge.
+    if w.ahead > 0 and w.unpushed >= w.ahead and not w.landed:
+        rc_up, up, _ = git(["config", "--get", f"branch.{w.branch}.remote"], cwd=w.path)
+        if rc_up != 0 or not up:
+            return
     origin = repo_facts(gitdir)[1]
-    if "github.com" not in origin or known_unseen(origin):
+    if not is_forge_origin(origin) or known_unseen(origin):
         return
     key = hashlib.sha1(("closed:" + origin + ":" + w.branch).encode()).hexdigest()[:16]
     ck = cache_dir() / f"pr-{key}.json"
@@ -1320,7 +1464,7 @@ def attach_closed_pr(w: Worktree, gitdir: str, workdir: str, ttl: int = PR_TTL) 
             return
         if ttl > 0:
             try:
-                ck.write_text(json.dumps(rows)); os.chmod(ck, 0o600)
+                _atomic_write(ck, json.dumps(rows))
             except OSError: pass
     if len(rows) >= 100:
         NOTICES.append(("other", w.repo, "closed branch history capped at 100; linked PR counts may be incomplete"))
@@ -1392,36 +1536,139 @@ def squashed(gitdir: str, head: str, merge_oid: str) -> bool:
         return False
 
     def patch_id(a: str, b: str) -> str:
-        rc, diff, _ = git(["diff", a, b], gitdir=gitdir, timeout=60)
-        if rc != 0 or not diff.strip():
+        try:
+            diff_proc = subprocess.run(
+                ["git", "--git-dir", gitdir, "diff", a, b],
+                capture_output=True, timeout=60, env={**os.environ, **GIT_ENV},
+                text=True, errors="replace",
+            )
+            if diff_proc.returncode != 0 or not diff_proc.stdout.strip():
+                return ""
+            pid_proc = subprocess.run(
+                ["git", "patch-id", "--stable"], input=diff_proc.stdout,
+                capture_output=True, timeout=60, text=True, errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired):
             return ""
-        out = subprocess.run(["git", "patch-id", "--stable"], input=diff,
-                             capture_output=True, text=True).stdout.split()
+        out = pid_proc.stdout.split() if pid_proc.returncode == 0 else []
         return out[0] if out else ""
 
     mine = patch_id(base.strip(), head)
     return bool(mine) and mine == patch_id(f"{merge_oid}^", merge_oid)
 
 
-def decode_prs(rows) -> Tuple[Dict[str, PR], Counter, Counter, int]:
+SUBMITTED_REVIEW_STATES = {"APPROVED", "COMMENTED", "CHANGES_REQUESTED"}
+
+
+def _viewer_review_fields(row: dict, viewer: str) -> Tuple[str, str, bool, str, bool]:
+    """Compute (review_state, reviewed_at, rerequested, last_commit_at, review_done)
+    for `viewer` on an open PR row. Missing data never claims `review_done`."""
+    if not viewer:
+        return "", "", False, "", False
+    vlow = viewer.lower()
+    author = ((row.get("author") or {}).get("login") or "").lower()
+    # Latest submitted review by viewer across `reviews` and `latestReviews`.
+    best_state, best_at, best_ts = "", "", 0
+    for bucket in (row.get("reviews") or [], row.get("latestReviews") or []):
+        for rv in bucket:
+            if not isinstance(rv, dict):
+                continue
+            who = ((rv.get("author") or {}).get("login") or "").lower()
+            state = str(rv.get("state") or "").upper()
+            at = str(rv.get("submittedAt") or "")
+            if who != vlow or state not in SUBMITTED_REVIEW_STATES or not at:
+                continue
+            ts = _parse_iso_unix(at)
+            if ts >= best_ts:
+                best_ts, best_at, best_state = ts, at, state
+    # Re-requested explicitly as a user reviewer.
+    rerequested = False
+    for req in (row.get("reviewRequests") or []):
+        if isinstance(req, dict) and str(req.get("login") or "").lower() == vlow:
+            rerequested = True
+            break
+    # Latest commit timestamp on the PR.
+    last_commit_at, last_commit_ts = "", 0
+    for cm in (row.get("commits") or []):
+        if not isinstance(cm, dict):
+            continue
+        at = str(cm.get("committedDate") or cm.get("authoredDate") or "")
+        ts = _parse_iso_unix(at)
+        if ts > last_commit_ts:
+            last_commit_ts, last_commit_at = ts, at
+    is_colleague = bool(author) and author != vlow
+    # Require a verified review timestamp, not re-requested, and no commit pushed
+    # after the review. If commits list was omitted (older/minimal fixture), do
+    # not claim done unless `commits` key was explicitly present.
+    has_commits_data = "commits" in row and isinstance(row.get("commits"), list)
+    done = (is_colleague and bool(best_state) and best_ts > 0 and not rerequested
+            and has_commits_data and (last_commit_ts == 0 or last_commit_ts <= best_ts))
+    return best_state, best_at, rerequested, last_commit_at, done
+
+
+def decode_prs(rows, viewer: str = "", gitdir: str = "") -> Tuple[Dict[str, PR], Counter, Counter, int]:
     """The PR map, from gh's rows or the cached copy of them."""
     prs: Dict[str, PR] = {}
+    by_oid: Dict[str, PR] = {}
     bases: Counter = Counter()
     failure_rate: Counter = Counter()
     for r in rows:
         verdict, failing = rollup_verdict(r.get("statusCheckRollup"))
-        prs[r["headRefName"]] = PR(
+        name = r["headRefName"]
+        rv_state, rv_at, rv_rereq, last_cm, rv_done = _viewer_review_fields(r, viewer)
+        pr = PR(
             number=r["number"], state=r.get("state", "OPEN"),
             draft=bool(r.get("isDraft")), checks=verdict,
             review=r.get("reviewDecision") or "none", failing=failing,
             url=r.get("url", ""), title=r.get("title") or "",
+            head_oid=r.get("headRefOid") or "",
             author=(r.get("author") or {}).get("login", ""),
             base=r.get("baseRefName") or "",
+            viewer=viewer,
+            viewer_review_state=rv_state,
+            viewer_reviewed_at=rv_at,
+            viewer_rerequested=rv_rereq,
+            last_commit_at=last_cm,
+            review_done=rv_done,
         )
+        if name not in prs:
+            prs[name] = pr
+        if pr.head_oid and pr.head_oid not in by_oid:
+            by_oid[pr.head_oid] = pr
         failure_rate.update(set(failing))
         if r.get("baseRefName"):
             bases[r["baseRefName"]] += 1
+    if gitdir and by_oid:
+        with _forge_lock:
+            _open_prs_by_oid[gitdir] = by_oid
     return prs, bases, failure_rate, len(rows)
+
+
+def match_open_pr(prs: Dict[str, PR], branch: Optional[str], upstream: str, head: str,
+                  by_oid: Optional[Dict[str, PR]] = None) -> Optional[PR]:
+    """Attach an open PR to a checkout, preferring commit identity over branch name.
+
+    Order:
+    1. Exact HEAD commit equal to a PR's `headRefOid` (works for detached HEAD
+       review checkouts, renamed local branches, and avoids fork name collisions).
+    2. Configured upstream branch name (e.g. `review/repo-12` tracking `origin/feat-x`).
+    3. Local branch name (`prs.get(branch)`).
+    """
+    if head:
+        if by_oid and head in by_oid:
+            return by_oid[head]
+        oid_hits = [p for p in prs.values() if p.head_oid and p.head_oid == head]
+        if oid_hits:
+            if upstream and upstream in prs and prs[upstream].head_oid == head:
+                return prs[upstream]
+            if branch and branch in prs and prs[branch].head_oid == head:
+                return prs[branch]
+            return oid_hits[0]
+    if upstream and upstream in prs:
+        return prs[upstream]
+    if branch and branch in prs:
+        return prs[branch]
+    return None
 
 
 def subtract_baseline(prs: Dict[str, PR], failure_rate: Counter, total: int) -> None:
@@ -1727,25 +1974,22 @@ def load_size_cache() -> None:
 
 
 def save_size_cache() -> None:
-    if not _SIZE_CACHE:
-        return
-    try:
+    with _size_cache_lock:
+        if not _SIZE_CACHE:
+            return
         now = time.time()
         fresh = {k: v for k, v in _SIZE_CACHE.items() if now - v[1] < _SIZE_CACHE_TTL}
-        f = _size_cache_file()
-        f.write_text(json.dumps(fresh))
-        # These name private repositories and branches. Default umask leaves
-        # them world-readable, which hands every local account a map of what
-        # you work on.
-        os.chmod(f, 0o600)
+    try:
+        _atomic_write(_size_cache_file(), json.dumps(fresh))
     except OSError:
         pass
 
 
 def forget_size(path: str) -> None:
     """Drop cached sizes for a path and everything under it, after we change it."""
-    for k in [k for k in _SIZE_CACHE if k == path or k.startswith(path + os.sep)]:
-        _SIZE_CACHE.pop(k, None)
+    with _size_cache_lock:
+        for k in [k for k in _SIZE_CACHE if k == path or k.startswith(path + os.sep)]:
+            _SIZE_CACHE.pop(k, None)
 
 
 def du_many(paths: List[str], timeout: int = 600) -> Dict[str, int]:
@@ -1762,17 +2006,19 @@ def du_many(paths: List[str], timeout: int = 600) -> Dict[str, int]:
     now = time.time()
     out: Dict[str, int] = {}
     ask: List[str] = []
-    for p in paths:
-        hit = _SIZE_CACHE.get(p)
-        if hit and (now - hit[1]) < _SIZE_CACHE_TTL:
-            out[p] = int(hit[0])
-        else:
-            ask.append(p)
+    with _size_cache_lock:
+        for p in paths:
+            hit = _SIZE_CACHE.get(p)
+            if hit and (now - hit[1]) < _SIZE_CACHE_TTL:
+                out[p] = int(hit[0])
+            else:
+                ask.append(p)
     if not ask:
         return out
     rc, text, _ = sh(["du", "-sk"] + ask, timeout=timeout)
     # du keeps going after an unreadable path, so a non-zero exit still carries
     # usable lines for everything it did manage to read.
+    fresh: Dict[str, List] = {}
     for line in text.splitlines():
         parts = line.split("\t", 1)
         if len(parts) != 2:
@@ -1783,7 +2029,10 @@ def du_many(paths: List[str], timeout: int = 600) -> Dict[str, int]:
             continue
         path = parts[1]
         out[path] = kb
-        _SIZE_CACHE[path] = [kb, now]
+        fresh[path] = [kb, now]
+    if fresh:
+        with _size_cache_lock:
+            _SIZE_CACHE.update(fresh)
     for p in ask:
         out.setdefault(p, -1)
     return out
@@ -1792,7 +2041,8 @@ def du_many(paths: List[str], timeout: int = 600) -> Dict[str, int]:
 def du_kb(path: str, timeout: int = 120, cache: bool = True) -> int:
     if cache:
         load_size_cache()
-        hit = _SIZE_CACHE.get(path)
+        with _size_cache_lock:
+            hit = _SIZE_CACHE.get(path)
         if hit and (time.time() - hit[1]) < _SIZE_CACHE_TTL:
             return int(hit[0])
     rc, out, _ = sh(["du", "-sk", path], timeout=timeout)
@@ -1803,7 +2053,8 @@ def du_kb(path: str, timeout: int = 120, cache: bool = True) -> int:
     except (ValueError, IndexError):
         return -1
     if cache:
-        _SIZE_CACHE[path] = [kb, time.time()]
+        with _size_cache_lock:
+            _SIZE_CACHE[path] = [kb, time.time()]
     return kb
 
 
@@ -1940,6 +2191,7 @@ def human(kb: int) -> str:
 _state: Dict[str, dict] = {}
 _state_loaded = False
 _state_ignore_file = False  # --refresh: start empty, and overwrite on save
+_state_lock = threading.Lock()
 
 
 def _state_file() -> Path:
@@ -1950,22 +2202,26 @@ def load_state() -> None:
     global _state_loaded
     if _state_loaded:
         return
-    _state_loaded = True
-    if _state_ignore_file:
-        return
-    try:
-        _state.update(json.loads(_state_file().read_text()))
-    except Exception:
-        pass
+    with _state_lock:
+        if _state_loaded:
+            return
+        if not _state_ignore_file:
+            try:
+                loaded = json.loads(_state_file().read_text())
+                if isinstance(loaded, dict):
+                    _state.update(loaded)
+            except Exception:
+                pass
+        _state_loaded = True
 
 
 def save_state() -> None:
-    if not _state:
-        return
+    with _state_lock:
+        if not _state:
+            return
+        snapshot = dict(_state)
     try:
-        f = _state_file()
-        f.write_text(json.dumps(_state))
-        os.chmod(f, 0o600)
+        _atomic_write(_state_file(), json.dumps(snapshot))
     except OSError:
         pass
 
@@ -2052,12 +2308,13 @@ def _refs_digest(gitdir: str) -> Optional[str]:
         d = stack.pop()
         try:
             with os.scandir(d) as it:
-                for e in it:
-                    if e.is_dir(follow_symlinks=False):
-                        stack.append(e.path)
-                    else:
-                        st = e.stat(follow_symlinks=False)
-                        h.update(f"{e.path}:{st.st_mtime_ns}:{st.st_size}\n".encode())
+                entries = sorted(it, key=lambda e: e.name)
+            for e in entries:
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    h.update(f"{e.path}:{st.st_mtime_ns}:{st.st_size}\n".encode())
         except OSError:
             return None
     return h.hexdigest()[:20]
@@ -2133,17 +2390,27 @@ def fingerprint(path: str, gitdir: str, salt: Sequence[str] = ()) -> str:
 
 
 _identity: Dict[str, str] = {}
+_identity_lock = threading.Lock()
 
 
 def identity(gitdir: str, path: str) -> str:
-    """Your commit email in this repo, lowercased; asked once per repo.
+    """Your commit email(s) in this checkout, lowercased and comma-joined.
 
-    Per repo because one machine commits as a work identity in some repos and
-    a personal one in others, and per-repo config is where that is decided.
+    Keyed by checkout path so per-directory `includeIf` git rules apply to
+    linked worktrees too, and uses `--get-all` so secondary configured emails
+    are recognised as yours rather than a colleague's.
     """
-    if gitdir not in _identity:
-        _identity[gitdir] = git(["config", "user.email"], cwd=path)[1].strip().lower()
-    return _identity[gitdir]
+    key = os.path.realpath(path)
+    with _identity_lock:
+        hit = _identity.get(key)
+    if hit is not None:
+        return hit
+    _, out, _ = git(["config", "--get-all", "user.email"], cwd=path)
+    emails = sorted({e.strip().lower() for e in out.splitlines() if e.strip()})
+    value = ",".join(emails)
+    with _identity_lock:
+        _identity[key] = value
+    return value
 
 
 def base_value(gitdir: str, base: Optional[str]) -> str:
@@ -2154,12 +2421,40 @@ def base_value(gitdir: str, base: Optional[str]) -> str:
     return ref_value(gitdir, ref) or ref_value(gitdir, "refs/heads/" + base) or "-"
 
 
-STATE_VERSION = 7       # bumped whenever what a fingerprint covers, or how a base is chosen, changes
+STATE_VERSION = 8       # bumped whenever what a fingerprint covers, or how a base is chosen, changes
 
 
 CACHED_FIELDS = ("ahead", "behind", "last_commit", "unpushed", "unpushed_mine",
-                 "base", "base_source",
+                 "my_commits", "base", "base_source",
                  "landed", "solo_log")
+
+
+def _head_oid_fast(path: str, gitdir: str) -> str:
+    """Resolve HEAD's 40-char commit OID via direct file read when possible."""
+    wt_git = _worktree_gitdir(path, gitdir)
+    if wt_git:
+        try:
+            raw = Path(wt_git, "HEAD").read_text().strip()
+            if raw.startswith("ref: "):
+                val = ref_value(gitdir, raw[5:].strip())
+                if val:
+                    return val
+            elif len(raw) >= 40:
+                return raw
+        except OSError:
+            pass
+    rc, out, _ = git(["rev-parse", "HEAD"], cwd=path)
+    return out.strip() if rc == 0 else ""
+
+
+def _upstream_branch(gitdir: str, branch: Optional[str]) -> str:
+    """Short remote branch name configured as `branch.<branch>.merge`, or ''."""
+    if not branch:
+        return ""
+    rc, merge, _ = git(["config", "--get", f"branch.{branch}.merge"], gitdir=gitdir)
+    if rc != 0 or not merge:
+        return ""
+    return merge.replace("refs/heads/", "", 1).strip()
 
 
 def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
@@ -2202,6 +2497,9 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
             if xy[1] != ".":
                 w.unstaged += 1
             w.deleted += xy.count("D")
+        elif line.startswith("u "):
+            # Unmerged conflict entry: always uncommitted work, never clean.
+            w.unstaged += 1
         elif line.startswith("? "):
             w.untracked += 1
 
@@ -2209,16 +2507,24 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
     merged_oid = str(merged["head_oid"]) if merged else "-"
     merge_oid = str(merged.get("merge_oid", "")) if merged else ""
     top_vote = pr_bases.most_common(1)[0][0] if pr_bases else ""
-    open_pr = prs.get(branch) if branch else None
+    with _forge_lock:
+        by_oid = dict(_open_prs_by_oid.get(gitdir) or {})
+    head_for_pr = _head_oid_fast(path, gitdir) if (prs or by_oid) else ""
+    upstream = _upstream_branch(gitdir, branch) if (branch and prs) else ""
+    open_pr = match_open_pr(prs, branch, upstream, head_for_pr, by_oid=by_oid) if (prs or by_oid) else None
     pr_base = open_pr.base if open_pr else ""
+    colleague_pr = bool(open_pr and open_pr.state == "OPEN" and open_pr.viewer
+                        and open_pr.author and open_pr.author.lower() != open_pr.viewer.lower())
     me = identity(gitdir, path)
-    cached = _state.get(path)
+    with _state_lock:
+        cached = _state.get(path)
     if cached is not None and cached.get("v") != STATE_VERSION:
         cached = None
 
     def fp_for(base: Optional[str]) -> str:
         return fingerprint(path, gitdir,
                            salt=(merged_oid, merge_oid, top_vote, pr_base, me,
+                                 "1" if colleague_pr else "0",
                                  base_value(gitdir, base)))
 
     fp = fp_for(cached["base"]) if cached else ""
@@ -2234,15 +2540,19 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
     else:
         base, source = resolve_base(gitdir, repo, branch, cfg, pr_bases, pr_base)
         w.base, w.base_source = base or "(none)", source
-        head = git(["rev-parse", "HEAD"], cwd=path)[1]
+        head_rc, head, _ = git(["rev-parse", "HEAD"], cwd=path)
+        if head_rc != 0 or not head:
+            head = ""
+            w.uncertain = w.uncertain or "cannot read HEAD commit"
         w.landed = bool(merged) and landed(gitdir, head, merged_oid, merge_oid)
         if base and head and ref_exists(gitdir, base):
             rc, ab, _ = git(["rev-list", "--left-right", "--count", f"{base}...{head}"],
                             gitdir=gitdir)
-            if rc == 0 and ab:
-                parts = ab.split()
-                if len(parts) == 2:
-                    w.behind, w.ahead = int(parts[0]), int(parts[1])
+            parts = ab.split() if rc == 0 and ab else []
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                w.behind, w.ahead = int(parts[0]), int(parts[1])
+            else:
+                w.uncertain = w.uncertain or "cannot compare branch with its base"
         ts = git(["log", "-1", "--format=%ct"], cwd=path)[1]
         w.last_commit = int(ts) if ts.isdigit() else 0
         # Commits reachable from HEAD that no remote-tracking ref contains -
@@ -2263,31 +2573,58 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
             rows = [l.split("\0", 1) for l in log.splitlines() if "\0" in l]
             # With no identity configured there is no telling whose they are,
             # so all of them count: overstating a risk is the safe mistake.
-            mine = [r for r in rows if not me or r[0].strip().lower() == me]
+            my_emails = {e for e in me.split(",") if e}
+            mine = [r for r in rows if not my_emails or r[0].strip().lower() in my_emails]
             w.unpushed_mine = len(mine) if rows else w.unpushed
             w.solo_log = [r[1].strip()[:120] for r in (mine or rows)[:5] if r[1].strip()]
         if w.landed:
             # Proven inside what the forge merged, so not at risk whoever
             # wrote them. `unpushed` keeps the raw count, as evidence.
             w.unpushed_mine = 0
+        if colleague_pr and base and head and w.ahead > 0 and ref_exists(gitdir, base):
+            # Confirm the viewer did not author any commits on a colleague's PR.
+            rc_au, authors, _ = git(["log", "--format=%ae", f"{base}..{head}"],
+                                    gitdir=gitdir, timeout=60)
+            my_emails = {e for e in me.split(",") if e}
+            if rc_au != 0 or not my_emails:
+                w.my_commits = w.ahead
+            else:
+                w.my_commits = sum(1 for a in authors.splitlines()
+                                   if a.strip().lower() in my_emails)
         fp = fp_for(w.base)
-        if fp:
-            _state[path] = dict({f: getattr(w, f) for f in CACHED_FIELDS},
-                                fp=fp, v=STATE_VERSION)
+        if fp and not w.uncertain:
+            with _state_lock:
+                _state[path] = dict({f: getattr(w, f) for f in CACHED_FIELDS},
+                                    fp=fp, v=STATE_VERSION)
 
-    w.is_base = bool(branch) and w.base != "(none)" and w.base.split("/", 1)[-1] == branch
+    def _base_branch_name(ref: str) -> str:
+        if ref.startswith("refs/heads/"):
+            return ref[len("refs/heads/"):]
+        if ref.startswith("refs/remotes/"):
+            rest = ref[len("refs/remotes/"):]
+            return rest.split("/", 1)[1] if "/" in rest else rest
+        if "/" in ref:
+            head_part, tail = ref.split("/", 1)
+            # Only strip a remote prefix when the ref is actually a remote-tracking ref,
+            # not a local branch with a slash such as `release/1.0`.
+            if ref_exists(gitdir, f"refs/remotes/{ref}") and not ref_exists(gitdir, f"refs/heads/{ref}"):
+                return tail
+            if head_part == base_remote(gitdir):
+                return tail
+        return ref
+
+    w.is_base = bool(branch) and w.base != "(none)" and _base_branch_name(w.base) == branch
     w.age_days = int((time.time() - w.last_commit) / 86400) if w.last_commit else 9999
 
-    if branch:
-        w.pr = prs.get(branch)
+    w.pr = open_pr
+    if branch and w.pr is None and merged and w.landed:
         # A merged PR by this name is attached only once the commits here are
         # proven to be inside what merged. Otherwise the branch is judged on
         # its git state alone, like any branch with no PR.
-        if w.pr is None and merged and w.landed:
-            w.pr = PR(number=int(merged["number"]), state="MERGED", draft=False,
-                      checks="none", review="none", url=str(merged["url"]),
-                      merged_at=str(merged["merged_at"]), author=str(merged["author"]),
-                      head_oid=merged_oid, title=str(merged.get("title") or ""))
+        w.pr = PR(number=int(merged["number"]), state="MERGED", draft=False,
+                  checks="none", review="none", url=str(merged["url"]),
+                  merged_at=str(merged["merged_at"]), author=str(merged["author"]),
+                  head_oid=merged_oid, title=str(merged.get("title") or ""))
 
     if os.path.isfile(os.path.join(path, ".gitmodules")):
         rc, modules, _ = git(["ls-files", "--stage"], cwd=path)
@@ -2323,16 +2660,21 @@ def scan_repo(gitdir: str, cfg: dict, want_ignored: bool = False) -> List[Worktr
             merged_refs = fetch_merged_refs(probe, gitdir)
 
     # Each worktree costs ~5 git invocations and they do not touch each other.
-    # Sequentially this is the whole runtime; in parallel it is one worktree.
-    workers = max(1, min(12, len(entries)))
+    # Bound inner width so nested repo+worktree pools do not storm posix_spawn.
+    workers = max(1, min(6, len(entries)))
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = pool.map(
             lambda e: probe_worktree(gitdir, repo, main_wt, e[0], e[1], cfg,
                                      pr_bases, prs, merged_refs, want_ignored),
             entries)
     rows = [w for w in results if w is not None]
+    with _forge_lock:
+        pr_unknown = _forge_incomplete.get(gitdir, "")
+    if pr_unknown:
+        for w in rows:
+            w.pr_unknown = pr_unknown
     if have("gh"):
-        with futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with futures.ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda w: attach_closed_pr(w, gitdir, w.path), rows))
     locks = {}
     for block in out.strip().split("\n\n"):
@@ -2882,7 +3224,7 @@ def keep_precious(w: Worktree, entries: Sequence[str], on_progress=None) -> Tupl
     rels = [r for r in rels if not any(r.startswith(o + "/") for o in rels if o != r)]
     try:
         dest.mkdir(parents=True)
-        for d in (root, dest):
+        for d in (root, root / w.repo, dest):
             os.chmod(d, 0o700)      # these are secrets; nobody else reads them
         for kept_count, rel in enumerate(rels):
             if on_progress:
@@ -2900,7 +3242,8 @@ def keep_precious(w: Worktree, entries: Sequence[str], on_progress=None) -> Tupl
         (dest / "FROM.txt").write_text(
             f"worktree: {w.path}\nbranch: {w.name}\n"
             f"kept: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-    except OSError as e:
+    except (OSError, shutil.Error) as e:
+        shutil.rmtree(dest, ignore_errors=True)
         return None, str(e)
     return dest, ""
 
@@ -2943,9 +3286,8 @@ def rescue_commit(w: Worktree, head: str) -> Tuple[Optional[str], str]:
     and every untracked file git does not ignore, on top of HEAD. Built through
     a throwaway index, so the folder's own index and files are not touched.
     Its ancestry is HEAD's, so commits on no branch are held by it too."""
-    fd, index = tempfile.mkstemp(prefix="wt-rescue-index-")
-    os.close(fd)
-    os.unlink(index)
+    tmpdir = tempfile.mkdtemp(prefix="wt-rescue-")
+    index = os.path.join(tmpdir, "index")
     env = {**GIT_ENV, "GIT_INDEX_FILE": index,
            "GIT_AUTHOR_NAME": "wt-manager", "GIT_AUTHOR_EMAIL": "wt-manager@localhost",
            "GIT_COMMITTER_NAME": "wt-manager", "GIT_COMMITTER_EMAIL": "wt-manager@localhost"}
@@ -2965,11 +3307,7 @@ def rescue_commit(w: Worktree, head: str) -> Tuple[Optional[str], str]:
             return None, "git commit-tree failed: " + err[:80]
         return commit, ""
     finally:
-        for leftover in (index, index + ".lock"):
-            try:
-                os.unlink(leftover)
-            except OSError:
-                pass
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def sweep_rescues(gitdir: str, repo: str, days: int = 7) -> int:
@@ -2980,6 +3318,11 @@ def sweep_rescues(gitdir: str, repo: str, days: int = 7) -> int:
     home = kept_root() / repo
     if not home.is_dir():
         return 0
+    try:
+        # `save_changes` maps `~N` collision suffixes to `-N` in ref names.
+        kept_ref_names = {entry.name.replace("~", "-") for entry in home.iterdir()}
+    except OSError:
+        return 0
     rc, out, _ = git(["for-each-ref", "--format=%(refname) %(committerdate:unix)", RESCUE_REFS + "/"],
                      gitdir=gitdir)
     gone = 0
@@ -2987,7 +3330,7 @@ def sweep_rescues(gitdir: str, repo: str, days: int = 7) -> int:
         ref, _, stamp = line.rpartition(" ")
         if not ref or not stamp.isdigit() or time.time() - int(stamp) < days * 86400:
             continue
-        if (home / ref.rsplit("/", 1)[-1]).exists():
+        if ref.rsplit("/", 1)[-1] in kept_ref_names:
             continue
         if git(["update-ref", "-d", ref], gitdir=gitdir)[0] == 0:
             gone += 1
@@ -3092,6 +3435,13 @@ def same_in_main(w: Worktree, entry: str) -> bool:
     if not main or os.path.realpath(main) == os.path.realpath(w.path):
         return False
     here, there = os.path.join(w.path, entry), os.path.join(main, entry)
+    # A symlink in the worktree pointing directly at the main checkout's file
+    # is the main checkout's copy — deleting the symlink loses nothing.
+    if os.path.islink(here) and os.path.isfile(there):
+        try:
+            return os.path.realpath(here) == os.path.realpath(there)
+        except OSError:
+            return False
     for p in (here, there):
         if os.path.islink(p) or not os.path.isfile(p):
             return False
@@ -3138,15 +3488,47 @@ def merged_leftovers(w: Worktree) -> bool:
             and (w.unpushed == 0 or w.landed))
 
 
+def is_review_checkout(w: Worktree) -> bool:
+    """True when this worktree holds a colleague's open PR with none of the
+    viewer's commits on it. Missing/failed PR data is never a review checkout."""
+    pr = w.pr
+    if not pr or pr.state != "OPEN" or w.pr_unknown:
+        return False
+    if not pr.viewer or not pr.author or pr.author.lower() == pr.viewer.lower():
+        return False
+    return w.unpushed_mine == 0 and w.my_commits == 0
+
+
+def review_verdict(w: Worktree) -> Optional[Tuple[str, str]]:
+    """Review-lifecycle verdict for a colleague's open PR checkout, or None
+    when the viewer has not reviewed it yet."""
+    if not is_review_checkout(w):
+        return None
+    pr = w.pr
+    assert pr is not None
+    if pr.review_done:
+        return "safe", f"you reviewed PR #{pr.number} · nothing of yours here"
+    if pr.viewer_reviewed_at:
+        if pr.viewer_rerequested:
+            return "busy", f"re-requested on PR #{pr.number}"
+        if pr.last_commit_at and _parse_iso_unix(pr.last_commit_at) > _parse_iso_unix(pr.viewer_reviewed_at):
+            return "busy", f"pushed since your review of PR #{pr.number}"
+    return None
+
+
 def on_a_remote(w: Worktree) -> bool:
     """Whether deleting this folder would lose no commit.
 
-    True when every commit is on a remote or inside what merged, or when the
-    only commits on no remote are someone else's and sit on a branch, which
-    `git worktree remove` leaves in the repo. Your own unpushed commits are
-    never covered: the folder is often the only reminder that they exist.
+    True when every commit is on a remote or inside what merged, when this is
+    a pure review checkout of a colleague's open PR (the commits live on the
+    PR on GitHub), or when the only commits on no remote are someone else's
+    and sit on a branch, which `git worktree remove` leaves in the repo. Your
+    own unpushed commits are never covered: the folder is often the only
+    reminder that they exist.
     """
     if w.unpushed == 0 or w.landed:
+        return True
+    if is_review_checkout(w):
         return True
     return bool(w.branch) and w.unpushed_mine == 0
 
@@ -3276,23 +3658,57 @@ def _folder_verdict(w: Worktree) -> Optional[dict]:
     if w.in_use:
         return {"verdict": "busy", "reason": "open in a terminal, editor or agent right now"}
     pr = w.pr
+    rv = review_verdict(w)
+    if rv is not None:
+        return {"verdict": rv[0], "reason": rv[1]}
     if pr and pr.state == "OPEN":
         return {"verdict": "busy", "reason": f"PR #{pr.number} open"}
+    # If this worktree was created or had its HEAD moved *after* the PR merged,
+    # it is fresh work reusing a merged branch name — never skip freshness.
+    if pr and pr.state == "MERGED" and pr.merged_at:
+        merged_ts = _parse_iso_unix(pr.merged_at)
+        newest = max(w.created, w.head_moved)
+        if merged_ts > 0 and newest > merged_ts + 60:
+            d, what = idle_days(w)
+            if d <= FRESH_DAYS:
+                return {"verdict": "busy",
+                        "reason": f"{what} today" if d == 0 else f"{what} {d} day{'s' if d != 1 else ''} ago"}
     if leftovers:
         n = w.would_lose
         return {"verdict": "safe",
                 "reason": f"PR #{pr.number} merged · {n} edit{'s' if n != 1 else ''} saved first"}
     if pr and pr.state == "MERGED":
         return {"verdict": "safe", "reason": f"PR #{pr.number} merged"}
+    if w.pr_unknown:
+        return {"verdict": "busy", "reason": w.pr_unknown}
     d, what = idle_days(w)
     if d <= FRESH_DAYS:
         return {"verdict": "busy",
                 "reason": f"{what} today" if d == 0 else f"{what} {d} day{'s' if d != 1 else ''} ago"}
+    if w.base_source == "unresolved" or w.base == "(none)":
+        return {"verdict": "busy", "reason": "base branch unresolved"}
     if w.status in (MERGED, EMPTY) or w.ahead == 0:
         return {"verdict": "safe", "reason": "nothing of its own" if w.status != MERGED else "merged"}
     if w.unpushed > 0:
         return {"verdict": "safe", "reason": "a colleague's commits stay on the branch"}
     return {"verdict": "safe", "reason": "on GitHub, never merged"}
+
+
+def _parse_iso_unix(raw: str) -> int:
+    """Parse an ISO-8601 UTC timestamp like `2026-11-24T12:00:00Z` to unix seconds."""
+    if not raw:
+        return 0
+    try:
+        from datetime import datetime, timezone
+        s = raw.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except ValueError:
+        return 0
 
 
 def removal_info(w: Worktree) -> dict:
@@ -3388,11 +3804,14 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
     # Branches that go with their folders, and protected files that are the
     # main checkout's own and so need no copy. Both are in the hash: a plan
     # that kept a branch must not approve a run that deletes it.
+    heads = {w.path: git(["rev-parse", "HEAD"], cwd=w.path)[1].strip() for w in cands}
     branches = {w.path: w.branch for w in cands if drop_branch and branch_is_done(w)}
     plan["branches"] = branches
-    duplicates = {w.path: [e for e in w.precious_hits if same_in_main(w, e)]
-                  for w in cands if not discard and w.precious_hits}
-    duplicates = {p: es for p, es in duplicates.items() if es}
+    duplicates = {w.path: ([e for e in w.precious_hits if not discard and same_in_main(w, e)]
+                           + [e for e in w.unknown_paths if not discard_unknown and w.path not in dropped
+                              and same_in_main(w, e)])
+                  for w in cands if (not discard and w.precious_hits) or (not discard_unknown and w.unknown_paths)}
+    duplicates = {p: sorted(set(es)) for p, es in duplicates.items() if es}
     plan["duplicates"] = duplicates
     # An override approves the ignored files too. If one appears after the
     # preview, the same worktree path must no longer authorise its removal.
@@ -3400,7 +3819,8 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
     # hash says which: a preview that set files aside must not approve a run
     # that deletes them.
     plan["plan"] = plan_hash("reap", [
-        f"{w.path}\t{','.join(sorted(w.precious_hits))}\t{','.join(sorted(w.unknown_paths))}"
+        f"{w.path}\t{heads.get(w.path, '')}\t{'force' if args.force else ''}"
+        f"\t{','.join(sorted(w.precious_hits))}\t{','.join(sorted(w.unknown_paths))}"
         f"\t{'discard' if discard else 'keep'}\t{'discard' if discard_unknown else 'keep'}"
         f"\t{','.join(changes.get(w.path, []))}\t{'folder' if folders else 'finished'}"
         f"\t{'anyway' if discard_work else ''}\t{plan['commits'].get(w.path, '')}"
@@ -3437,6 +3857,7 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             shown = ", ".join(same[:3]) + ("…" if len(same) > 3 else "")
             print(f"           {C.dim}{shown} — the same as the main checkout's, nothing to save{C.off}")
             precious = [e for e in precious if e not in same]
+            unknown = [e for e in unknown if e not in same]
         if precious and discard:
             # Said once more, right above the number, because this is the line
             # that is about to go.
@@ -3485,7 +3906,8 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
         progress(i, len(cands), f"removing {w.repo}/{w.name}")
         same = set(duplicates.get(w.path, []))
         keep = (([] if discard else [e for e in w.precious_hits if e not in same])
-                + ([] if discard_unknown or w.path in dropped else w.unknown_paths))
+                + ([] if discard_unknown or w.path in dropped
+                   else [e for e in w.unknown_paths if e not in same]))
         archived_kb = 0
         if changes.get(w.path) or w.path in bundled or w.path in plan["commits"]:
             progress(i, len(cands), f"saving changes in {w.repo}/{w.name}")
@@ -3526,9 +3948,14 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             forget_size(w.path)
             print(f"{C.green}removed{C.off} {w.repo}/{w.name}")
             if w.path in branches and cd:
-                # -D, not -d: a squash-merged branch is not an ancestor of
-                # anything, and "finished" was established above, not by git.
-                brc, _, berr = git(["branch", "-D", branches[w.path]], gitdir=cd)
+                # Verify the branch still points at the reviewed HEAD before
+                # removing it so a concurrent commit on that ref is never lost.
+                expected_oid = heads.get(w.path, "")
+                if expected_oid:
+                    brc, _, berr = git(["update-ref", "-d", f"refs/heads/{branches[w.path]}",
+                                        expected_oid], gitdir=cd)
+                else:
+                    brc, _, berr = git(["branch", "-D", branches[w.path]], gitdir=cd)
                 if brc == 0:
                     print(f"{C.green}removed{C.off} branch {branches[w.path]}")
                 else:
@@ -3548,14 +3975,19 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
 
 def drop_empty_parent(path: str) -> bool:
     """Remove the folder a worktree sat in, once the worktree was its last
-    occupant. Deleting the last worktree in `task-3/` left `task-3/` behind,
-    empty, and a sprint of those is a directory of empty folders. One level
-    only, nothing but Finder's `.DS_Store` may be in it, and never a home,
-    a filesystem root or a folder that holds a repo."""
+    occupant. One level only, nothing but Finder's `.DS_Store` may be in it,
+    and never a home, a filesystem root, a configured scan root, or a folder
+    that holds a repo."""
     parent = os.path.dirname(os.path.abspath(path))
+    home = os.path.realpath(os.path.expanduser("~"))
     if parent in ("/", os.path.expanduser("~")) or parent.count(os.sep) < 3:
         return False
     try:
+        real_parent = os.path.realpath(parent)
+        roots = {os.path.realpath(os.path.expanduser(r))
+                 for r in (load_config().get("roots") or []) if r}
+        if real_parent in roots or real_parent == home or os.path.exists(os.path.join(parent, ".git")):
+            return False
         if not only_finder_litter(parent):
             return False
         if ".DS_Store" in os.listdir(parent):
@@ -3670,9 +4102,14 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
                 failed += 1
                 row_failed = True
                 continue
-            if not os.path.exists(full):
+            if not os.path.lexists(full):
                 continue
             kb = du_kb(full, timeout=60)
+            if classify_ignored(rel, w.path) != SAFE:      # re-verify after du
+                failed += 1
+                row_failed = True
+                print(f"failed {w.repo}/{w.name}: {rel} is no longer safe build output")
+                continue
             try:
                 if os.path.isdir(full) and not os.path.islink(full):
                     shutil.rmtree(full)
@@ -3799,9 +4236,10 @@ def _push(wts: List[Worktree], args, plan: dict) -> int:
 
     begin_step()
     pushed, failed = 0, 0
-    for i, (w, remote, _) in enumerate(cands):
+    for i, (w, remote, head) in enumerate(cands):
         progress(i, len(cands), f"pushing {w.repo}/{w.name}")
-        rc, _, err = git(["push", "--set-upstream", remote, w.branch],
+        refspec = f"{head}:refs/heads/{w.branch}" if head else w.branch
+        rc, _, err = git(["push", "--set-upstream", remote, refspec],
                          cwd=w.path, timeout=180)
         if rc == 0:
             pushed += 1
@@ -3845,8 +4283,9 @@ def cmd_unlock(args) -> int:
         probe = Worktree(repo="", path=path, branch=None, primary=False, base="", base_source="",
                          locked=reason, origin=folder_origin(path))
         info = lock_info(probe) or {}
-        if info.get("pid") and not info.get("stale") and not args.force:
-            print(f"{C.yellow}skip{C.off} {p} {C.dim}(process {info['pid']} is still running — "
+        if (info.get("pid") or info.get("agent")) and not info.get("stale") and not args.force:
+            who = f"process {info['pid']} is still running" if info.get("pid") else "an agent session holds this lock"
+            print(f"{C.yellow}skip{C.off} {p} {C.dim}({who} — "
                   f"--force overrides){C.off}")
             failed += 1
             continue
@@ -3916,6 +4355,10 @@ SHELLS = {"sh", "bash", "zsh", "dash", "fish"}
 # A coding agent listens on a port too. It is shown, because it is there, and
 # never offered a Stop: ending it mid-session is not "stopping a dev server".
 SESSIONS = {"claude", "codex"}
+AGENT_ARGS_RE = re.compile(
+    r"(^|[\s/])(@anthropic-ai/claude-code|@openai/codex|claude-code|claude|codex)(\.js|\.mjs|\.cjs)?([\s/]|$)",
+    re.I,
+)
 STOP_WAIT = 3.0
 
 
@@ -3993,19 +4436,47 @@ def runner_name(command: str) -> str:
     return os.path.basename(first)
 
 
+def process_args(pid: int) -> str:
+    _, out, _ = sh(["ps", "-p", str(pid), "-o", "args="], timeout=4)
+    return out
+
+
+def is_agent_session(proc: Proc, args_line: Optional[str] = None) -> bool:
+    """True when `proc` is a coding agent, including Node/Bun-hosted CLIs whose
+    executable basename (`comm`) is `node` rather than `claude`/`codex`."""
+    name = runner_name(proc.command)
+    if name in SESSIONS:
+        return True
+    if name not in ("node", "bun", "deno") and not name.startswith("python"):
+        return False
+    line = process_args(proc.pid) if args_line is None else args_line
+    return bool(line) and bool(AGENT_ARGS_RE.search(line))
+
+
 def wraps_a_command(pid: int) -> bool:
     """A shell that exists to run one command line (`sh -c "next dev"`).
 
     The shell someone is typing into has no `-c`, and a login shell is spelled
     `-zsh`; neither is ever part of what `stop` signals.
     """
-    _, out, _ = sh(["ps", "-p", str(pid), "-o", "args="], timeout=4)
-    parts = out.split()
-    return len(parts) > 1 and bool(re.match(r"^-[a-z]*c$", parts[1]))
+    out = process_args(pid)
+    if not out:
+        return False
+    # Check flag tokens before the first non-flag argument so `zsh -l -c ...`
+    # and paths containing spaces before flags are handled cleanly.
+    for tok in out.split()[1:]:
+        if tok == "--":
+            return False
+        if not tok.startswith("-"):
+            continue
+        if re.match(r"^-[a-zA-Z]*c$", tok):
+            return True
+    return False
 
 
 def restart_chain(pid: int, table: Dict[int, Proc], cwds: Dict[int, str], root: str,
-                  wraps=wraps_a_command, depth: int = 6) -> List[Proc]:
+                  wraps=wraps_a_command, depth: int = 6,
+                  is_agent=is_agent_session) -> List[Proc]:
     """The parents that would bring a stopped listener straight back.
 
     `pnpm dev` is a `node` that runs `sh -c` that runs the `node` holding the
@@ -4022,6 +4493,8 @@ def restart_chain(pid: int, table: Dict[int, Proc], cwds: Dict[int, str], root: 
             break
         where = cwds.get(parent.pid)
         if not where or not within(root, where):
+            break
+        if is_agent(parent):
             break
         name = runner_name(parent.command)
         if name.startswith("-"):
@@ -4179,7 +4652,7 @@ def running(cfg: dict, here: bool = False) -> dict:
         row["folder"] = os.path.relpath(os.path.realpath(cwd), wt["path"])
         if row["folder"] == ".":
             row["folder"] = ""
-        row["stoppable"] = runner_name(proc.command) not in SESSIONS
+        row["stoppable"] = not is_agent_session(proc)
         row["also"] = [{"pid": p.pid, "command": p.command, "started": p.started}
                        for p in restart_chain(pid, table, cwds, wt["path"])]
         g = groups.get(wt["path"])
@@ -4258,7 +4731,7 @@ def cmd_stop(args, cfg: dict) -> int:
     if target.started != " ".join(args.started.split()) or target.command != args.command:
         return finish("refused", f"process {args.pid} is now {target.command}, started "
                                  f"{target.started} — not the one you were shown")
-    if runner_name(target.command) in SESSIONS:
+    if is_agent_session(target):
         return finish("refused", f"{target.command} is an agent session, not a dev server; "
                                  f"end it from its own window")
     ancestors: List[int] = []
@@ -4275,14 +4748,29 @@ def cmd_stop(args, cfg: dict) -> int:
 
     # Parents first: a runner that outlives its child starts another.
     doomed = list(reversed(restart_chain(args.pid, table, cwds, wt["path"]))) + [target]
+    # Re-verify every process's identity immediately before signalling to close
+    # the TOCTOU window opened by `lsof`, `git` and `ps` above.
+    fresh = process_table([p.pid for p in doomed])
+    now_target = fresh.get(target.pid)
+    if not alive(now_target):
+        return finish("gone")
+    if now_target.started != target.started or now_target.command != target.command:
+        return finish("refused", f"process {target.pid} changed before it could be stopped")
+    doomed = [p for p in doomed
+              if alive(fresh.get(p.pid))
+              and fresh[p.pid].started == p.started
+              and fresh[p.pid].command == p.command]
     sig = signal.SIGKILL if args.force else signal.SIGTERM
+    signaled: List[Proc] = []
     for p in doomed:
         try:
             os.kill(p.pid, sig)
+            signaled.append(p)
         except ProcessLookupError:
             pass
         except PermissionError:
-            return finish("refused", f"not permitted to signal {p.command} ({p.pid})")
+            return finish("refused", f"not permitted to signal {p.command} ({p.pid})",
+                          stopped=signaled, remaining=[q for q in doomed if q not in signaled])
 
     def still(now: Dict[int, Proc]) -> List[Proc]:
         return [p for p in doomed if alive(now.get(p.pid)) and now[p.pid].started == p.started]
@@ -4437,16 +4925,14 @@ def empty_locations(wts: List[Worktree]) -> List[str]:
     seen |= {os.path.dirname(w.path) for w in wts if folder_info(w) is not None}
     seen = {p for p in seen if os.path.isdir(p)}
     try:
-        f = _locations_file()
-        f.write_text(json.dumps(sorted(seen)))
-        os.chmod(f, 0o600)     # private repo layout, as with the size cache
+        _atomic_write(_locations_file(), json.dumps(sorted(seen)))
     except OSError:
         pass
     occupied = {os.path.dirname(w.path) for w in wts}
     return sorted(p for p in seen if p not in occupied and only_finder_litter(p))
 
 
-def leftovers(wts: List[Worktree]) -> List[dict]:
+def leftovers(wts: List[Worktree], measure_sizes: bool = True) -> List[dict]:
     """What a repo's worktree bookkeeping and its folders disagree about.
 
     `prunable`: git still lists a worktree whose folder is gone, usually one
@@ -4483,7 +4969,8 @@ def leftovers(wts: List[Worktree]) -> List[dict]:
                 continue
             if os.path.realpath(full) in listed or only_finder_litter(full):
                 continue
-            found.append({"kind": "orphan", "repo": repo, "path": full, "kb": max(du_kb(full), 0),
+            kb = max(du_kb(full), 0) if measure_sizes else -1
+            found.append({"kind": "orphan", "repo": repo, "path": full, "kb": kb,
                           "main": str(Path(gitdir).parent),
                           "reason": "a folder with files in it that git has no worktree for"})
     return found
@@ -4536,7 +5023,7 @@ def cmd_agent(wts: List[Worktree], args) -> int:
         "notices": notice_lines(),
         "roots": load_config().get("roots", []),
         "empty_locations": empty_locations(wts),
-        "leftovers": leftovers(wts),
+        "leftovers": leftovers(wts, measure_sizes=not getattr(args, "no_size", False)),
         # The sentence, decided here beside the mood it is derived from. A
         # client that wrote its own would rank the same facts a second time.
         "headline": mascot.headline(face["mood"], counts, reclaim, len(wts)),
@@ -4885,8 +5372,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                                                "agent", "push")) \
         else [w for w in wts if w.status not in HIDDEN_BY_DEFAULT]
 
-    # Every verb that carries a plan prints the plan instead of the census.
-    if args.json and args.cmd not in ("reap", "clean", "push"):
+    # Every verb that carries a plan or emits its own JSON envelope prints that instead of the census.
+    if args.json and args.cmd not in ("reap", "clean", "push", "agent"):
         payload = [dict(asdict(w), dirty=w.dirty, meaning=MEANING.get(w.status, ""))
                    for w in visible]
         print(json.dumps(payload, indent=2))

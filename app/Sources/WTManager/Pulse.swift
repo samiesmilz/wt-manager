@@ -74,9 +74,9 @@ final class Pulse: ObservableObject {
     }
 
     private func resume() {
-        guard wanted, !dark, !away, timer == nil else { return }
+        guard wanted, !dark, !away, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.tick += 1
                 NotificationCenter.default.post(name: Pulse.tickNote, object: nil)
             }
@@ -98,7 +98,11 @@ final class Pulse: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     change(self)
-                    if self.dark || self.away { self.pause() } else { self.resume() }
+                    if self.dark || self.away || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        self.pause()
+                    } else {
+                        self.resume()
+                    }
                 }
             })
         }
@@ -106,5 +110,6 @@ final class Pulse: ObservableObject {
         on(NSWorkspace.screensDidWakeNotification) { $0.dark = false }
         on(NSWorkspace.sessionDidResignActiveNotification) { $0.away = true }
         on(NSWorkspace.sessionDidBecomeActiveNotification) { $0.away = false }
+        on(NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { _ in }
     }
 }

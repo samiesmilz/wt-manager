@@ -37,7 +37,16 @@ public struct LinkedPRStats {
     }
 }
 
-public struct MergeNudge: Codable, Identifiable, Equatable {
+public struct MergeNudge: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let number: Int
+    public let repo: String
+    public var paths: [String]
+    public let occupiedKb: Int?
+    public let blocked: Bool
+}
+
+public struct ReviewNudge: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let number: Int
     public let repo: String
@@ -51,9 +60,24 @@ public struct MergeNudge: Codable, Identifiable, Equatable {
 /// a baseline, so installing the app doesn't announce years of old merges.
 public struct PRLifecycle: Codable {
     private var states: [String: String] = [:]
+    private var reviewStates: [String: Bool] = [:]
     private var initialized = false
     public private(set) var pending: [MergeNudge] = []
+    public private(set) var pendingReviews: [ReviewNudge] = []
     public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case states, reviewStates, initialized, pending, pendingReviews
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        states = try c.decodeIfPresent([String: String].self, forKey: .states) ?? [:]
+        reviewStates = try c.decodeIfPresent([String: Bool].self, forKey: .reviewStates) ?? [:]
+        initialized = try c.decodeIfPresent(Bool.self, forKey: .initialized) ?? false
+        pending = try c.decodeIfPresent([MergeNudge].self, forKey: .pending) ?? []
+        pendingReviews = try c.decodeIfPresent([ReviewNudge].self, forKey: .pendingReviews) ?? []
+    }
+
     public static func key(_ w: Worktree) -> String {
         if let url = w.linkedPR?.url, !url.isEmpty { return url }
         return "\(w.repoId ?? w.repo)/\(w.linkedPR?.number ?? 0)"
@@ -63,6 +87,10 @@ public struct PRLifecycle: Codable {
         // Prune only after a complete scan; a failed repo read isn't removal.
         if complete {
             pending = pending.compactMap { n in
+                var n = n; n.paths = n.paths.filter { live.contains($0) }
+                return n.paths.isEmpty ? nil : n
+            }
+            pendingReviews = pendingReviews.compactMap { n in
                 var n = n; n.paths = n.paths.filter { live.contains($0) }
                 return n.paths.isEmpty ? nil : n
             }
@@ -97,8 +125,41 @@ public struct PRLifecycle: Codable {
             }
             if pr.state != "MERGED" { pending.removeAll { $0.id == key } }
             states[key] = pr.state
+
+            // Review-submitted transition: colleague's open PR moves from not-done -> reviewDone.
+            let isReviewDone = pr.state == "OPEN" && pr.reviewDone
+            let wasReviewDone = reviewStates[key] ?? false
+            if initialized && !wasReviewDone && isReviewDone && !pendingReviews.contains(where: { $0.id == key }) {
+                let checkouts = rows.filter { !$0.primary && !$0.isBase && $0.atRisk == 0 }
+                let paths = Array(Set(checkouts.map(\.path))).sorted()
+                if !paths.isEmpty {
+                    let unique = Dictionary(grouping: checkouts, by: \.path).values.compactMap { $0.first }
+                    let measured = unique.allSatisfy { $0.sizeKb >= 0 }
+                    pendingReviews.append(ReviewNudge(
+                        id: key, number: pr.number, repo: first.repo, paths: paths,
+                        occupiedKb: measured ? unique.reduce(0) { $0 + $1.sizeKb } : nil,
+                        blocked: unique.contains { $0.wouldLose > 0 || ($0.folder != nil && $0.folder?.verdict != "safe") }
+                    ))
+                }
+            }
+            if isReviewDone, let index = pendingReviews.firstIndex(where: { $0.id == key }) {
+                let checkouts = rows.filter { !$0.primary && !$0.isBase && $0.atRisk == 0 }
+                let currentPaths = Set(checkouts.map(\.path))
+                let paths = (complete ? currentPaths : currentPaths.union(pendingReviews[index].paths)).sorted()
+                let unique = Dictionary(grouping: checkouts, by: \.path).values.compactMap { $0.first }
+                let measured = paths.count == unique.count && unique.allSatisfy { $0.sizeKb >= 0 }
+                pendingReviews[index] = ReviewNudge(
+                    id: key, number: pr.number, repo: first.repo, paths: paths,
+                    occupiedKb: measured ? unique.reduce(0) { $0 + $1.sizeKb } : nil,
+                    blocked: paths.count != unique.count || unique.contains { $0.wouldLose > 0 || ($0.folder != nil && $0.folder?.verdict != "safe") }
+                )
+                if paths.isEmpty { pendingReviews.remove(at: index) }
+            }
+            if !isReviewDone { pendingReviews.removeAll { $0.id == key } }
+            reviewStates[key] = isReviewDone
         }
         initialized = true
     }
     public mutating func dismiss(_ id: String) { pending.removeAll { $0.id == id } }
+    public mutating func dismissReview(_ id: String) { pendingReviews.removeAll { $0.id == id } }
 }

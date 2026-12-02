@@ -16,7 +16,7 @@ struct RunningView: View {
     @State private var probe = WindowProbe.Box()
     /// Fast enough to feel live, slow enough that reading three process
     /// tables is not itself something running all day.
-    private let tick = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    private let tick = Timer.publish(every: 3, tolerance: 0.5, on: .main, in: .common).autoconnect()
 
     struct Pending: Identifiable {
         let server: RunningServer
@@ -52,7 +52,9 @@ struct RunningView: View {
                             .padding(.horizontal, 20).padding(.vertical, 16)
                         }
                     }
-                    ForEach(running.worktrees) { wt in card(wt) }
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(running.worktrees) { wt in card(wt) }
+                    }
                     if !running.other.isEmpty { others(running.other) }
                 } else if store.runningError == nil {
                     Text("Looking for listening ports…")

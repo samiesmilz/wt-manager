@@ -5,14 +5,21 @@ import WTManagerKit
 /// give back. Read straight from the folder the engine copies them into, so
 /// the page is true even for sets kept by a version that listed nothing.
 struct KeptFilesView: View {
-    struct KeptSet: Identifiable, Hashable {
+    struct KeptSet: Identifiable, Hashable, Sendable {
         let url: URL
         let repo: String
         let name: String
         let date: Date
         let kb: Int
+        let summary: String
+        let isRescueRecord: Bool
         var id: String { url.path }
     }
+
+    private static let relativeDate: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        return f
+    }()
 
     @State private var sets: [KeptSet] = []
     @State private var loaded = false
@@ -65,7 +72,9 @@ struct KeptFilesView: View {
                         .padding(.horizontal, 20).padding(.vertical, 16)
                     }
                 } else {
-                    ForEach(repos, id: \.self) { repo in card(repo) }
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(repos, id: \.self) { repo in card(repo) }
+                    }
                     HStack {
                         Text(Store.count(sets.count, "set") + " · " + Store.human(sets.reduce(0) { $0 + $1.kb }))
                         Spacer()
@@ -116,17 +125,6 @@ struct KeptFilesView: View {
         }
     }
 
-    /// What a set holds, by name: the first few things in it.
-    private func contents(_ set: KeptSet) -> String {
-        let names: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: set.url.path)) ?? [])
-            .filter { !$0.hasPrefix(".DS_") }.sorted()
-        if names.isEmpty { return set.url.hasDirectoryPath ? "Empty" : "One file" }
-        // Only the record: the work itself is a rescue branch inside the repo.
-        if names == ["RESTORE.txt"] { return "Edits and commits, saved in the repo as a rescue branch" }
-        let head: String = names.prefix(3).joined(separator: ", ")
-        return names.count > 3 ? head + " and \(names.count - 3) more" : head
-    }
-
     private func expiry(_ set: KeptSet) -> String {
         guard keptDays > 0, set.date != Date.distantPast else { return "" }
         let left: Int = keptDays - Int(Date().timeIntervalSince(set.date) / 86400)
@@ -134,12 +132,12 @@ struct KeptFilesView: View {
     }
 
     private func row(_ set: KeptSet) -> some View {
-        let when: String = RelativeDateTimeFormatter().localizedString(for: set.date, relativeTo: Date())
+        let when: String = Self.relativeDate.localizedString(for: set.date, relativeTo: Date())
         return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(set.name).font(.system(size: 13, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle)
-                Text(contents(set)).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                Text(set.summary).font(.system(size: 12)).foregroundStyle(Palette.muted)
                     .lineLimit(1).truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,11 +180,8 @@ struct KeptFilesView: View {
     /// Copies a set into a folder you choose. The kept copy stays where it is.
     private func restore(_ set: KeptSet) {
         // A rescue is restored with git, and its record says how.
-        let record: URL = set.url.appendingPathComponent("RESTORE.txt")
-        let inside: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: set.url.path)) ?? [])
-            .filter { !$0.hasPrefix(".DS_") }
-        if inside == ["RESTORE.txt"] {
-            NSWorkspace.shared.open(record)
+        if set.isRescueRecord {
+            NSWorkspace.shared.open(set.url.appendingPathComponent("RESTORE.txt"))
             return
         }
         let panel = NSOpenPanel()
@@ -197,12 +192,20 @@ struct KeptFilesView: View {
         panel.message = "Choose where to put a copy of “\(set.name)”."
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         let target: URL = folder.appendingPathComponent(set.name)
-        do {
-            try FileManager.default.copyItem(at: set.url, to: target)
-            note = "Copied to " + target.path
-            NSWorkspace.shared.activateFileViewerSelecting([target])
-        } catch {
-            note = "Could not restore: " + error.localizedDescription
+        let source: URL = set.url
+        note = "Restoring \(set.name)…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try FileManager.default.copyItem(at: source, to: target)
+                DispatchQueue.main.async {
+                    note = "Copied to " + target.path
+                    NSWorkspace.shared.activateFileViewerSelecting([target])
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    note = "Could not restore: " + error.localizedDescription
+                }
+            }
         }
     }
 
@@ -210,9 +213,23 @@ struct KeptFilesView: View {
         do {
             try FileManager.default.trashItem(at: set.url, resultingItemURL: nil)
             sets.removeAll { $0.id == set.id }
+            note = nil
         } catch {
+            note = "Could not move \(set.name) to the Trash: " + error.localizedDescription
             NSSound.beep()
         }
+    }
+
+    private static func describeContents(at url: URL) -> (summary: String, isRescueRecord: Bool) {
+        let names: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? [])
+            .filter { !$0.hasPrefix(".DS_") }.sorted()
+        if names.isEmpty { return (url.hasDirectoryPath ? "Empty" : "One file", false) }
+        if names == ["RESTORE.txt"] {
+            return ("Edits and commits, saved in the repo as a rescue branch", true)
+        }
+        let head: String = names.prefix(3).joined(separator: ", ")
+        let summary = names.count > 3 ? head + " and \(names.count - 3) more" : head
+        return (summary, false)
     }
 
     /// `kept/<repo>/<set>/…`: one row per set, newest first.
@@ -227,8 +244,10 @@ struct KeptFilesView: View {
             for child in children {
                 let values = try? child.resourceValues(forKeys: [.contentModificationDateKey])
                 let date: Date = values?.contentModificationDate ?? Date.distantPast
+                let info = describeContents(at: child)
                 out.append(KeptSet(url: child, repo: repo.lastPathComponent, name: child.lastPathComponent,
-                                   date: date, kb: sizeKb(child)))
+                                   date: date, kb: sizeKb(child),
+                                   summary: info.summary, isRescueRecord: info.isRescueRecord))
             }
         }
         return out.sorted { $0.date > $1.date }

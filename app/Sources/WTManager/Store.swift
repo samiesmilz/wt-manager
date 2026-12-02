@@ -16,7 +16,11 @@ enum SettingKey {
 /// two rankings of it are not.
 @MainActor
 final class Store: ObservableObject {
-    @Published private(set) var envelope: Envelope?
+    @Published private(set) var envelope: Envelope? {
+        didSet { rebuildLocationCache() }
+    }
+    private var cachedParentCounts: [String: Int] = [:]
+    private var cachedLocations: [(id: String, count: Int)] = []
     @Published private(set) var error: String?
     @Published private(set) var busy = false
     /// What it is doing right now, so a slow pass reads as work rather than as
@@ -50,6 +54,7 @@ final class Store: ObservableObject {
         if let data = try? JSONEncoder().encode(prLifecycle) { UserDefaults.standard.set(data, forKey: prLifecycleKey) }
     }
     func dismissMerge(_ id: String) { prLifecycle.dismiss(id); savePRLifecycle() }
+    func dismissReview(_ id: String) { prLifecycle.dismissReview(id); savePRLifecycle() }
     let updates = UpdateChecker()
     @AppStorage("wtmanager.automaticUpdates") var automaticUpdates = false
     @AppStorage("wtmanager.celebrations") var celebrationsEnabled = true
@@ -131,12 +136,25 @@ final class Store: ObservableObject {
 
     static let elsewhere = "Elsewhere"
 
-    /// Where a folder sits, as the list groups it: its parent, home as `~`,
-    /// or "Elsewhere" for a folder alone in its parent, so a long tail of
-    /// one-folder places does not bury the full ones.
+    /// Precomputed once per envelope change so `location(of:)` is O(1).
+    private func rebuildLocationCache() {
+        var parents: [String: Int] = [:]
+        for w in folderRows { parents[Self.parent(w), default: 0] += 1 }
+        cachedParentCounts = parents
+        var counts: [String: Int] = [:]
+        for (parent, count) in parents {
+            counts[count > 1 ? parent : Self.elsewhere, default: 0] += count
+        }
+        cachedLocations = counts.map { (id: $0.key, count: $0.value) }
+            .sorted { a, b in
+                if (a.id == Self.elsewhere) != (b.id == Self.elsewhere) { return b.id == Self.elsewhere }
+                return a.count != b.count ? a.count > b.count : a.id < b.id
+            }
+    }
+
     func location(of w: Worktree) -> String {
         let parent = Self.parent(w)
-        return folderRows.filter { Self.parent($0) == parent }.count > 1 ? parent : Self.elsewhere
+        return (cachedParentCounts[parent] ?? 0) > 1 ? parent : Self.elsewhere
     }
 
     static func parent(_ w: Worktree) -> String {
@@ -146,16 +164,7 @@ final class Store: ObservableObject {
     }
 
     /// The places folders live, fullest first, "Elsewhere" last.
-    var locations: [(id: String, count: Int)] {
-        var counts: [String: Int] = [:]
-        let byParent = Dictionary(grouping: folderRows, by: Self.parent)
-        for (parent, ws) in byParent { counts[ws.count > 1 ? parent : Self.elsewhere, default: 0] += ws.count }
-        return counts.map { (id: $0.key, count: $0.value) }
-            .sorted { a, b in
-                if (a.id == Self.elsewhere) != (b.id == Self.elsewhere) { return b.id == Self.elsewhere }
-                return a.count != b.count ? a.count > b.count : a.id < b.id
-            }
-    }
+    var locations: [(id: String, count: Int)] { cachedLocations }
 
     /// A location's short name: its folder, with as much of the way to it as
     /// it takes to tell it apart from another of the same name.
@@ -201,6 +210,7 @@ final class Store: ObservableObject {
     let mascot: Mascot?
     private let engine = Engine()
     private var timers: [Timer] = []
+    private var wakeObserver: NSObjectProtocol?
 
     init(mascot: Mascot?) {
         self.mascot = mascot
@@ -240,15 +250,25 @@ final class Store: ObservableObject {
         refreshRunning()
         Pulse.shared.start()
         if automaticUpdates { updates.check() }
-        timers.append(Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 self?.refresh(measureDisk: false)
                 if self?.automaticUpdates == true { self?.updates.check() }
             }
-        })
-        timers.append(Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh(measureDisk: true) }
-        })
+        }
+        fast.tolerance = 30
+        timers.append(fast)
+        let disk = Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh(measureDisk: true) }
+        }
+        disk.tolerance = 120
+        timers.append(disk)
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.catchUp() }
+                }
+        }
     }
 
     /// A refresh that waits its turn. `refresh` drops the request when one is
@@ -340,7 +360,7 @@ final class Store: ObservableObject {
                 self.envelope = env
                 self.error = nil
                 self.countedAt = Date()
-                self.announceMerges(); self.announceDisk()
+                self.announceMerges(); self.announceReviews(); self.announceDisk()
             case .failure(let e):
                 self.error = e.localizedDescription
             }
@@ -396,8 +416,8 @@ final class Store: ObservableObject {
             switch result {
             case .success(let data):
                 if let env = try? JSONDecoder().decode(RunningEnvelope.self, from: data) {
-                    self.running = env
-                    self.runningError = env.error
+                    if self.running != env { self.running = env }
+                    if self.runningError != env.error { self.runningError = env.error }
                 } else {
                     self.runningError = "The list of running servers could not be read."
                 }
@@ -584,8 +604,12 @@ final class Store: ObservableObject {
             self.showingSettings = false
             // Counts first and disk behind them, exactly as at launch — the
             // first scan of a machine nobody has measured is the slow one.
-            self.refresh(measureDisk: false) { [weak self] in
-                self?.refresh(measureDisk: true)
+            if self.busy {
+                self.refreshWhenIdle(measureDisk: true)
+            } else {
+                self.refresh(measureDisk: false) { [weak self] in
+                    self?.refresh(measureDisk: true)
+                }
             }
         }
     }
@@ -905,9 +929,8 @@ extension Store {
                     p.preview = parsed
                     for skip in parsed.skipped {
                         if let i = self.envelope?.worktrees.firstIndex(where: { $0.path == skip.path }),
-                           let data = try? JSONSerialization.data(withJSONObject: ["state": "blocked", "reason": skip.why]),
-                           let info = try? JSONDecoder().decode(RemovalInfo.self, from: data), action.kind == .reap {
-                            self.envelope?.worktrees[i].removal = info
+                           action.kind == .reap {
+                            self.envelope?.worktrees[i].removal = RemovalInfo(state: "blocked", reason: skip.why)
                         }
                     }
                     p.stage = .reviewing
@@ -928,6 +951,7 @@ extension Store {
     func commit() {
         guard var p = plan, p.stage == .reviewing, let preview = p.preview,
               !preview.paths.isEmpty else { return }
+        let planID = p.id
         let action = p.action
         p.stage = .committing
         p.progress = nil
@@ -936,11 +960,11 @@ extension Store {
         plan = p
         var absorbed = false
         engine.run(["--json"] + action.commitArgs(for: preview), progress: { [weak self] pr in
-            guard let self, var plan = self.plan, plan.action == action else { return }
+            guard let self, var plan = self.plan, plan.id == planID else { return }
             plan.progress = pr
             self.plan = plan
         }) { [weak self] result in
-            guard let self, var p = self.plan, p.action == action else { return }
+            guard let self, var p = self.plan, p.id == planID else { return }
             switch result {
             case .success(let text):
                 p.result = Self.decodePlan(text)
@@ -1111,11 +1135,16 @@ extension Store {
     func resumeInClaude(_ w: Worktree) {
         let folder = URL(fileURLWithPath: w.path)
         let name = folder.lastPathComponent
+        let parent = folder.deletingLastPathComponent()
+        let grand = parent.deletingLastPathComponent()
+        guard parent.lastPathComponent == "worktrees", grand.lastPathComponent == ".claude" else {
+            openInTerminal(w)
+            return
+        }
         // `<repo>/.claude/worktrees/<name>`: three steps up is the repo.
-        let repo = folder.deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().path
+        let repo = grand.deletingLastPathComponent().path
         func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let script = "#!/bin/zsh -l\ncd \(quoted(repo)) && exec claude --worktree \(quoted(name)) --resume\n"
+        let script = "#!/bin/zsh -l\nrm -f -- \"$0\"\ncd \(quoted(repo)) && exec claude --worktree \(quoted(name)) --resume\n"
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("wt-manager-resume-\(UUID().uuidString).command")
         do {
@@ -1139,7 +1168,7 @@ extension Store {
             case .success(let text): self.commandNote = Store.lastLine(text)
             case .failure(let e): self.commandNote = Store.lastLine(e.localizedDescription)
             }
-            self.refresh(measureDisk: false)
+            self.refreshWhenIdle(measureDisk: false)
         }
     }
 
@@ -1161,7 +1190,7 @@ extension Store {
             runCommand(["prune", "--path", main, "--yes"])
         } else {
             commandNote = "Moved to the Trash. Its git entry is cleared on the next prune."
-            refresh(measureDisk: false)
+            refreshWhenIdle(measureDisk: false)
         }
     }
 
@@ -1179,12 +1208,24 @@ extension Store {
 // MARK: - formatting
 
 extension Store {
-    static func date(_ epoch: Int) -> String {
-        guard epoch > 0 else { return "—" }
+    private static let mediumDateTime: DateFormatter = {
         let f = DateFormatter()
         f.dateStyle = .medium
         f.timeStyle = .short
-        return f.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
+        return f
+    }()
+
+    private static let mediumDateOnly: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        return f
+    }()
+
+    private static let isoParser = ISO8601DateFormatter()
+
+    static func date(_ epoch: Int) -> String {
+        guard epoch > 0 else { return "—" }
+        return mediumDateTime.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
     }
 
     static func ago(_ days: Int) -> String {
@@ -1200,11 +1241,7 @@ extension Store {
 
     /// ISO8601 from the forge, as something a person reads.
     static func stamp(_ iso: String) -> String? {
-        guard !iso.isEmpty else { return nil }
-        let parser = ISO8601DateFormatter()
-        guard let d = parser.date(from: iso) else { return nil }
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        return f.string(from: d)
+        guard !iso.isEmpty, let d = isoParser.date(from: iso) else { return nil }
+        return mediumDateOnly.string(from: d)
     }
 }
