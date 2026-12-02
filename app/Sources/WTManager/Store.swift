@@ -757,7 +757,7 @@ extension Store {
                 return "You are done with this work, so it goes, but not without a copy. Edits are saved as a patch, commits stay on their branch or are saved as a bundle when they are on none, and only unrecognised files too large to set aside are deleted outright."
             }
             if folders {
-                return "Each folder is deleted through git, which keeps its branch. Nothing that exists only on this Mac goes: .env files and keys are set aside, and a merged PR's stray edits are saved first."
+                return "Each folder is deleted through git, which keeps its branch. Nothing that exists only on this Mac goes: .env files and keys are set aside, and stray edits on merged or review folders are saved first."
             }
             if discardChanges {
                 return "For pull requests that merged with every commit inside them. Uncommitted edits are saved as a patch and untracked files copied and verified, then the worktree is removed."

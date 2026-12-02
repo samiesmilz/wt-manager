@@ -460,18 +460,19 @@ struct PlanSheet: View {
         if let b = p.branches[path], !b.isEmpty {
             out.append(Note(ok: true, text: "Branch \(b) deleted too"))
         }
+        let dup = Set(p.duplicates[path] ?? [])
         if let d = p.duplicates[path], !d.isEmpty {
             out.append(Note(ok: true, text: listed(d) + (d.count == 1 ? " is" : " are")
                             + " identical to the main checkout’s, nothing to save"))
         }
-        if let pr = p.precious[path], !pr.isEmpty {
+        if let pr = p.precious[path]?.filter({ !dup.contains($0) }), !pr.isEmpty {
             if p.keptIn.isEmpty {
                 out.append(Note(ok: false, text: listed(pr) + (pr.count == 1 ? " goes" : " go") + " with the folder"))
             } else {
                 out.append(Note(ok: true, text: listed(pr) + " copied to Kept files and verified first"))
             }
         }
-        if let u = p.unknown[path], !u.isEmpty {
+        if let u = p.unknown[path]?.filter({ !dup.contains($0) }), !u.isEmpty {
             out.append(Note(ok: p.keepsUnknown, text: listed(u)
                             + (p.keepsUnknown ? " set aside too, unrecognised" : " removed too, unrecognised")))
         }
@@ -583,14 +584,16 @@ struct PlanSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 7) {
-                Text("Type the folder name to confirm").font(.system(size: 12)).foregroundStyle(Palette.muted)
-                TextField(folder, text: $typed)
+                (Text("Type ") + Text(folder).font(.system(size: 12, design: .monospaced)) + Text(" to confirm"))
+                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                TextField("", text: $typed,
+                          prompt: Text("Type \(folder) here").foregroundColor(Palette.muted.opacity(0.55)))
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, design: .monospaced))
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.field))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.controlLine, lineWidth: 1))
-                    .accessibilityLabel("Type the folder name to confirm")
+                    .accessibilityLabel("Type \(folder) to confirm")
             }
         }
     }

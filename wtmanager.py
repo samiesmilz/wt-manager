@@ -2549,6 +2549,7 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
     pr_base = open_pr.base if open_pr else ""
     colleague_pr = bool(open_pr and open_pr.state == "OPEN" and open_pr.viewer
                         and open_pr.author and open_pr.author.lower() != open_pr.viewer.lower())
+    check_my_commits = colleague_pr or is_named_review(w)
     me = identity(gitdir, path)
     with _state_lock:
         cached = _state.get(path)
@@ -2558,7 +2559,7 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
     def fp_for(base: Optional[str]) -> str:
         return fingerprint(path, gitdir,
                            salt=(merged_oid, merge_oid, top_vote, pr_base, me,
-                                 "1" if colleague_pr else "0",
+                                 "1" if check_my_commits else "0",
                                  base_value(gitdir, base)))
 
     fp = fp_for(cached["base"]) if cached else ""
@@ -2615,8 +2616,9 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
             # Proven inside what the forge merged, so not at risk whoever
             # wrote them. `unpushed` keeps the raw count, as evidence.
             w.unpushed_mine = 0
-        if colleague_pr and base and head and w.ahead > 0 and ref_exists(gitdir, base):
-            # Confirm the viewer did not author any commits on a colleague's PR.
+        if check_my_commits and base and head and w.ahead > 0 and ref_exists(gitdir, base):
+            # Confirm the viewer did not author any commits on a colleague's PR
+            # or a named review branch.
             rc_au, authors, _ = git(["log", "--format=%ae", f"{base}..{head}"],
                                     gitdir=gitdir, timeout=60)
             my_emails = {e for e in me.split(",") if e}
@@ -3533,6 +3535,32 @@ def is_review_checkout(w: Worktree) -> bool:
     return w.unpushed_mine == 0 and w.my_commits == 0
 
 
+def is_named_review(w: Worktree) -> bool:
+    """True when a linked worktree follows a review-checkout naming convention
+    (`review/...` branch or `review-...` / `review_...` folder)."""
+    if w.primary or w.is_base:
+        return False
+    branch = (w.branch or "").lower()
+    name = os.path.basename(w.path.rstrip(os.sep)).lower()
+    return branch.startswith("review/") or name.startswith(("review-", "review_"))
+
+
+def is_review_folder(w: Worktree) -> bool:
+    """True for a colleague's open PR checkout or a named review folder where
+    none of the commits are authored by the viewer."""
+    if is_review_checkout(w):
+        return True
+    return (is_named_review(w) and w.base_source != "unresolved"
+            and w.unpushed_mine == 0 and w.my_commits == 0)
+
+
+def review_leftovers(w: Worktree) -> bool:
+    """A review folder held back only by local uncommitted edits (for example,
+    build or IDE changes made while running someone else's PR). Saved to a
+    rescue branch before removal so nothing is lost."""
+    return is_review_folder(w) and w.would_lose > 0
+
+
 def review_verdict(w: Worktree) -> Optional[Tuple[str, str]]:
     """Review-lifecycle verdict for a colleague's open PR checkout, or None
     when the viewer has not reviewed it yet."""
@@ -3608,10 +3636,11 @@ def reap_blocker(w: Worktree, force: bool = False, discard_unknown: bool = False
                 return f"{what} {when} — too new to call abandoned", "--force"
     if w.unpushed > 0 and not w.landed and not force and not as_folder:
         return f"{w.unpushed} unpushed", "--force"
+    saveable_edits = merged_leftovers(w) or (folders and review_leftovers(w))
     if (w.would_lose > 0 and not force and not discard_work
-            and not (discard_changes and merged_leftovers(w))):
+            and not (discard_changes and saveable_edits)):
         return (f"{w.would_lose} uncommitted",
-                "--discard-changes" if merged_leftovers(w) else "--force")
+                "--discard-changes" if saveable_edits else "--force")
     if w.has_submodules and not force:
         return "contains submodules — review and remove explicitly in Terminal", "--force"
     if inspect:
@@ -3659,7 +3688,9 @@ def _folder_verdict(w: Worktree) -> Optional[dict]:
     """
     if w.primary or w.is_base:
         return None
-    leftovers = merged_leftovers(w)
+    m_leftovers = merged_leftovers(w)
+    r_leftovers = review_leftovers(w)
+    leftovers = m_leftovers or r_leftovers
     edits = 0 if leftovers else w.would_lose
     commits = 0
     if not on_a_remote(w):
@@ -3689,14 +3720,25 @@ def _folder_verdict(w: Worktree) -> Optional[dict]:
             reason = f"{human(w.unknown_kb)} of unrecognised files inside"
         return {"verdict": "kept", "reason": reason, "anyway": anyway,
                 **({"lock": lock} if lock else {})}
+
+    def _finish(verdict: str, reason: str) -> dict:
+        if r_leftovers:
+            n = w.would_lose
+            reason = f"{reason} · {n} edit{'s' if n != 1 else ''} saved first"
+        return {"verdict": verdict, "reason": reason}
+
     if w.in_use:
-        return {"verdict": "busy", "reason": "open in a terminal, editor or agent right now"}
+        return _finish("busy", "open in a terminal, editor or agent right now")
     pr = w.pr
     rv = review_verdict(w)
     if rv is not None:
-        return {"verdict": rv[0], "reason": rv[1]}
+        if r_leftovers and rv[0] == "safe" and pr is not None:
+            n = w.would_lose
+            return {"verdict": "safe",
+                    "reason": f"you reviewed PR #{pr.number} · {n} edit{'s' if n != 1 else ''} saved first"}
+        return _finish(rv[0], rv[1])
     if pr and pr.state == "OPEN":
-        return {"verdict": "busy", "reason": f"PR #{pr.number} open"}
+        return _finish("busy", f"PR #{pr.number} open")
     # If this worktree was created or had its HEAD moved *after* the PR merged,
     # it is fresh work reusing a merged branch name — never skip freshness.
     if pr and pr.state == "MERGED" and pr.merged_at:
@@ -3705,27 +3747,27 @@ def _folder_verdict(w: Worktree) -> Optional[dict]:
         if merged_ts > 0 and newest > merged_ts + 60:
             d, what = idle_days(w)
             if d <= FRESH_DAYS:
-                return {"verdict": "busy",
-                        "reason": f"{what} today" if d == 0 else f"{what} {d} day{'s' if d != 1 else ''} ago"}
-    if leftovers:
+                return _finish("busy",
+                               f"{what} today" if d == 0 else f"{what} {d} day{'s' if d != 1 else ''} ago")
+    if m_leftovers:
         n = w.would_lose
         return {"verdict": "safe",
                 "reason": f"PR #{pr.number} merged · {n} edit{'s' if n != 1 else ''} saved first"}
     if pr and pr.state == "MERGED":
         return {"verdict": "safe", "reason": f"PR #{pr.number} merged"}
     if w.pr_unknown:
-        return {"verdict": "busy", "reason": w.pr_unknown}
+        return _finish("busy", w.pr_unknown)
     d, what = idle_days(w)
     if d <= FRESH_DAYS:
-        return {"verdict": "busy",
-                "reason": f"{what} today" if d == 0 else f"{what} {d} day{'s' if d != 1 else ''} ago"}
+        return _finish("busy",
+                       f"{what} today" if d == 0 else f"{what} {d} day{'s' if d != 1 else ''} ago")
     if w.base_source == "unresolved" or w.base == "(none)":
-        return {"verdict": "busy", "reason": "base branch unresolved"}
+        return _finish("busy", "base branch unresolved")
     if w.status in (MERGED, EMPTY) or w.ahead == 0:
-        return {"verdict": "safe", "reason": "nothing of its own" if w.status != MERGED else "merged"}
+        return _finish("safe", "nothing of its own" if w.status != MERGED else "merged")
     if w.unpushed > 0:
-        return {"verdict": "safe", "reason": "a colleague's commits stay on the branch"}
-    return {"verdict": "safe", "reason": "on GitHub, never merged"}
+        return _finish("safe", "a colleague's commits stay on the branch")
+    return _finish("safe", "on GitHub, never merged")
 
 
 def _parse_iso_unix(raw: str) -> int:
@@ -3821,14 +3863,18 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             changes.pop(p)
     plan["changes"] = changes
     # Commits on no remote, and where each set ends up: a branch keeps its
-    # own, and a detached HEAD's are bundled, since nothing else points at them.
+    # own (reporting only the viewer's unpushed commits, never a colleague's),
+    # and a detached HEAD's are bundled, since nothing else points at them
+    # (unless it is a colleague's open PR checkout, whose commits live on GitHub).
     bundled = {w.path for w in cands
-               if discard_work and not args.force and not w.branch and w.unpushed > 0 and not w.landed}
+               if discard_work and not args.force and not w.branch
+               and w.unpushed > 0 and not w.landed and not is_review_checkout(w)}
     plan["commits"] = {
         w.path: (f"{w.unpushed} commit{'s' if w.unpushed != 1 else ''} saved on a rescue branch"
                  if w.path in bundled else
-                 f"{w.unpushed} commit{'s stay' if w.unpushed != 1 else ' stays'} on branch {w.branch}")
-        for w in cands if discard_work and w.unpushed > 0 and not w.landed}
+                 f"{w.unpushed_mine} commit{'s stay' if w.unpushed_mine != 1 else ' stays'} on branch {w.branch}")
+        for w in cands if discard_work and w.unpushed > 0 and not w.landed
+        and (w.path in bundled or (w.branch and w.unpushed_mine > 0))}
     # Unrecognised files too large to set aside go with a folder you are done
     # with, and are named here because they do not come back.
     dropped = {w.path for w in cands if discard_work and not discard_unknown and w.unknown_paths
@@ -3860,9 +3906,15 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
         f"\t{'anyway' if discard_work else ''}\t{plan['commits'].get(w.path, '')}"
         f"\t{branches.get(w.path, '')}\t{','.join(duplicates.get(w.path, []))}"
         for w in cands])
-    plan["precious"] = {w.path: list(w.precious_hits) for w in cands if w.precious_hits}
-    plan["unknown"] = {w.path: list(w.unknown_paths) for w in cands
-                       if w.unknown_paths and w.path not in dropped}
+    plan["precious"] = {
+        w.path: rest for w in cands
+        if (rest := [e for e in w.precious_hits if e not in set(duplicates.get(w.path, ()))])
+    }
+    plan["unknown"] = {
+        w.path: rest for w in cands
+        if w.path not in dropped
+        and (rest := [e for e in w.unknown_paths if e not in set(duplicates.get(w.path, ()))])
+    }
     plan["keeps_unknown"] = bool(plan["unknown"]) and not discard_unknown
     # Where the precious files go; empty when they are discarded instead.
     plan["kept_in"] = str(kept_root()) if plan["precious"] and not discard else ""

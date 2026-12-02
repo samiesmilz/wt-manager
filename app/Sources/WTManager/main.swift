@@ -844,7 +844,8 @@ func checkDelete(into dir: String, path: String) -> Int32 {
     draw("1-before.png")
 
     let lossless = folder.verdict == "safe" || folder.verdict == "busy"
-    store.preview(Store.Action(kind: .reap, paths: [path], discardChanges: row.removalDiscards,
+    store.preview(Store.Action(kind: .reap, paths: [path],
+                               discardChanges: row.removalDiscards || (lossless && row.dirty > 0),
                                folders: true, discardWork: !lossless))
     guard wait("preview", until: { store.plan.map { $0.stage != .previewing } ?? false }) else { return 1 }
     check(store.plan?.preview?.paths == [path], "preview names exactly this folder")

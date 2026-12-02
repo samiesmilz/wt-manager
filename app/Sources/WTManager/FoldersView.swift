@@ -583,7 +583,9 @@ struct FoldersView: View {
     /// One action for any set: the paths, plus the flags the set needs.
     private func delete(_ rows: [Row]) {
         store.preview(Store.Action(kind: .reap, paths: rows.map(\.worktree.path),
-                                   discardChanges: rows.contains { $0.worktree.removalDiscards },
+                                   discardChanges: rows.contains {
+                                       $0.worktree.removalDiscards || ($0.verdict.lossless && $0.worktree.dirty > 0)
+                                   },
                                    folders: true,
                                    discardWork: rows.contains { !$0.verdict.lossless }))
     }

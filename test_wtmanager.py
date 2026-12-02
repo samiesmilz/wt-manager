@@ -3412,8 +3412,18 @@ class ReviewAwareVerdicts(unittest.TestCase):
         w_coauthored.my_commits = 1
         self.assertEqual(T.folder_info(w_coauthored)["verdict"], "busy")
 
+        # Co-authored review folder with a local edit is still protected as unsaved.
+        w_coauthored_dirty = wt(status=T.ACTIVE, ahead=2, unpushed=0, unstaged=1, pr=pr_done)
+        w_coauthored_dirty.my_commits = 1
+        self.assertEqual(T.folder_info(w_coauthored_dirty)["verdict"], "unsaved")
+
+        # Pure colleague review folder with a stray edit is saved first, not blocked as unsaved.
         w_dirty = wt(status=T.ACTIVE, ahead=2, unpushed=0, unstaged=1, pr=pr_done)
-        self.assertEqual(T.folder_info(w_dirty)["verdict"], "unsaved")
+        dirty_info = T.folder_info(w_dirty)
+        self.assertEqual(dirty_info["verdict"], "safe")
+        self.assertIn("1 edit saved first", dirty_info["reason"])
+        self.assertIsNone(T.reap_blocker(w_dirty, folders=True, discard_changes=True))
+        self.assertIsNotNone(T.reap_blocker(w_dirty, folders=False, discard_changes=True))
 
     def test_renamed_review_branch_and_detached_head_match_colleague_pr(self):
         isolate_caches(self)
@@ -3463,3 +3473,91 @@ class ReviewAwareVerdicts(unittest.TestCase):
         prs, _, _, _ = T.decode_prs([row_real, row_collide], viewer="me")
         matched = T.match_open_pr(prs, branch="fix", upstream="", head="1" * 40)
         self.assertEqual(matched.number, 501)
+
+    def test_named_review_folder_with_colleague_commits_and_edit_is_lossless(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        review_wt = os.path.join(fx.root, "wts", "review-app-42")
+        git("worktree", "add", "-q", "-b", "review/app-42", review_wt, "origin/main", cwd=fx.main)
+        for i in range(2):
+            with open(os.path.join(review_wt, f"c{i}.txt"), "w") as fh:
+                fh.write(f"colleague {i}\n")
+            git("add", f"c{i}.txt", cwd=review_wt)
+            git("-c", "user.email=colleague@example.com", "-c", "user.name=Colleague",
+                "commit", "-qm", f"colleague commit {i}", cwd=review_wt)
+        # Stray local edit made while running the branch during review.
+        with open(os.path.join(review_wt, "c0.txt"), "a") as fh:
+            fh.write("local debug line\n")
+
+        w = fx.probe(review_wt, "review/app-42")
+        self.assertEqual(w.unpushed, 2)
+        self.assertEqual(w.unpushed_mine, 0)
+        self.assertEqual(w.my_commits, 0)
+        info = T.folder_info(w)
+        self.assertIn(info["verdict"], ("busy", "safe"))
+        self.assertIn("1 edit saved first", info["reason"])
+        self.assertIsNone(T.reap_blocker(w, folders=True, discard_changes=True))
+
+        # Reaping with --folders --discard-changes saves the edit and deletes the folder
+        # without claiming the colleague's commits as user work.
+        plan = {}
+        args = argparse.Namespace(path=[review_wt], force=False, discard_precious=False,
+                                  discard_unknown=False, discard_changes=True, folders=True,
+                                  discard_work=False, delete_branch=False, yes=True, plan="")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = T._reap([w], args, plan)
+        self.assertEqual(rc, 0)
+        self.assertEqual(plan["commits"], {})
+        self.assertEqual(plan["changes"].get(review_wt), ["c0.txt"])
+        self.assertFalse(os.path.exists(review_wt))
+
+    def test_named_review_folder_still_protects_viewer_commits(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        review_wt = os.path.join(fx.root, "wts", "review-app-43")
+        git("worktree", "add", "-q", "-b", "review/app-43", review_wt, "origin/main", cwd=fx.main)
+        # Viewer authored a commit on the review branch and pushed it.
+        fx.commit(review_wt, "mine.txt", "my fix")
+        git("push", "-q", "-u", "origin", "review/app-43", cwd=review_wt)
+        with open(os.path.join(review_wt, "mine.txt"), "a") as fh:
+            fh.write("more edits\n")
+
+        w = fx.probe(review_wt, "review/app-43")
+        self.assertEqual(w.my_commits, 1)
+        self.assertEqual(T.folder_info(w)["verdict"], "unsaved")
+        self.assertIsNotNone(T.reap_blocker(w, folders=True, discard_changes=True))
+
+    def test_duplicates_are_excluded_from_plan_precious_and_unknown(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        with open(os.path.join(fx.main, ".gitignore"), "w") as fh:
+            fh.write(".env\n.env.local\nextra.cfg\nlocal.cfg\n")
+        git("add", ".gitignore", cwd=fx.main)
+        git("commit", "-qm", "ignore files", cwd=fx.main)
+        git("push", "-q", "origin", "main", cwd=fx.main)
+        path = fx.worktree("dup", "worktree-dup")
+        for root in (fx.main, path):
+            with open(os.path.join(root, ".env"), "w") as fh:
+                fh.write("SHARED=1\n")
+            with open(os.path.join(root, "extra.cfg"), "w") as fh:
+                fh.write("SAME=1\n")
+        with open(os.path.join(path, ".env.local"), "w") as fh:
+            fh.write("LOCAL=1\n")
+        with open(os.path.join(path, "local.cfg"), "w") as fh:
+            fh.write("ONLY_HERE=1\n")
+
+        w = fx.probe(path, "worktree-dup")
+        T.measure(w)
+        plan = {}
+        args = argparse.Namespace(path=[path], force=False, discard_precious=False,
+                                  discard_unknown=False, discard_changes=False, folders=True,
+                                  discard_work=False, delete_branch=False, yes=False, plan="")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = T._reap([w], args, plan)
+        self.assertEqual(rc, 0)
+        self.assertEqual(plan["duplicates"], {path: [".env", "extra.cfg"]})
+        self.assertEqual(plan["precious"], {path: [".env.local"]})
+        self.assertEqual(plan["unknown"], {path: ["local.cfg"]})
