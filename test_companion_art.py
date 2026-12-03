@@ -99,7 +99,7 @@ class CompanionArtTests(unittest.TestCase):
         # Their first walks lunged and lurched with feet that did not follow.
         # A step is eight poses with each foot down for five of them, so the
         # stance to hold through is five poses long, starting at 0 and at 4.
-        for fig in ('cat', 'crab', 'fox', 'penguin', 'frog', 'pup', 'rex', 'robot', 'antenna', 'rooster'):
+        for fig in ('cat', 'crab', 'fox', 'penguin', 'pup', 'rex', 'robot', 'antenna', 'rooster'):
             for start in (0, 4, 8, 12):
                 held = None
                 for frame in range(start, start + 5):
@@ -146,9 +146,9 @@ class CompanionArtTests(unittest.TestCase):
         for fig in ('cat', 'crab', 'fox', 'penguin', 'frog', 'rabbit', 'pup', 'rex', 'snowman', 'robot', 'antenna', 'orb'):
             for frame in range(C.WALK_FRAMES):
                 rows = C.walking_sprite(fig, 'open', frame)
-                # Pip hops: three poses of every eight are in the air, on purpose.
-                if fig == 'rabbit' and frame % 8 in (5, 6, 7):
-                    self.assertTrue(all(ch == '.' for ch in rows[-1]), 'rabbit is airborne on %d' % frame)
+                # Pip and Sprout hop: three poses of every eight are in the air, on purpose.
+                if fig in ('rabbit', 'frog') and frame % 8 in (5, 6, 7):
+                    self.assertTrue(all(ch == '.' for ch in rows[-1]), '%s is airborne on %d' % (fig, frame))
                     continue
                 self.assertTrue(any(ch != '.' for ch in rows[-1]), '%s frame %d' % (fig, frame))
 
@@ -159,7 +159,7 @@ class CompanionArtTests(unittest.TestCase):
         # two-pixel turn of the face and the shade on the far side.
         import walk_art
         for fig in walk_art.REDRAWN:
-            if fig in ('robot', 'pup', 'rooster'):
+            if fig in ('robot', 'pup', 'rooster', 'cat', 'fox'):
                 continue        # rigged, re-posed on four legs, and mirrored: compared by eye
             front = C.sprite(fig, 'open', 0)
             walk = C.walking_sprite(fig, 'open', 0)

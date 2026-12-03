@@ -169,10 +169,6 @@ def leg(g, hip, top, footx, up, w, ch, foot, outline=True):
 # ── biped walkers taken from their portraits ────────────────────────────────
 BIPED = {
     # legtop: first row of legs · hips (near, far) · w: inner leg width · foot (w, h, char, forward)
-    'cat':     dict(legtop=26, hips=(11, 18), w=3, ch='f', far='s', foot=(6, 2, 'f', 1), face=(8, 10, 23, 18), shade=(8, 25), close=(9, 22)),
-    'fox':     dict(legtop=26, hips=(11, 18), w=3, ch='s', far='s', foot=(6, 2, 's', 1), face=(8, 10, 23, 18), shade=(8, 25), close=(9, 22)),
-    'penguin': dict(legtop=28, hips=(11, 18), w=3, ch='a', far='t', foot=(6, 2, 'a', 1), face=(9, 8, 22, 16), shade=(8, 27), close=(9, 22)),
-    'frog':    dict(legtop=26, hips=(10, 19), w=3, ch='f', far='s', foot=(6, 2, 'f', 1), face=(7, 5, 24, 16), shade=(8, 25), close=(8, 23)),
     'antenna': dict(legtop=27, hips=(12, 18), w=3, ch='f', far='s', foot=(5, 1, 's', 1), face=(8, 12, 24, 18), shade=(8, 24), close=(10, 23)),
     'pup':     dict(legtop=27, hips=(12, 17), w=3, ch='f', far='s', foot=(7, 2, '#', 1), face=(9, 9, 22, 17), shade=(21, 25), close=(9, 23)),
     'rex':     dict(legtop=25, hips=(11, 17), w=4, ch='f', far='s', foot=(7, 3, '#', 1), face=(6, 6, 26, 14), shade=(17, 23), close=(8, 24)),
@@ -345,19 +341,130 @@ def pup4(frame, eyes='open', stand=False):
 
 
 
+def quadruped_walk(fig, frame, eyes='open', stand=False):
+    """Wity (cat) & Mochi (fox) trotting on four paws — modeled after Bork's `pup4`:
+    the portrait's own head turned forward, sleek body, high swaying tail, and
+    four planted-foot paws (no stick legs!)."""
+    f = frame % 8
+    src = front(fig, eyes)
+    shift_box(src, (7, 9, 24, 18), 2)
+    bob = 0 if stand else -BOB[f]
+    wag = 0 if stand else (0, 1, 2, 1, 0, -1, -1, 0)[f]
+    is_fox = fig == 'fox'
+    paw_ch = 's' if is_fox else 'f'
+    c = C()
+    # High curving plume/bushy tail over the back
+    if is_fox:
+        c.box(0, 11 - bob + wag // 2, 7, 19 - bob + wag // 2, 'f')
+        c.box(0, 10 - bob + wag // 2, 5, 15 - bob + wag // 2, 'b')
+        c.px(2, 12 - bob + wag // 2, 'w')
+    else:
+        c.box(1 + wag // 2, 8 - bob, 4 + wag // 2, 15 - bob, 's')
+        c.box(2, 13 - bob, 6, 19 - bob, 's')
+        c.px(2 + wag // 2, 10 - bob, 'f')
+    def qleg(hip, ph, ch):
+        fx = hip + (0 if stand else FOOT_X[ph]); up = 0 if stand else FOOT_UP[ph]
+        limb(c, hip, 24 - bob, fx, 29 - up, 3, ch)
+        c.box(fx - 1, 29 - up, fx + 4, 31 - up, ch)
+    qleg(8, (f + 4) % 8, 's'); qleg(18, f, 's')               # far pair, shaded
+    c.rbox(4, 17 - bob, 23, 25 - bob, 'f', r=1)               # sleek body
+    c.rect(8, 22 - bob, 19, 24 - bob, 'b')                    # pale belly
+    qleg(5, f, paw_ch); qleg(15, (f + 4) % 8, paw_ch)         # near pair
+    if not is_fox:
+        c.rect(17, 18 - bob, 24, 20 - bob, 'r'); c.px(22, 20 - bob, 'a')
+    # Stamp the portrait's own head cleanly on top-right (hx=2 keeps the right cheek outline inside 32px)
+    g = c.g
+    hx, hy = 2, 0 - bob
+    for y in range(1, 20):
+        for x in range(2, 29):
+            ch = src[y][x]
+            if ch != '.' and not (y >= 17 and x >= 22 and ch == 's'):
+                px(g, x + hx, y + hy, ch)
+    return c.rows()
+
+
 def crab_walk(frame, eyes='open', stand=False):
-    """Nipper scuttles: portrait shell & snapping pincers over alternating planted legs."""
+    """Nipper scuttles sideways: crisp dome shell & snapping crescent pincers over
+    four clearly separated, outlined arched crab legs."""
     f = frame % 8
     g = [list(r) for r in _sprite('crab', eyes, f, False)]
     shift_box(g, (9, 14, 22, 21), 1)
     bob = 0 if stand else -BOB[f]
-    lift(g, 0, 25, bob)
+    lift(g, 0, 26, bob)
     out = blank()
-    for i, hip in enumerate((8, 12, 17, 21)):
+    for i, hip in enumerate((8, 12, 18, 22)):
         ph = f if i % 2 == 0 else (f + 4) % 8
         fx = hip + (0 if stand else FOOT_X[ph])
         up = 0 if stand else FOOT_UP[ph]
-        leg(out, hip, 24 - bob, fx, up, 2, 's', (4, 2, 's', 1))
+        splay = -2 if i < 2 else 2
+        # Clean arched leg: hip -> bent knee -> planted claw tip
+        top = 24 - bob
+        end = 31 - up
+        mid_y = (top + end) // 2
+        mid_x = round((hip + fx) / 2) + splay
+        for seg in ((hip, top, mid_x, mid_y), (mid_x, mid_y, fx, end)):
+            x0, y0, x1, y1 = seg
+            n = max(1, abs(x1 - x0), abs(y1 - y0))
+            for k in range(n + 1):
+                lx = round(x0 + (x1 - x0) * k / n)
+                ly = round(y0 + (y1 - y0) * k / n)
+                px(out, lx - 1, ly, '#'); px(out, lx, ly, 'f' if i % 2 == 0 else 's'); px(out, lx + 1, ly, '#')
+        px(out, fx - 1, end, '#'); px(out, fx, end, '#'); px(out, fx + 1, end, '#')
+    for y in range(S):
+        for x in range(S):
+            if g[y][x] != '.': out[y][x] = g[y][x]
+    return [''.join(r) for r in out]
+
+
+def penguin_waddle(frame, eyes='open', stand=False):
+    """Pebble waddles: chubby tuxedo body rocks gently side-to-side over short,
+    wide orange webbed feet (never tall stick legs!)."""
+    f = frame % 8
+    g = [list(r) for r in _sprite('penguin', eyes, f, False)]
+    shift_box(g, (9, 8, 22, 16), 2)
+    shade_far(g, 6, 28, width=1)
+    rock = 0 if stand else (0, 1, 1, 0, 0, -1, -1, 0)[f]
+    bob = 0 if stand else -BOB[f]
+    out = blank()
+    # Short wide webbed feet stepping on rows 28-31
+    for hip, ph, ch in ((18, (f + 4) % 8, 't'), (11, f, 'a')):
+        fx = hip + (0 if stand else FOOT_X[ph])
+        up = 0 if stand else FOOT_UP[ph]
+        for y in range(28 - up, 32 - up):
+            for x in range(fx - 2, fx + 5):
+                edge = y in (28 - up, 31 - up) or x in (fx - 2, fx + 4)
+                px(out, x, y, '#' if edge else ch)
+    for y in range(S):
+        dx = rock if y <= 22 else 0
+        for x in range(S):
+            if g[y][x] != '.':
+                px(out, x + dx, y - bob, g[y][x])
+    return [''.join(r) for r in out]
+
+
+def frog_hop(frame, eyes='open', stand=False):
+    """Sprout hops cheerfully like Pip: crouches, springs into the air, and lands
+    back on wide webbed feet."""
+    f = frame % 8
+    g = [list(r) for r in _sprite('frog', eyes, 0, False)]
+    shift_box(g, (7, 5, 24, 16), 2)
+    shade_far(g, 9, 27)
+    up = 0 if stand else HOP_UP[f]
+    squash = 0 if stand else (1 if f == 0 else 0)
+    lift(g, 0, 29, up)
+    if squash:
+        g2 = blank()
+        for y in range(0, 30): g2[min(S - 1, y + 1)] = g[y][:]
+        g = g2
+    out = blank()
+    for hip, ch in ((19, 's'), (10, 'f')):
+        fx = hip + (0 if stand else FOOT_X[f])
+        x0 = fx - 3
+        for y in range(28 - up, 32 - up):
+            for x in range(x0, x0 + 8):
+                if (x in (x0, x0 + 7)) and y == 28 - up: continue
+                edge = x in (x0, x0 + 7) or y in (28 - up, 31 - up)
+                px(out, x, y, '#' if edge else ch)
     for y in range(S):
         for x in range(S):
             if g[y][x] != '.': out[y][x] = g[y][x]
@@ -373,7 +480,10 @@ def walking(figure, eyes, frame, sprite):
     global _sprite
     _sprite = sprite
     f = frame % 8
+    if figure in ('cat', 'fox'): return quadruped_walk(figure, f, eyes)
     if figure == 'crab': return crab_walk(f, eyes)
+    if figure == 'penguin': return penguin_waddle(f, eyes)
+    if figure == 'frog': return frog_hop(f, eyes)
     if figure == 'robot': return byte('walk', f, eyes)
     if figure == 'rooster': return rooster(f, eyes)
     if figure == 'rabbit': return rabbit(f, eyes)

@@ -61,151 +61,170 @@ def sprite(figure,eyes,frame,legs=True):
     walk): the walker draws its own."""
     c=Canvas();f=frame%8
     if figure=='cat':
-        # Wity: cozy cat sitting upright with pointed ears, whiskers, a red
-        # collar + gold bell, and a tall curling plume tail that sways gently.
-        sway=(0,0,1,2,2,1,0,-1)[f]
-        tw=(0,0,0,1,0,0,0,0)[f]
-        # Plume tail curling up behind on the right
-        c.poly([(22,26),(26,20),(28+sway,12),(26+sway,7),(23+sway,8),(25+sway,14),(22,22)],'s')
-        c.ellipse(23+sway,6,28+sway,11,'s')
-        # Body & tucked paws
-        c.ellipse(7,17,24,30,'f')
+        # Wity: cozy round-cheeked cat (Pip-grade layered outlines), red collar
+        # with gold bell, happy smile, tucked paws, and a tall curling tail.
+        sway=(0,0,1,1,1,0,-1,0)[f]
+        tw=(0,0,0,1,1,0,0,0)[f]
+        # Curling tail on the right, outlined separately so it stands clear
+        c.ellipse(23+sway,14,30+sway,22,'#'); c.ellipse(24+sway,15,29+sway,21,'s')
+        c.ellipse(24+sway,10,30+sway,17,'#'); c.ellipse(25+sway,11,29+sway,16,'s')
+        c.ellipse(25+sway,11,28+sway,14,'f'); c.put(26+sway,12,'w')
+        c.ellipse(21,21,27,27,'#'); c.ellipse(22,22,26,26,'s')
+        # Sitting body & haunches
         if legs:
-            c.ellipse(8,26,14,31,'f'); c.ellipse(17,26,23,31,'f')
-        # Pointed ears
-        c.poly([(6,12),(6,2),(13,9)],'f')
-        c.poly([(25,12),(25+tw,2),(18,9)],'f')
-        # Round head
-        c.ellipse(5,6,26,20,'f')
-        c.outline()
-        # Inner ears
-        c.poly([(8,10),(8,5),(11,9)],'p')
-        c.poly([(23,10),(23+tw,5),(20,9)],'p')
-        # Belly & chest fluff
-        c.ellipse(11,21,20,29,'b'); c.put(13,22,'w'); c.put(18,22,'w')
-        # Red collar with gold bell
-        c.rect(9,19,22,20,'r'); c.rect(15,20,16,21,'a'); c.put(15,20,'w')
-        # Muzzle, nose, whiskers, eyes
-        c.ellipse(12,14,19,18,'b')
+            c.ellipse(5,25,13,31,'#'); c.ellipse(6,26,12,30,'f')
+            c.ellipse(18,25,26,31,'#'); c.ellipse(19,26,25,30,'f')
+        c.ellipse(7,17,24,31,'#'); c.ellipse(8,18,23,30,'f')
+        c.ellipse(11,21,20,30,'b'); c.put(13,23,'w'); c.put(18,23,'w')
+        # Tucked front paws (outlined cleanly)
+        if legs:
+            c.ellipse(9,26,14,31,'#'); c.ellipse(10,27,13,30,'f')
+            c.ellipse(17,26,22,31,'#'); c.ellipse(18,27,21,30,'f')
+            c.put(11,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(20,30,'#')
+        # Red collar & gold bell
+        c.rect(9,19,22,21,'#'); c.rect(10,20,21,20,'r')
+        c.rect(14,20,17,22,'#'); c.rect(15,21,16,21,'a'); c.put(15,20,'w')
+        # Pointed ears (drawn before head so head overlaps roots cleanly)
+        c.poly([(5,13),(5,2),(13,8)],'#'); c.poly([(6,12),(6,4),(12,9)],'f'); c.poly([(7,11),(7,6),(10,9)],'p')
+        c.poly([(26,13),(26+tw,2),(18,8)],'#'); c.poly([(25,12),(25+tw,4),(19,9)],'f'); c.poly([(24,11),(24+tw,6),(21,9)],'p')
+        # Round head with wide fluffy cheeks
+        for x0,y0,x1,y1 in ((3,12,11,20),(20,12,28,20)): c.ellipse(x0,y0,x1,y1,'#')
+        c.ellipse(5,6,26,20,'#')
+        for x0,y0,x1,y1 in ((4,13,10,19),(21,13,27,19)): c.ellipse(x0,y0,x1,y1,'f')
+        c.ellipse(6,7,25,19,'f')
+        # Forehead tabby stripes & shine
+        c.line(15,7,15,9,'s'); c.line(16,7,16,9,'s'); c.line(13,8,13,9,'s'); c.line(18,8,18,9,'s')
+        c.line(8,9,10,8,'w')
+        # Cream muzzle, pink nose, HAPPY smile (u, never frown!), blush, whiskers
+        c.ellipse(11,14,20,19,'b')
         c.rect(15,15,16,15,'p')
-        c.put(14,17,'#'); c.put(17,17,'#'); c.put(15,16,'#'); c.put(16,16,'#')
-        c.line(4,14,7,14,'#'); c.line(4,16,7,16,'#')
-        c.line(24,14,27,14,'#'); c.line(24,16,27,16,'#')
+        c.put(13,16,'#'); c.put(18,16,'#'); c.put(14,17,'#'); c.put(15,17,'#'); c.put(16,17,'#'); c.put(17,17,'#')
+        c.rect(6,15,7,16,'p'); c.rect(24,15,25,16,'p')
+        c.line(3,14,5,14,'#'); c.line(3,16,5,16,'#')
+        c.line(26,14,28,14,'#'); c.line(26,16,28,16,'#')
         c.eye(9,10,eyes); c.eye(20,10,eyes)
-        c.line(9,8,12,7,'w')
-        if legs:
-            c.put(10,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(21,30,'#')
     elif figure=='crab':
-        # Nipper: sturdy cheerful crab with alternating high snapping pincers and six planted legs.
+        # Nipper: cheerful wide dome crab with crisp crescent pincers & 6 neat arched legs.
         l_y=(0,0,-1,-2,-1,0,0,0)[f]
         r_y=(0,0,0,0,-1,-2,-1,0)[f]
-        l_snap=1 if f in (2,3) else 0
-        r_snap=1 if f in (5,6) else 0
-        # Six legs grounded on row 31 (unchanged in bottom 4 rows!)
+        l_open=1 if f in (2,3) else 0
+        r_open=1 if f in (5,6) else 0
+        # Six distinct arched legs with air between them (rows 28-31 stay fixed!)
         if legs:
-            for lx, rx in ((8,23),(11,20),(14,17)):
-                c.line(lx,23,lx-4,30,'s'); c.line(lx-4,30,lx-5,31,'s')
-                c.line(rx,23,rx+4,30,'s'); c.line(rx+4,30,rx+5,31,'s')
-        # Claw arms & snapping pincers
-        c.line(7,18,4,13+l_y,'f'); c.line(8,18,5,13+l_y,'f')
-        c.line(24,18,27,13+r_y,'f'); c.line(23,18,26,13+r_y,'f')
-        c.ellipse(1,5+l_y,9,13+l_y,'f')
-        c.ellipse(22,5+r_y,30,13+r_y,'f')
-        # Main shell
-        c.ellipse(6,11,25,25,'f')
-        c.outline()
-        # Snap notch inside each pincer
-        c.rect(5,5+l_y,6,8+l_y-l_snap,'.')
-        c.rect(25,5+r_y,26,8+r_y-r_snap,'.')
-        c.put(5,8+l_y,'#'); c.put(26,8+r_y,'#')
-        # Shell shading, shine, belly, face
-        c.ellipse(9,20,22,24,'b')
-        c.line(10,13,14,12,'w'); c.put(3,8+l_y,'w'); c.put(28,8+r_y,'w')
-        c.eye(10,14,eyes); c.eye(19,14,eyes)
-        c.rect(8,19,9,19,'p'); c.rect(22,19,23,19,'p')
-        c.line(13,20,18,20,'#'); c.put(12,19,'#'); c.put(19,19,'#')
+            for (hx, tx) in ((8,2),(11,6),(14,10)):
+                c.line(hx,23,hx-2,27,'#'); c.line(hx-2,27,tx,31,'#')
+                c.line(hx,24,hx-2,28,'f'); c.line(hx-2,28,tx+1,31,'f')
+                c.put(tx,31,'#'); c.put(tx+1,31,'#')
+            for (hx, tx) in ((23,29),(20,25),(17,21)):
+                c.line(hx,23,hx+2,27,'#'); c.line(hx+2,27,tx,31,'#')
+                c.line(hx,24,hx+2,28,'f'); c.line(hx+2,28,tx-1,31,'f')
+                c.put(tx,31,'#'); c.put(tx-1,31,'#')
+        # Slim stalks to crescent pincers (true C-shaped claws, not mittens!)
+        c.line(7,19,5,14+l_y,'#'); c.line(8,19,6,14+l_y,'f'); c.line(9,19,7,14+l_y,'#')
+        c.line(24,19,26,14+r_y,'#'); c.line(23,19,25,14+r_y,'f'); c.line(22,19,24,14+r_y,'#')
+        # Left pincer (outer arc + inner thumb, clean V gap at top)
+        c.ellipse(1,6+l_y,9,14+l_y,'#'); c.ellipse(2,7+l_y,8,13+l_y,'f')
+        c.poly([(5,5+l_y),(8+l_open,6+l_y),(6,10+l_y),(4,6+l_y)],'.')
+        c.put(4,6+l_y,'#'); c.put(5,9+l_y,'#'); c.put(6,10+l_y,'#'); c.put(7,9+l_y,'#'); c.put(8,7+l_y,'#')
+        c.put(3,9+l_y,'w')
+        # Right pincer
+        c.ellipse(22,6+r_y,30,14+r_y,'#'); c.ellipse(23,7+r_y,29,13+r_y,'f')
+        c.poly([(26,5+r_y),(23-r_open,6+r_y),(25,10+r_y),(27,6+r_y)],'.')
+        c.put(27,6+r_y,'#'); c.put(26,9+r_y,'#'); c.put(25,10+r_y,'#'); c.put(24,9+r_y,'#'); c.put(23,7+r_y,'#')
+        c.put(28,9+r_y,'w')
+        # Wide glossy crab shell
+        c.ellipse(5,12,26,26,'#'); c.ellipse(6,13,25,25,'s'); c.ellipse(6,13,25,23,'f')
+        c.ellipse(9,20,22,25,'b')
+        c.line(10,14,14,13,'w'); c.put(9,15,'w')
+        # Eyes on top-front of shell, rosy cheeks, happy grin
+        c.eye(10,15,eyes); c.eye(19,15,eyes)
+        c.rect(7,19,8,20,'p'); c.rect(23,19,24,20,'p')
+        c.put(12,20,'#'); c.put(19,20,'#'); c.line(13,21,18,21,'#')
     elif figure=='fox':
-        # Mochi: sly cozy fox with tall dark-tipped ears, cream cheek ruffs, and a
-        # huge bushy white-tipped tail that swishes on the 8-frame clock.
-        swish=(0,0,1,2,2,1,0,-1)[f]
+        # Mochi: cozy round-cheeked fox (Pip-style layered outlines), dark-tipped
+        # tall ears, cream ruff, happy smile, and a lush white-tipped bushy tail.
+        swish=(0,0,1,1,1,0,-1,0)[f]
         ear=(0,0,0,0,1,1,0,0)[f]
-        # Huge bushy tail on the right
-        c.ellipse(20+swish,13,30+swish,25,'f')
-        c.poly([(19,23),(24+swish,15),(29+swish,12),(29+swish,21),(22,27)],'f')
-        # Body & legs
-        c.ellipse(7,17,23,30,'f')
+        # Lush bushy tail curling up on the right with fluffy cream tip
+        c.ellipse(20+swish,13,30+swish,26,'#'); c.ellipse(21+swish,14,29+swish,25,'f')
+        c.ellipse(23+swish,13,30+swish,19,'#'); c.ellipse(24+swish,14,29+swish,18,'b')
+        c.put(26+swish,15,'w'); c.put(27+swish,15,'w')
+        # Sitting body & neat dark paws
         if legs:
-            c.rect(9,25,13,31,'s'); c.rect(18,25,22,31,'s')
-        # Tall pointed ears
-        c.poly([(6,12),(5,1),(13,8)],'f')
-        c.poly([(25,12),(26+ear,1),(18,8)],'f')
-        # Wide fox head with cheek ruffs
-        c.ellipse(4,7,27,19,'f')
-        c.outline()
-        # White tip on tail
-        c.ellipse(24+swish,13,29+swish,18,'b'); c.put(26+swish,14,'w')
-        # Dark ear tips & pink inner ear
-        c.poly([(5,2),(8,4),(6,6)],'s'); c.poly([(26+ear,2),(23+ear,4),(25+ear,6)],'s')
-        c.poly([(8,10),(8,5),(11,9)],'p'); c.poly([(23,10),(23+ear,5),(20,9)],'p')
-        # White cheek ruffs & cream chest
-        c.ellipse(5,14,11,19,'b'); c.ellipse(20,14,26,19,'b')
-        c.ellipse(11,19,20,28,'b'); c.put(14,21,'w')
-        # Snout, dark nose, sly smile, eyes
-        c.ellipse(13,14,18,18,'b')
-        c.rect(15,15,16,16,'#'); c.put(15,15,'w')
-        c.put(14,17,'#'); c.put(17,17,'#')
-        c.eye(9,10,eyes); c.eye(20,10,eyes)
+            c.ellipse(5,25,12,31,'#'); c.ellipse(6,26,11,30,'s')
+            c.ellipse(19,25,26,31,'#'); c.ellipse(20,26,25,30,'s')
+        c.ellipse(7,17,23,31,'#'); c.ellipse(8,18,22,30,'f')
+        c.ellipse(11,20,19,30,'b'); c.put(13,22,'w'); c.put(17,22,'w')
+        if legs:
+            c.ellipse(9,26,14,31,'#'); c.ellipse(10,27,13,30,'s')
+            c.ellipse(17,26,22,31,'#'); c.ellipse(18,27,21,30,'s')
+            c.put(11,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(20,30,'#')
+        # Tall pointed ears with dark tips & pink inside
+        c.poly([(5,13),(4,1),(13,8)],'#'); c.poly([(6,12),(5,3),(12,9)],'f')
+        c.poly([(5,2),(8,4),(6,6)],'s'); c.poly([(7,11),(7,6),(10,9)],'p')
+        c.poly([(26,13),(27+ear,1),(18,8)],'#'); c.poly([(25,12),(26+ear,3),(19,9)],'f')
+        c.poly([(26+ear,2),(23+ear,4),(25+ear,6)],'s'); c.poly([(24,11),(24+ear,6),(21,9)],'p')
+        # Wide fox head with fluffy cream cheek ruffs
+        for x0,y0,x1,y1 in ((2,12,11,20),(20,12,29,20)): c.ellipse(x0,y0,x1,y1,'#')
+        c.ellipse(5,6,26,20,'#')
+        for x0,y0,x1,y1 in ((3,13,10,19),(21,13,28,19)): c.ellipse(x0,y0,x1,y1,'b')
+        c.ellipse(6,7,25,19,'f')
+        c.ellipse(4,14,12,19,'b'); c.ellipse(19,14,27,19,'b')
+        c.ellipse(11,14,20,19,'b')
         c.line(10,8,13,7,'w')
+        # Cute dark button nose & HAPPY smile (u, never frown!)
+        c.rect(15,15,16,15,'#'); c.put(15,15,'w')
+        c.put(13,16,'#'); c.put(18,16,'#'); c.put(14,17,'#'); c.put(15,17,'#'); c.put(16,17,'#'); c.put(17,17,'#')
+        c.rect(7,15,8,16,'p'); c.rect(23,15,24,16,'p')
+        c.eye(9,10,eyes); c.eye(20,10,eyes)
     elif figure=='penguin':
-        # Pebble: chubby tuxedo penguin with flapping flippers, bright orange
-        # beak & webbed feet, and a snowy belly.
+        # Pebble: chubby tuxedo penguin with flapping flippers, snowy belly,
+        # rosy cheeks, bright orange beak & webbed feet.
         flap=(0,0,1,2,1,0,1,0)[f]
-        # Webbed orange feet planted on row 31
         if legs:
-            c.rect(8,28,14,31,'a'); c.rect(17,28,23,31,'a')
-        # Flapping flippers
-        c.poly([(7,15),(2-flap,19-flap),(4-flap,24-flap),(9,22)],'f')
-        c.poly([(24,15),(29+flap,19-flap),(27+flap,24-flap),(22,22)],'f')
+            c.ellipse(7,27,14,31,'#'); c.ellipse(8,28,13,30,'a')
+            c.ellipse(17,27,24,31,'#'); c.ellipse(18,28,23,30,'a')
+            c.put(10,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(21,30,'#')
+        # Smooth outlined flippers
+        c.poly([(7,15),(2-flap,19-flap),(4-flap,24-flap),(9,22)],'#')
+        c.poly([(7,16),(3-flap,19-flap),(5-flap,23-flap),(8,21)],'f')
+        c.poly([(24,15),(29+flap,19-flap),(27+flap,24-flap),(22,22)],'#')
+        c.poly([(24,16),(28+flap,19-flap),(26+flap,23-flap),(23,21)],'f')
         # Tuxedo body & round head
-        c.ellipse(7,12,24,29,'f')
-        c.ellipse(7,4,24,17,'f')
-        c.outline()
+        c.ellipse(6,11,25,29,'#'); c.ellipse(7,12,24,28,'f')
+        c.ellipse(7,4,24,17,'#'); c.ellipse(8,5,23,16,'f')
         # Snowy face mask & wide belly
         c.ellipse(10,14,21,28,'b'); c.ellipse(12,16,19,26,'w')
         c.ellipse(9,7,15,14,'b'); c.ellipse(16,7,22,14,'b')
-        # Shiny crown highlight
         c.line(11,5,15,5,'w')
         # Eyes, cheeks, orange diamond beak
         c.eye(10,8,eyes); c.eye(19,8,eyes)
         c.rect(8,13,9,13,'p'); c.rect(22,13,23,13,'p')
-        c.poly([(14,12),(17,12),(15,15),(16,15)],'a'); c.put(15,12,'q')
-        if legs:
-            c.put(10,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(21,30,'#')
+        c.poly([(14,12),(17,12),(15,14),(16,14)],'a'); c.put(15,12,'q')
     elif figure=='frog':
         # Sprout: round happy frog with twin eye-domes on top, wide smile,
-        # rosy cheeks, and a rhythmic throat puff.
+        # rosy cheeks, tucked front hands, and a rhythmic throat puff.
         puff=(0,0,1,2,2,1,0,0)[f]
-        # Grounded webbed feet
         if legs:
-            c.ellipse(4,26,12,31,'f'); c.ellipse(19,26,27,31,'f')
-        # Plump round body & head
-        c.ellipse(5,12,26,29,'f')
-        c.ellipse(4,8,27,22,'f')
+            c.ellipse(3,26,12,31,'#'); c.ellipse(4,27,11,30,'f')
+            c.ellipse(19,26,28,31,'#'); c.ellipse(20,27,27,30,'f')
+            c.put(6,30,'#'); c.put(9,30,'#'); c.put(22,30,'#'); c.put(25,30,'#')
+        c.ellipse(5,12,26,30,'#'); c.ellipse(6,13,25,29,'f')
+        c.ellipse(4,8,27,22,'#'); c.ellipse(5,9,26,21,'f')
         # Twin eye domes perched high on top
-        c.ellipse(5,2,13,11,'f'); c.ellipse(18,2,26,11,'f')
-        c.outline()
-        # Pale belly & puffed throat highlight (stays above row 28 so feet remain grounded)
+        c.ellipse(5,2,13,11,'#'); c.ellipse(6,3,12,10,'f')
+        c.ellipse(18,2,26,11,'#'); c.ellipse(19,3,25,10,'f')
+        # Pale belly & puffed throat highlight (stays above row 28 so feet stay grounded)
         c.ellipse(10-puff//2,19-puff,21+puff//2,27,'b')
         if puff >= 1: c.ellipse(12,18,19,20+puff,'w')
-        # Bright dome highlights & eyes perched inside the domes
+        if legs:
+            c.ellipse(9,25,13,30,'#'); c.ellipse(10,26,12,29,'f')
+            c.ellipse(18,25,22,30,'#'); c.ellipse(19,26,21,29,'f')
         c.put(7,4,'w'); c.put(20,4,'w')
         c.eye(8,5,eyes); c.eye(21,5,eyes)
-        # Rosy cheeks & wide frog grin
         c.rect(6,14,8,15,'p'); c.rect(23,14,25,15,'p')
         c.line(10,15,21,15,'#'); c.put(9,14,'#'); c.put(22,14,'#')
         c.put(13,12,'#'); c.put(18,12,'#')
-        if legs:
-            c.put(6,30,'#'); c.put(9,30,'#'); c.put(22,30,'#'); c.put(25,30,'#')
     elif figure=='rabbit':
         # Pip: a fluffy bunny sitting up. A big round head with cheek tufts,
         # tall ears pink inside, a white chest and a cotton tail.
