@@ -416,6 +416,52 @@ REX = figure(Figure(
           "...#ff#..#ff#...", "....###..###....", ".....##..##....."],
 ))
 
+# Cozy fox with tall dark-tipped ears and a bushy white-tipped tail.
+FOX = figure(Figure(
+    id="fox", name="Mochi", tell="bushy tail and pointed ears", tail=None,
+    crown=[".##..........##.", "#ss#........#ss#",
+           "#spf########fps#", ".#ffffffffffff#."],
+    eye_row=".#ffffffffffff#.",
+    accent=[(7, 8), (8, 8)],
+    muzzle=[(2, 7, 'b'), (3, 7, 'b'), (12, 7, 'b'), (13, 7, 'b'),
+            (7, 7, '#'), (8, 7, '#')],
+    body=["..#ffbbbbbbff#..", ".#fffbbbbbbfff#.", ".#ff#bbbbbb#ff#.",
+          "..#s#bbbbbb#s#..", "..#s#......#s#..", "..###......###.."],
+    parts=[Part(range(0, 3), [(0, 0), (0, 0), (0, -1), (0, -1),
+                              (0, 0), (0, 0), (1, 0), (0, 0)])],
+))
+
+# Tuxedo penguin with a wide snowy belly and flapping flippers.
+PENGUIN = figure(Figure(
+    id="penguin", name="Pebble", tell="tuxedo belly and flapping flippers", tail=None,
+    crown=["....########....", "..##ffffffff##..",
+           ".#ffffffffffff#.", ".#ffbbbbbbbbff#."],
+    eye_row=".#ffbbbbbbbbff#.",
+    accent=[(7, 7), (8, 7), (7, 8), (8, 8)],
+    muzzle=[(4, 7, 'p'), (11, 7, 'p')],
+    cheeks=[".#ffbbbbbbbbff#.", ".#ffbbbbbbbbff#.",
+            "..#fbbbbbbbbf#..", "..##bbbbbbbb##.."],
+    body=["#ff#bbbbbbbb#ff#", "#ff#bbbbbbbb#ff#", ".#f#bbbbbbbb#f#.",
+          "..##bbbbbbbb##..", "...#p#....#p#...", "..####....####.."],
+    parts=[Part(range(10, 13), [(0, 0), (0, 0), (1, 0), (1, 0),
+                                (0, 0), (0, 0), (-1, 0), (0, 0)])],
+))
+
+# Cheerful round frog with twin perched eyes and rosy cheeks.
+FROG = figure(Figure(
+    id="frog", name="Sprout", tell="perched eyes and rosy cheeks", tail=None,
+    crown=["..####....####..", ".#ffff####ffff#.",
+           ".#ffffffffffff#.", ".#ffffffffffff#."],
+    eye_row=".#ffffffffffff#.",
+    accent=[(7, 8), (8, 8)],
+    muzzle=[(3, 7, 'p'), (4, 7, 'p'), (11, 7, 'p'), (12, 7, 'p'),
+            (6, 7, '#'), (7, 7, '#'), (8, 7, '#'), (9, 7, '#')],
+    body=[".#ffbbbbbbbbff#.", ".#ffbbbbbbbbff#.", "..#fbbbbbbbbf#..",
+          ".#ff#......#ff#.", "#fff#......#fff#", "#####......#####"],
+    parts=[Part(range(0, 2), [(0, 0), (0, -1), (0, -2), (0, -1),
+                              (0, 0), (0, 0), (0, -1), (0, 0)])],
+))
+
 # Distinct idle actions, with pauses between gestures. The face's expression
 # and status accent stay intact; only the named parts are redrawn.
 def _shift_row(row, dx):

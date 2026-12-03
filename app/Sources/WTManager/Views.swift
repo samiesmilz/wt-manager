@@ -310,6 +310,83 @@ struct MergeSpeechBanner: View {
     }
 }
 
+struct ReviewSpeechBanner: View {
+    @ObservedObject var store: Store
+    let nudge: ReviewNudge
+    var compact = false
+    var onReview: (() -> Void)? = nil
+    var body: some View {
+        if compact {
+            compactBody
+        } else {
+            Banner(tone: .info, symbol: "checkmark.bubble",
+                   title: "Reviewed PR #\(nudge.number)", detail: message,
+                   onDismiss: { store.dismissReview(nudge.id) }) {
+                Button("Review") { previewDelete(); onReview?() }
+                    .disabled(store.busy || store.plan != nil)
+            }
+        }
+    }
+
+    private func previewDelete() {
+        store.preview(Store.Action(kind: .reap, paths: nudge.paths, discardChanges: true, folders: true))
+    }
+
+    private var compactBody: some View {
+        let folder: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
+        let size: String = nudge.occupiedKb.map { $0 > 0 ? " · " + Store.human($0) : "" } ?? ""
+        let pr: URL? = LinkedPRSummary.groups(store.envelope?.worktrees ?? []).first(where: { $0.id == nudge.id })?.webURL
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "checkmark.bubble").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.safeInk).frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "Reviewed PR #\(nudge.number)").font(.system(size: 13, weight: .semibold))
+                    Text(folder + size).font(.system(size: 12, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle).help(folder)
+                    Text("\(nudge.repo) · nothing of yours here, folder can go")
+                        .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button { store.dismissReview(nudge.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.muted).frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss").help("Dismiss")
+            }
+            HStack(spacing: 8) {
+                Button("Review") { previewDelete(); onReview?() }
+                    .buttonStyle(.wt(.primary, compact: true)).disabled(store.busy || store.plan != nil)
+                if let pr {
+                    Button("Open PR") { NSWorkspace.shared.open(pr) }.buttonStyle(.wt(.quiet))
+                }
+            }
+            .padding(.leading, 28)
+        }
+        .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 12)
+        .frame(width: 288, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.line, lineWidth: 1))
+        .overlay(alignment: .bottomLeading) {
+            BubbleTail().fill(Palette.cardFill)
+                .overlay(BubbleTail(open: true).stroke(Palette.line, lineWidth: 1))
+                .frame(width: 9, height: 16)
+                .offset(x: -8, y: -18)
+        }
+        .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 16)
+        .shadow(color: Color.black.opacity(0.16), radius: 9, y: 4)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var message: String {
+        let space = nudge.occupiedKb.map { $0 == 0 ? "" : " About \(Store.human($0)) can be freed." } ?? ""
+        return "\(nudge.repo): you reviewed this PR and nothing of yours is in the folder.\(space)"
+    }
+}
+
 // MARK: the design's banner
 
 enum BannerTone { case success, info, warning, error }

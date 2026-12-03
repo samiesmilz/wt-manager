@@ -126,8 +126,10 @@ extension Mascot {
     /// agree — which is why there is one table. It was copied into five views,
     /// and adding a character meant finding all five.
     public static let drawnCoats: [String: String] = [
+        "cat": "acorn", "crab": "cherry",
         "robot": "graphite", "rooster": "sunrise", "rabbit": "chestnut", "snowman": "frost",
         "palm": "tropical", "orb": "pearl", "antenna": "cherry", "pup": "snow", "rex": "moss",
+        "fox": "ember", "penguin": "midnight", "frog": "jade",
     ]
 
     /// Frames already drawn. The clock asks for a frame about four times a

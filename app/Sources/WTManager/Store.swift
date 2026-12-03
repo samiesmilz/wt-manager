@@ -70,10 +70,17 @@ final class Store: ObservableObject {
 
     @AppStorage("wtmanager.floatingMascot") var floatingMascot = true
     @AppStorage("wtmanager.mascotWanders") var mascotWanders = false
+    /// Desktop companion size: "small" | "medium" | "large".
+    @AppStorage("wtmanager.mascotScale") var mascotScale: String = "medium"
 
     @AppStorage("wtmanager.skin") var skin: String = "acorn"
     /// Which character, or `Store.ownFigure` for a picture the person chose.
     @AppStorage("wtmanager.figure") var figure: String = "cat"
+    /// Callbacks wired by AppDelegate for live desktop-companion triggers from MascotsView.
+    var onPetMascot: (() -> Void)?
+    var onStrollNow: (() -> Void)?
+    var onResetMascotPosition: (() -> Void)?
+    private let figureCoatsKey = "wtmanager.figureCoats.v1"
     @AppStorage("wtmanager.theme") var theme: String = "system"     // system | light | dark
     /// Bundle identifiers. An empty editor means "the first one installed".
     /// The last line a one-sentence engine command printed, and whether one
@@ -422,16 +429,65 @@ final class Store: ObservableObject {
     /// this window anybody discovers without being told, and a coat is the
     /// safest thing a stray click can change — it means nothing, it is
     /// visible immediately, and one more click undoes it.
+    /// Remembered coat per character, falling back to the coat the character was drawn in.
+    func savedCoat(for figureId: String) -> String {
+        let saved = UserDefaults.standard.dictionary(forKey: figureCoatsKey) as? [String: String]
+        if let coat = saved?[figureId], mascot?.skins[coat] != nil { return coat }
+        return Mascot.drawnCoats[figureId] ?? mascot?.defaultSkin ?? "acorn"
+    }
+
+    func selectFigure(_ id: String) {
+        figure = id
+        if id != Self.ownFigure {
+            skin = savedCoat(for: id)
+        }
+    }
+
+    func selectSkin(_ coat: String) {
+        skin = coat
+        guard figure != Self.ownFigure else { return }
+        var saved = (UserDefaults.standard.dictionary(forKey: figureCoatsKey) as? [String: String]) ?? [:]
+        saved[figure] = coat
+        UserDefaults.standard.set(saved, forKey: figureCoatsKey)
+    }
+
+    /// Pick a fresh character (different from the current one) and a fitting coat.
+    func surpriseMascot() {
+        guard let figures = mascot?.figures, figures.count > 1 else { return }
+        let choices = figures.filter { $0.id != figure }
+        guard let pick = choices.randomElement() else { return }
+        figure = pick.id
+        if Bool.random(), let coats = mascot?.skins.keys.sorted(), let coat = coats.randomElement() {
+            selectSkin(coat)
+        } else {
+            skin = savedCoat(for: pick.id)
+        }
+    }
+
+    var currentMascotName: String {
+        if usingOwnImage { return "Yours" }
+        return mascot?.figures.first(where: { $0.id == figure })?.name ?? "Wity"
+    }
+
+    /// Jump straight to freeable folders when clicking the disk balloon.
+    func showFreeable() {
+        query = ""
+        madeByFilter = nil
+        page = .folders
+        let hasSafe = folderRows.contains { $0.folder?.verdict == "safe" } || !emptyLocations.isEmpty
+        verdictFilter = hasSafe ? "safe" : nil
+    }
+
     func nextCharacter() {
         guard let figures = mascot?.figures, !figures.isEmpty else { return }
         let next = figures.firstIndex(where: { $0.id == figure }).map { ($0 + 1) % figures.count } ?? 0
-        figure = figures[next].id
+        selectFigure(figures[next].id)
     }
 
     func nextSkin() {
         guard let names = mascot?.skins.keys.sorted(), !names.isEmpty else { return }
         let i = names.firstIndex(of: skin).map { $0 + 1 } ?? 0
-        skin = names[i % names.count]
+        selectSkin(names[i % names.count])
     }
 
     /// Ask for a picture and adopt it. Returns false if the person cancelled

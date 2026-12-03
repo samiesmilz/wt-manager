@@ -43,9 +43,6 @@ struct RootView: View {
             PlanSheet(store: store, plan: $0).tint(Palette.action)
         }
         .sheet(isPresented: $store.showingSettings) { SettingsSheet(store: store).tint(Palette.action) }
-        .onChange(of: store.figure) { figure in
-            if let coat = Mascot.drawnCoats[figure] { store.skin = coat }
-        }
     }
 
     /// The header, banners, the folder list and the inventory strip.
@@ -61,6 +58,8 @@ struct RootView: View {
             UpdateBanner(store: store, updates: store.updates)
             if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
                 MergeSpeechBanner(store: store, nudge: nudge)
+            } else if store.mergeNudges, let review = store.prLifecycle.pendingReviews.first {
+                ReviewSpeechBanner(store: store, nudge: review)
             }
             Rectangle().fill(Palette.line).frame(height: 1)
             if store.planHidden, let working = store.plan, working.stage == .committing {

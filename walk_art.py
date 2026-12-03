@@ -11,7 +11,8 @@ module never imports the art it redraws.
 """
 S = 32
 FLOOR = 31
-REDRAWN = ('robot', 'rooster', 'rabbit', 'snowman', 'orb', 'antenna', 'pup', 'rex')
+REDRAWN = ('cat', 'crab', 'robot', 'rooster', 'rabbit', 'snowman', 'orb',
+           'antenna', 'pup', 'rex', 'fox', 'penguin', 'frog')
 _sprite = None
 
 def front(fig, eyes='open'):
@@ -168,6 +169,10 @@ def leg(g, hip, top, footx, up, w, ch, foot, outline=True):
 # ── biped walkers taken from their portraits ────────────────────────────────
 BIPED = {
     # legtop: first row of legs · hips (near, far) · w: inner leg width · foot (w, h, char, forward)
+    'cat':     dict(legtop=26, hips=(11, 18), w=3, ch='f', far='s', foot=(6, 2, 'f', 1), face=(8, 10, 23, 18), shade=(8, 25), close=(9, 22)),
+    'fox':     dict(legtop=26, hips=(11, 18), w=3, ch='s', far='s', foot=(6, 2, 's', 1), face=(8, 10, 23, 18), shade=(8, 25), close=(9, 22)),
+    'penguin': dict(legtop=28, hips=(11, 18), w=3, ch='a', far='t', foot=(6, 2, 'a', 1), face=(9, 8, 22, 16), shade=(8, 27), close=(9, 22)),
+    'frog':    dict(legtop=26, hips=(10, 19), w=3, ch='f', far='s', foot=(6, 2, 'f', 1), face=(7, 5, 24, 16), shade=(8, 25), close=(8, 23)),
     'antenna': dict(legtop=27, hips=(12, 18), w=3, ch='f', far='s', foot=(5, 1, 's', 1), face=(8, 12, 24, 18), shade=(8, 24), close=(10, 23)),
     'pup':     dict(legtop=27, hips=(12, 17), w=3, ch='f', far='s', foot=(7, 2, '#', 1), face=(9, 9, 22, 17), shade=(21, 25), close=(9, 23)),
     'rex':     dict(legtop=25, hips=(11, 17), w=4, ch='f', far='s', foot=(7, 3, '#', 1), face=(6, 6, 26, 14), shade=(17, 23), close=(8, 24)),
@@ -340,6 +345,25 @@ def pup4(frame, eyes='open', stand=False):
 
 
 
+def crab_walk(frame, eyes='open', stand=False):
+    """Nipper scuttles: portrait shell & snapping pincers over alternating planted legs."""
+    f = frame % 8
+    g = [list(r) for r in _sprite('crab', eyes, f, False)]
+    shift_box(g, (9, 14, 22, 21), 1)
+    bob = 0 if stand else -BOB[f]
+    lift(g, 0, 25, bob)
+    out = blank()
+    for i, hip in enumerate((8, 12, 17, 21)):
+        ph = f if i % 2 == 0 else (f + 4) % 8
+        fx = hip + (0 if stand else FOOT_X[ph])
+        up = 0 if stand else FOOT_UP[ph]
+        leg(out, hip, 24 - bob, fx, up, 2, 's', (4, 2, 's', 1))
+    for y in range(S):
+        for x in range(S):
+            if g[y][x] != '.': out[y][x] = g[y][x]
+    return [''.join(r) for r in out]
+
+
 def planted_feet(frame):
     """Which side bears weight on this pose: the near foot for poses 0-3."""
     return 'near' if frame % 8 < 4 else 'far'
@@ -349,6 +373,7 @@ def walking(figure, eyes, frame, sprite):
     global _sprite
     _sprite = sprite
     f = frame % 8
+    if figure == 'crab': return crab_walk(f, eyes)
     if figure == 'robot': return byte('walk', f, eyes)
     if figure == 'rooster': return rooster(f, eyes)
     if figure == 'rabbit': return rabbit(f, eyes)

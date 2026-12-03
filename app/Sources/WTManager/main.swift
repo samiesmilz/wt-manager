@@ -41,6 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self.menuNeedsUpdate(menu)
             return menu
         }
+        store.onPetMascot = { [weak self] in self?.petFloating() }
+        store.onStrollNow = { [weak self] in self?.strollFloating() }
+        store.onResetMascotPosition = { [weak self] in self?.resetFloating() }
         installKeyboardShortcuts()
         Notifier.center?.delegate = self
         store.start()
@@ -186,6 +189,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let name: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
             menu.addItem(item("PR #\(nudge.number) merged · \(name) · Review", #selector(openWindow), key: ""))
             menu.addItem(.separator())
+        } else if store.mergeNudges, let review = store.prLifecycle.pendingReviews.first {
+            let name: String = review.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? review.repo
+            menu.addItem(item("Reviewed PR #\(review.number) · \(name) · Clean up", #selector(openWindow), key: ""))
+            menu.addItem(.separator())
         }
         menu.addItem(item("Open wt-manager", #selector(openWindow), key: "o"))
         menu.addItem(item("Refresh", #selector(refresh), key: "r"))
@@ -197,6 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let wanderItem = item("Let the mascot wander", #selector(toggleWandering), key: "")
         wanderItem.state = store.mascotWanders ? .on : .off
         menu.addItem(wanderItem)
+        if store.floatingMascot {
+            menu.addItem(item("Pet \(store.currentMascotName)", #selector(petFloating), key: ""))
+            let strollTitle = MascotWander.staysRooted(figure: store.figure) ? "Catch a breeze" : "Take a stroll now"
+            menu.addItem(item(strollTitle, #selector(strollFloating), key: ""))
+        }
         menu.addItem(item("Reset mascot position", #selector(resetFloating), key: ""))
         menu.addItem(item("Check for updates…", #selector(checkUpdates), key: ""))
         let updateState = NSMenuItem(title: store.updates.status, action: nil, keyEquivalent: "")
@@ -214,6 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func toggleFloating() { store.floatingMascot.toggle(); floating?.sync() }
     @objc private func toggleWandering() { store.mascotWanders.toggle(); floating?.sync() }
+    @objc private func petFloating() { store.floatingMascot = true; floating?.pet() }
+    @objc private func strollFloating() { store.floatingMascot = true; floating?.strollNow() }
     @objc private func resetFloating() { store.floatingMascot = true; floating?.resetPosition(); floating?.sync() }
     @objc private func quitApp() { store.quit() }
     @objc private func checkUpdates() { store.updates.check(manual: true) }

@@ -44,8 +44,8 @@ final class Pulse: ObservableObject {
     /// exactly the state the offscreen snapshot renders in — and a character
     /// whose every portrait has its eyes shut is one nobody can see the face
     /// of.
-    static let blinkCycle = 64
-    static let blinkAt: Set<Int> = [13, 15]
+    static let blinkCycle = 112
+    static let blinkAt: Set<Int> = [13, 15, 47, 79, 81]
 
     var blinking: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && Self.blinkAt.contains(tick % Self.blinkCycle) }
 

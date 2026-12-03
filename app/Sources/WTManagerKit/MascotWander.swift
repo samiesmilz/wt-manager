@@ -64,24 +64,16 @@ public struct MascotWander {
     /// Slower than a stride, faster than the idle sway: a gust, not a flap.
     public static let gustFrameInterval: TimeInterval = 0.2
 
-    /// Detailed characters advance one art pixel (2 points) at 6 Hz. The
-    /// original 22x23 characters keep their 3-point pixels and advance at 4 Hz.
-    /// Both stay at 12 points/second; no independent body animation can slide.
+    /// Every 32x32 companion advances one art pixel (2 points) at 6 Hz (12 pt/s),
+    /// matching the planted-foot gait so feet never skate on screen.
     public static let poseInterval: TimeInterval = 1.0 / 6.0
 
     public static func poseInterval(figure: String) -> TimeInterval {
-        (figure == "cat" || figure == "crab") ? 0.25 : poseInterval
+        poseInterval
     }
 
     private static func increments(figure: String) -> [Double] {
-        switch figure {
-        case "cat", "crab": return Array(repeating: 3, count: 16)
-        // Every walker on the shared leg gait moves one art pixel (2 points)
-        // a pose, because its planted foot slides back one pixel a pose to
-        // stay put on screen. Bork and Chomp once lunged and lurched at their
-        // own pace, and with nothing in their legs to match it they skated.
-        default: return Array(repeating: 2, count: 16)
-        }
+        Array(repeating: 2, count: 16)
     }
 
     public struct StepSample {

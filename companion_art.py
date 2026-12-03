@@ -8,7 +8,8 @@ from math import sin, pi
 WALK_FRAMES = 16
 
 SIZE = 32
-FIGURES = ('robot', 'rooster', 'rabbit', 'snowman', 'palm', 'orb', 'antenna', 'pup', 'rex')
+FIGURES = ('cat', 'crab', 'robot', 'rooster', 'rabbit', 'snowman', 'palm',
+           'orb', 'antenna', 'pup', 'rex', 'fox', 'penguin', 'frog')
 
 class Canvas:
     def __init__(self, size=SIZE, height=None):
@@ -59,7 +60,153 @@ def sprite(figure,eyes,frame,legs=True):
     """`legs=False` leaves the feet off (and puts Pip's tail behind a right-facing
     walk): the walker draws its own."""
     c=Canvas();f=frame%8
-    if figure=='rabbit':
+    if figure=='cat':
+        # Wity: cozy cat sitting upright with pointed ears, whiskers, a red
+        # collar + gold bell, and a tall curling plume tail that sways gently.
+        sway=(0,0,1,2,2,1,0,-1)[f]
+        tw=(0,0,0,1,0,0,0,0)[f]
+        # Plume tail curling up behind on the right
+        c.poly([(22,26),(26,20),(28+sway,12),(26+sway,7),(23+sway,8),(25+sway,14),(22,22)],'s')
+        c.ellipse(23+sway,6,28+sway,11,'s')
+        # Body & tucked paws
+        c.ellipse(7,17,24,30,'f')
+        if legs:
+            c.ellipse(8,26,14,31,'f'); c.ellipse(17,26,23,31,'f')
+        # Pointed ears
+        c.poly([(6,12),(6,2),(13,9)],'f')
+        c.poly([(25,12),(25+tw,2),(18,9)],'f')
+        # Round head
+        c.ellipse(5,6,26,20,'f')
+        c.outline()
+        # Inner ears
+        c.poly([(8,10),(8,5),(11,9)],'p')
+        c.poly([(23,10),(23+tw,5),(20,9)],'p')
+        # Belly & chest fluff
+        c.ellipse(11,21,20,29,'b'); c.put(13,22,'w'); c.put(18,22,'w')
+        # Red collar with gold bell
+        c.rect(9,19,22,20,'r'); c.rect(15,20,16,21,'a'); c.put(15,20,'w')
+        # Muzzle, nose, whiskers, eyes
+        c.ellipse(12,14,19,18,'b')
+        c.rect(15,15,16,15,'p')
+        c.put(14,17,'#'); c.put(17,17,'#'); c.put(15,16,'#'); c.put(16,16,'#')
+        c.line(4,14,7,14,'#'); c.line(4,16,7,16,'#')
+        c.line(24,14,27,14,'#'); c.line(24,16,27,16,'#')
+        c.eye(9,10,eyes); c.eye(20,10,eyes)
+        c.line(9,8,12,7,'w')
+        if legs:
+            c.put(10,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(21,30,'#')
+    elif figure=='crab':
+        # Nipper: sturdy cheerful crab with alternating high snapping pincers and six planted legs.
+        l_y=(0,0,-1,-2,-1,0,0,0)[f]
+        r_y=(0,0,0,0,-1,-2,-1,0)[f]
+        l_snap=1 if f in (2,3) else 0
+        r_snap=1 if f in (5,6) else 0
+        # Six legs grounded on row 31 (unchanged in bottom 4 rows!)
+        if legs:
+            for lx, rx in ((8,23),(11,20),(14,17)):
+                c.line(lx,23,lx-4,30,'s'); c.line(lx-4,30,lx-5,31,'s')
+                c.line(rx,23,rx+4,30,'s'); c.line(rx+4,30,rx+5,31,'s')
+        # Claw arms & snapping pincers
+        c.line(7,18,4,13+l_y,'f'); c.line(8,18,5,13+l_y,'f')
+        c.line(24,18,27,13+r_y,'f'); c.line(23,18,26,13+r_y,'f')
+        c.ellipse(1,5+l_y,9,13+l_y,'f')
+        c.ellipse(22,5+r_y,30,13+r_y,'f')
+        # Main shell
+        c.ellipse(6,11,25,25,'f')
+        c.outline()
+        # Snap notch inside each pincer
+        c.rect(5,5+l_y,6,8+l_y-l_snap,'.')
+        c.rect(25,5+r_y,26,8+r_y-r_snap,'.')
+        c.put(5,8+l_y,'#'); c.put(26,8+r_y,'#')
+        # Shell shading, shine, belly, face
+        c.ellipse(9,20,22,24,'b')
+        c.line(10,13,14,12,'w'); c.put(3,8+l_y,'w'); c.put(28,8+r_y,'w')
+        c.eye(10,14,eyes); c.eye(19,14,eyes)
+        c.rect(8,19,9,19,'p'); c.rect(22,19,23,19,'p')
+        c.line(13,20,18,20,'#'); c.put(12,19,'#'); c.put(19,19,'#')
+    elif figure=='fox':
+        # Mochi: sly cozy fox with tall dark-tipped ears, cream cheek ruffs, and a
+        # huge bushy white-tipped tail that swishes on the 8-frame clock.
+        swish=(0,0,1,2,2,1,0,-1)[f]
+        ear=(0,0,0,0,1,1,0,0)[f]
+        # Huge bushy tail on the right
+        c.ellipse(20+swish,13,30+swish,25,'f')
+        c.poly([(19,23),(24+swish,15),(29+swish,12),(29+swish,21),(22,27)],'f')
+        # Body & legs
+        c.ellipse(7,17,23,30,'f')
+        if legs:
+            c.rect(9,25,13,31,'s'); c.rect(18,25,22,31,'s')
+        # Tall pointed ears
+        c.poly([(6,12),(5,1),(13,8)],'f')
+        c.poly([(25,12),(26+ear,1),(18,8)],'f')
+        # Wide fox head with cheek ruffs
+        c.ellipse(4,7,27,19,'f')
+        c.outline()
+        # White tip on tail
+        c.ellipse(24+swish,13,29+swish,18,'b'); c.put(26+swish,14,'w')
+        # Dark ear tips & pink inner ear
+        c.poly([(5,2),(8,4),(6,6)],'s'); c.poly([(26+ear,2),(23+ear,4),(25+ear,6)],'s')
+        c.poly([(8,10),(8,5),(11,9)],'p'); c.poly([(23,10),(23+ear,5),(20,9)],'p')
+        # White cheek ruffs & cream chest
+        c.ellipse(5,14,11,19,'b'); c.ellipse(20,14,26,19,'b')
+        c.ellipse(11,19,20,28,'b'); c.put(14,21,'w')
+        # Snout, dark nose, sly smile, eyes
+        c.ellipse(13,14,18,18,'b')
+        c.rect(15,15,16,16,'#'); c.put(15,15,'w')
+        c.put(14,17,'#'); c.put(17,17,'#')
+        c.eye(9,10,eyes); c.eye(20,10,eyes)
+        c.line(10,8,13,7,'w')
+    elif figure=='penguin':
+        # Pebble: chubby tuxedo penguin with flapping flippers, bright orange
+        # beak & webbed feet, and a snowy belly.
+        flap=(0,0,1,2,1,0,1,0)[f]
+        # Webbed orange feet planted on row 31
+        if legs:
+            c.rect(8,28,14,31,'a'); c.rect(17,28,23,31,'a')
+        # Flapping flippers
+        c.poly([(7,15),(2-flap,19-flap),(4-flap,24-flap),(9,22)],'f')
+        c.poly([(24,15),(29+flap,19-flap),(27+flap,24-flap),(22,22)],'f')
+        # Tuxedo body & round head
+        c.ellipse(7,12,24,29,'f')
+        c.ellipse(7,4,24,17,'f')
+        c.outline()
+        # Snowy face mask & wide belly
+        c.ellipse(10,14,21,28,'b'); c.ellipse(12,16,19,26,'w')
+        c.ellipse(9,7,15,14,'b'); c.ellipse(16,7,22,14,'b')
+        # Shiny crown highlight
+        c.line(11,5,15,5,'w')
+        # Eyes, cheeks, orange diamond beak
+        c.eye(10,8,eyes); c.eye(19,8,eyes)
+        c.rect(8,13,9,13,'p'); c.rect(22,13,23,13,'p')
+        c.poly([(14,12),(17,12),(15,15),(16,15)],'a'); c.put(15,12,'q')
+        if legs:
+            c.put(10,30,'#'); c.put(12,30,'#'); c.put(19,30,'#'); c.put(21,30,'#')
+    elif figure=='frog':
+        # Sprout: round happy frog with twin eye-domes on top, wide smile,
+        # rosy cheeks, and a rhythmic throat puff.
+        puff=(0,0,1,2,2,1,0,0)[f]
+        # Grounded webbed feet
+        if legs:
+            c.ellipse(4,26,12,31,'f'); c.ellipse(19,26,27,31,'f')
+        # Plump round body & head
+        c.ellipse(5,12,26,29,'f')
+        c.ellipse(4,8,27,22,'f')
+        # Twin eye domes perched high on top
+        c.ellipse(5,2,13,11,'f'); c.ellipse(18,2,26,11,'f')
+        c.outline()
+        # Pale belly & puffed throat highlight (stays above row 28 so feet remain grounded)
+        c.ellipse(10-puff//2,19-puff,21+puff//2,27,'b')
+        if puff >= 1: c.ellipse(12,18,19,20+puff,'w')
+        # Bright dome highlights & eyes perched inside the domes
+        c.put(7,4,'w'); c.put(20,4,'w')
+        c.eye(8,5,eyes); c.eye(21,5,eyes)
+        # Rosy cheeks & wide frog grin
+        c.rect(6,14,8,15,'p'); c.rect(23,14,25,15,'p')
+        c.line(10,15,21,15,'#'); c.put(9,14,'#'); c.put(22,14,'#')
+        c.put(13,12,'#'); c.put(18,12,'#')
+        if legs:
+            c.put(6,30,'#'); c.put(9,30,'#'); c.put(22,30,'#'); c.put(25,30,'#')
+    elif figure=='rabbit':
         # Pip: a fluffy bunny sitting up. A big round head with cheek tufts,
         # tall ears pink inside, a white chest and a cotton tail.
         tw=(0,0,0,1,1,0,0,0)[f]                     # the right ear twitches
@@ -230,7 +377,7 @@ def sprite(figure,eyes,frame,legs=True):
     else: raise ValueError(figure)
     return c.rows()
 
-WALKING_FIGURES = FIGURES + ('cat', 'crab')
+WALKING_FIGURES = FIGURES
 
 
 # Eight planted poses followed by an airborne recovery. The swing overshoots
@@ -245,18 +392,17 @@ SNOW_WAVE = (0,-1,-2,-1,0,1,2,1)
 REX_ARM = (0,1,2,1,0,-1,0,1)
 REX_DIP = (1,1,0,0,0,0,0,0,1,1,0,0,0,0,0,0)
 
-# Where each character holds the balloon's string, in its own art grid (Wity
-# and Nipper's front portraits are their original 22x23 sprites). Front poses
-# hold it out on the viewer's right; walking profiles face right and hold it
-# in the leading hand, mirrored by the renderer for leftward travel. Those
-# with no hands tie it on: Bork to his bandana, Mallow and Wity to a side,
-# Cooper to his back, Coco to the trunk.
-HAND_FRONT = {'cat':(18,19),'crab':(17,8),'robot':(27,24),'rooster':(28,21),
+# Where each character holds the balloon's string, in its own art grid.
+# Front poses hold it out on the viewer's right; walking profiles face right
+# and hold it in the leading hand, mirrored by the renderer for leftward travel.
+HAND_FRONT = {'cat':(24,20),'crab':(27,12),'robot':(27,24),'rooster':(28,21),
               'rabbit':(27,20),'snowman':(28,13),'palm':(23,24),'orb':(29,19),
-              'antenna':(31,18),'pup':(28,18),'rex':(29,20)}
-HAND_WALK = {'cat':(16,15),'crab':(20,7),'robot':(25,22),'rooster':(10,17),
+              'antenna':(31,18),'pup':(28,18),'rex':(29,20),
+              'fox':(25,20),'penguin':(25,20),'frog':(26,20)}
+HAND_WALK = {'cat':(24,20),'crab':(27,12),'robot':(25,22),'rooster':(10,17),
              'rabbit':(26,19),'snowman':(29,15),'palm':(23,24),'orb':(27,17),
-             'antenna':(30,18),'pup':(20,18),'rex':(29,19)}
+             'antenna':(30,18),'pup':(20,18),'rex':(29,19),
+             'fox':(24,20),'penguin':(24,20),'frog':(26,20)}
 
 def hand_point(figure, frame, walking=False):
     """The string's root on this frame. Parts that swing carry it with them."""
@@ -337,13 +483,6 @@ def walking_sprite(figure,eyes,frame):
     Idle/menu art stays unchanged. Far limbs precede the body; near limbs follow
     it. Feet stop before the lower-right badge so the signal cannot hide a step.
     """
-    if figure in ('cat','crab'):
-        # Wity and Nipper walk as their own portraits too, on their own grid.
-        import walk_art, mascot
-        return walk_art.original(figure,eyes,frame,mascot.sprite(0,eyes,0,mascot.FIGURES[figure]))
-    # Every other walker but the rooted palm is drawn from its own portrait.
-    # The drawings below this line are the earlier side profiles, kept only
-    # for the palm and as a reference; see walk_art.py.
     import walk_art
     if figure in walk_art.REDRAWN: return walk_art.walking(figure,eyes,frame,sprite)
     c=Canvas();g=frame%WALK_FRAMES;p=g//2;bob=(0,0,-1,0,0,0,-1,0)[p]

@@ -181,7 +181,7 @@ final class MascotTests: XCTestCase {
 
     func testWalkingUsesSideProfilesAndMirrorsTheWholePoseForLeftTravel() throws {
         let m = try load()
-        for figure in ["cat", "crab", "robot", "rooster", "rabbit", "snowman", "orb", "antenna", "pup", "rex"] {
+        for figure in ["cat", "crab", "robot", "rooster", "rabbit", "snowman", "orb", "antenna", "pup", "rex", "fox", "penguin", "frog"] {
             func render(walking: Bool, left: Bool = false) throws -> NSImage {
                 try XCTUnwrap(m.image(figure: figure, gauge: 0, eyes: "open", frame: 2,
                     skin: "acorn", tint: "#3fb27f", fitting: 69, detailed: true,
@@ -196,8 +196,7 @@ final class MascotTests: XCTestCase {
                 skin: "acorn", tint: "#3fb27f", fitting: 69, detailed: true,
                 showSignal: false, walking: true))
             XCTAssertNotEqual(right.tiffRepresentation, latterHalf.tiffRepresentation, figure)
-            let original = figure == "cat" || figure == "crab"
-            XCTAssertEqual(right.size, original ? NSSize(width: 66, height: 69) : NSSize(width: 64, height: 64), figure)
+            XCTAssertEqual(right.size, NSSize(width: 64, height: 64), figure)
             XCTAssertEqual(right.size, try render(walking: false).size, figure)
             XCTAssertNotEqual(right.tiffRepresentation, try render(walking: false).tiffRepresentation, figure)
             let a = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(right.tiffRepresentation)))
@@ -206,7 +205,7 @@ final class MascotTests: XCTestCase {
             XCTAssertEqual(a.pixelsHigh, b.pixelsHigh)
             // Sample every art pixel. A direction change must mirror the pose,
             // including the forward eye/muzzle and the near/far walking limbs.
-            let width = original ? 22 : 32, height = original ? 23 : 32
+            let width = 32, height = 32
             let sx = a.pixelsWide / width, sy = a.pixelsHigh / height
             for y in 0..<height { for x in 0..<width {
                 let r = try XCTUnwrap(a.colorAt(x: x*sx, y: y*sy)?.usingColorSpace(.deviceRGB))
@@ -302,9 +301,14 @@ final class MascotTests: XCTestCase {
         let image = try XCTUnwrap(m.image(figure: m.defaultFigure, gauge: 0, eyes: "open", frame: 0,
                                           skin: m.defaultSkin, tint: "#3fb27f",
                                           fitting: 70))
-        // 70 / 23 -> 3x, so 69 tall and 3x wide. Never a fractional scale.
-        XCTAssertEqual(image.size.height, 69)
-        XCTAssertEqual(image.size.width, CGFloat(m.width) * 3)
+        // 70 / 32 -> 2x, so 64x64. Never a fractional scale.
+        XCTAssertEqual(image.size.height, 64)
+        XCTAssertEqual(image.size.width, 64)
+        let large = try XCTUnwrap(m.image(figure: m.defaultFigure, gauge: 0, eyes: "open", frame: 0,
+                                          skin: m.defaultSkin, tint: "#3fb27f",
+                                          fitting: 96))
+        XCTAssertEqual(large.size.height, 96)
+        XCTAssertEqual(large.size.width, 96)
     }
 
     func testAnUnknownSkinFallsBackRatherThanFailing() throws {

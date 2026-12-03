@@ -90,7 +90,7 @@ final class MascotWanderTests: XCTestCase {
         }
         // Walkers on the shared leg gait advance exactly one art pixel per
         // pose; any other rhythm makes their planted foot skate.
-        for figure in ["pup", "rex", "robot", "antenna", "rabbit", "snowman"] {
+        for figure in ["cat", "crab", "fox", "penguin", "frog", "pup", "rex", "robot", "antenna", "rabbit", "snowman"] {
             for tick in 1...16 {
                 let sample = MascotWander.stepSample(distance: 1000,
                     elapsed: Double(tick) * MascotWander.poseInterval(figure: figure), figure: figure)
