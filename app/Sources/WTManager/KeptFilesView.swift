@@ -165,7 +165,10 @@ struct KeptFilesView: View {
             if days > 0 {
                 let cutoff: Date = Date().addingTimeInterval(-Double(days) * 86400)
                 for set in found where set.date < cutoff && set.date != Date.distantPast {
-                    if (try? FileManager.default.trashItem(at: set.url, resultingItemURL: nil)) != nil { expired += 1 }
+                    if (try? FileManager.default.trashItem(at: set.url, resultingItemURL: nil)) != nil {
+                        expired += 1
+                        Self.dropEmptyRepoFolder(set.url)
+                    }
                 }
                 if expired > 0 { found = Self.scan(root) }
             }
@@ -209,9 +212,19 @@ struct KeptFilesView: View {
         }
     }
 
+    /// A repo's folder in the kept root once its last set is gone: left
+    /// behind, it is an empty entry in Finder and nothing else.
+    private static func dropEmptyRepoFolder(_ set: URL) {
+        let repo: URL = set.deletingLastPathComponent()
+        let left: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: repo.path)) ?? [])
+            .filter { $0 != ".DS_Store" }
+        if left.isEmpty { try? FileManager.default.removeItem(at: repo) }
+    }
+
     private func trash(_ set: KeptSet) {
         do {
             try FileManager.default.trashItem(at: set.url, resultingItemURL: nil)
+            Self.dropEmptyRepoFolder(set.url)
             sets.removeAll { $0.id == set.id }
             note = nil
         } catch {
@@ -227,8 +240,13 @@ struct KeptFilesView: View {
         if names == ["RESTORE.txt"] {
             return ("Edits and commits, saved in the repo as a rescue branch", true)
         }
-        let head: String = names.prefix(3).joined(separator: ", ")
-        let summary = names.count > 3 ? head + " and \(names.count - 3) more" : head
+        // One set per deleted folder: its files, and when its edits went to a
+        // rescue branch, the record of that beside them.
+        let rescued: Bool = names.contains("RESTORE.txt")
+        let files: [String] = names.filter { $0 != "RESTORE.txt" && $0 != "FROM.txt" }
+        let head: String = files.prefix(3).joined(separator: ", ")
+        var summary: String = files.count > 3 ? head + " and \(files.count - 3) more" : head
+        if rescued { summary += summary.isEmpty ? "Edits saved on a rescue branch" : " · edits on a rescue branch" }
         return (summary, false)
     }
 

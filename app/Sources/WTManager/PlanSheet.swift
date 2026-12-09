@@ -460,7 +460,7 @@ struct PlanSheet: View {
         let dup = Set(p.duplicates[path] ?? [])
         if let d = p.duplicates[path], !d.isEmpty {
             out.append(Note(ok: true, text: listed(d) + (d.count == 1 ? " is" : " are")
-                            + " identical to the main checkout’s, nothing to save"))
+                            + " already in another checkout of this repo, nothing to save"))
         }
         if let pr = p.precious[path]?.filter({ !dup.contains($0) }), !pr.isEmpty {
             if p.keptIn.isEmpty {

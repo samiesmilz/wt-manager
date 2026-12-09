@@ -307,8 +307,11 @@ public struct Envelope: Decodable, Sendable {
     }
 }
 
-/// A worktree git lists with no folder (`prunable`), or a folder where an
-/// agent keeps worktrees that git has no worktree for (`orphan`).
+/// What git and the disk disagree about: a worktree git lists with no folder
+/// (`prunable`), a checkout whose registration git pruned (`unlinked`), a
+/// folder holding only rebuildable output a removal left (`residue`), or
+/// a folder where an agent keeps worktrees that git has no worktree for
+/// (`orphan`).
 public struct Leftover: Codable, Hashable, Identifiable, Sendable {
     public let kind: String
     public let repo: String
