@@ -2,11 +2,13 @@ import SwiftUI
 import WTManagerKit
 
 /// Folders and registrations git and the disk disagree about. Shown, with the
-/// way to look at each; nothing here is deleted by the app, because an orphan
-/// is exactly the thing it has no evidence about.
+/// way to look at each. Only `residue`, a folder of nothing but unmistakable
+/// build output, can be deleted here, after a confirmation, and the engine
+/// checks it again before it does.
 struct LeftoversCard: View {
     @ObservedObject var store: Store
     let items: [Leftover]
+    @State private var pendingDelete: Leftover?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -24,6 +26,19 @@ struct LeftoversCard: View {
         }
         .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+        .confirmationDialog("Delete this leftover folder?",
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            presenting: pendingDelete) { item in
+            Button("Delete", role: .destructive) {
+                store.runCommand(["prune", "--residue", item.path, "--yes"])
+                pendingDelete = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: { item in
+            Text((item.path as NSString).abbreviatingWithTildeInPath
+                 + " holds only build output a build or install makes again. It is deleted, not moved to the Trash. If anything else has appeared in it, nothing is deleted.")
+        }
     }
 
     private func row(_ item: Leftover) -> some View {
@@ -57,8 +72,8 @@ struct LeftoversCard: View {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
                 }
                 if residue {
-                    Button(store.commandRunning ? "Deleting…" : "Delete") {
-                        store.runCommand(["prune", "--residue", item.path, "--yes"])
+                    Button(store.commandRunning ? "Deleting…" : "Delete…") {
+                        pendingDelete = item
                     }
                     .disabled(store.commandRunning)
                     .help("Only rebuildable output is in it; checked again before deleting")
