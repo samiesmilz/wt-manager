@@ -27,7 +27,11 @@ struct LeftoversCard: View {
     }
 
     private func row(_ item: Leftover) -> some View {
-        let orphan: Bool = item.kind == "orphan"
+        // Only a registration with no folder is pruned; only a folder of
+        // nothing but rebuildable output is deleted, and the engine checks it
+        // again before it does. Everything else is shown, never touched.
+        let prunable: Bool = item.kind == "prunable"
+        let residue: Bool = item.kind == "residue"
         let name: String = URL(fileURLWithPath: item.path).lastPathComponent
         let size: String = item.kb > 0 ? " · " + Store.human(item.kb) : ""
         let command: String = "git -C '" + item.main + "' worktree prune"
@@ -42,16 +46,23 @@ struct LeftoversCard: View {
             Text(item.reason.prefix(1).uppercased() + item.reason.dropFirst() + size)
                 .font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if orphan {
-                Button("Reveal") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
-                }
-            } else {
+            if prunable {
                 Button(store.commandRunning ? "Pruning…" : "Prune entry") {
                     store.runCommand(["prune", "--path", item.main, "--yes"])
                 }
                 .disabled(store.commandRunning)
                 .help(command)
+            } else {
+                Button("Reveal") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+                }
+                if residue {
+                    Button(store.commandRunning ? "Deleting…" : "Delete") {
+                        store.runCommand(["prune", "--residue", item.path, "--yes"])
+                    }
+                    .disabled(store.commandRunning)
+                    .help("Only rebuildable output is in it; checked again before deleting")
+                }
             }
         }
         .buttonStyle(.wt(.quiet))
