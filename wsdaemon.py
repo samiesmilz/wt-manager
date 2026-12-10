@@ -100,7 +100,32 @@ MIGRATIONS: List[str] = [
         seen_at  REAL NOT NULL
     );
     """,
+    # 2 -- what `ws task new` records: where the task came from, its state,
+    # its leased port and the dev server it started (pid + start + command,
+    # the engine's process identity). One row per leased port: the primary key
+    # is what makes a double allocation impossible, even between two processes.
+    """
+    ALTER TABLE tasks ADD COLUMN state TEXT NOT NULL DEFAULT 'active';
+    ALTER TABLE tasks ADD COLUMN base TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN source_kind TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN agent TEXT;
+    ALTER TABLE tasks ADD COLUMN port INTEGER;
+    ALTER TABLE tasks ADD COLUMN server_pid INTEGER;
+    ALTER TABLE tasks ADD COLUMN server_started TEXT;
+    ALTER TABLE tasks ADD COLUMN server_command TEXT;
+    ALTER TABLE tasks ADD COLUMN log_path TEXT;
+    CREATE TABLE port_leases (
+        port      INTEGER PRIMARY KEY,
+        task_id   TEXT NOT NULL,
+        leased_at REAL NOT NULL
+    );
+    CREATE INDEX port_leases_task ON port_leases(task_id);
+    """,
 ]
+
+TASK_COLUMNS = ("id", "title", "kind", "repo", "branch", "worktree_path", "source",
+                "created_at", "updated_at", "state", "base", "source_kind", "agent",
+                "port", "server_pid", "server_started", "server_command", "log_path")
 
 
 class Store:
@@ -117,6 +142,9 @@ class Store:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(self.path), check_same_thread=False,
                                    isolation_level=None)
+        # The CLI writes tasks with the daemon up or down; two connections
+        # meet here, and a writer waits its turn instead of failing.
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self.migrate()
@@ -188,12 +216,87 @@ class Store:
             return [{"id": r[0], "task_id": r[1], "at": r[2], "kind": r[3],
                      "data": json.loads(r[4])} for r in rows]
 
-    def tasks(self) -> List[dict]:
+    def tasks(self, include_done: bool = True) -> List[dict]:
         with self._lock:
-            cols = ("id", "title", "kind", "repo", "branch", "worktree_path", "source",
-                    "created_at", "updated_at")
-            rows = self._db.execute(f"SELECT {', '.join(cols)} FROM tasks ORDER BY updated_at DESC")
-            return [dict(zip(cols, r)) for r in rows]
+            where = "" if include_done else "WHERE state != 'done' "
+            rows = self._db.execute(f"SELECT {', '.join(TASK_COLUMNS)} FROM tasks "
+                                    f"{where}ORDER BY updated_at DESC")
+            return [dict(zip(TASK_COLUMNS, r)) for r in rows]
+
+    def task(self, task_id: str) -> Optional[dict]:
+        with self._lock:
+            r = self._db.execute(f"SELECT {', '.join(TASK_COLUMNS)} FROM tasks WHERE id = ?",
+                                 (task_id,)).fetchone()
+            return dict(zip(TASK_COLUMNS, r)) if r else None
+
+    def add_task(self, row: dict) -> dict:
+        """Insert one task. Its id must be new; created/updated are stamped here."""
+        now = time.time()
+        row = dict(row, created_at=now, updated_at=now)
+        cols = [c for c in TASK_COLUMNS if c in row]
+        with self._lock:
+            self._db.execute(f"INSERT INTO tasks ({', '.join(cols)}) VALUES "
+                             f"({', '.join('?' for _ in cols)})", [row[c] for c in cols])
+        return self.task(row["id"]) or row
+
+    def update_task(self, task_id: str, **fields: Any) -> Optional[dict]:
+        bad = [k for k in fields if k not in TASK_COLUMNS or k in ("id", "created_at")]
+        if bad:
+            raise ValueError(f"not a task column: {', '.join(bad)}")
+        fields["updated_at"] = time.time()
+        with self._lock:
+            self._db.execute(f"UPDATE tasks SET {', '.join(f'{k} = ?' for k in fields)} "
+                             f"WHERE id = ?", list(fields.values()) + [task_id])
+        return self.task(task_id)
+
+    def changes(self) -> int:
+        """SQLite's `data_version`: moves when another connection commits.
+
+        That is how the daemon notices a task the CLI wrote while it was busy
+        with something else, without the CLI having to reach the socket.
+        """
+        with self._lock:
+            return int(self._db.execute("PRAGMA data_version").fetchone()[0])
+
+    # ── port leases ─────────────────────────────────────────────────────────
+
+    def lease_port(self, task_id: str, candidates: List[int],
+                   free: Callable[[int], bool]) -> Optional[int]:
+        """The first candidate nobody holds and nothing listens on, now leased.
+
+        One write transaction from the read of what is leased to the insert,
+        so two `ws task new` at once cannot both take the same port; the
+        primary key is the second wall. `free` is asked only about ports no
+        lease holds -- it is the slow half (lsof, a bind).
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                held = {r[0] for r in self._db.execute("SELECT port FROM port_leases")}
+                for port in candidates:
+                    if port in held or not free(port):
+                        continue
+                    self._db.execute("INSERT INTO port_leases VALUES (?, ?, ?)",
+                                     (port, task_id, time.time()))
+                    self._db.execute("COMMIT")
+                    return port
+                self._db.execute("COMMIT")
+                return None
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def release_ports(self, task_id: str) -> List[int]:
+        with self._lock:
+            ports = [r[0] for r in self._db.execute(
+                "SELECT port FROM port_leases WHERE task_id = ? ORDER BY port", (task_id,))]
+            self._db.execute("DELETE FROM port_leases WHERE task_id = ?", (task_id,))
+            return ports
+
+    def leases(self) -> List[dict]:
+        with self._lock:
+            return [{"port": r[0], "task_id": r[1], "leased_at": r[2]} for r in
+                    self._db.execute("SELECT port, task_id, leased_at FROM port_leases ORDER BY port")]
 
     def mark_seen(self, key: str) -> bool:
         """True the first time a key is seen, False after."""
@@ -350,6 +453,8 @@ class Daemon:
         self._last_key: Optional[str] = None
         self.last_reclaim_kb = 0
         self.last_refresh: Optional[dict] = None
+        self.watch_interval = 1.0
+        self._task_seen: Dict[str, float] = {}
         self.server: Optional[socketserver.ThreadingUnixStreamServer] = None
 
     # ── events ──────────────────────────────────────────────────────────────
@@ -444,6 +549,40 @@ class Daemon:
             self._wake.wait(self.interval)
             self._wake.clear()
 
+    # ── tasks ───────────────────────────────────────────────────────────────
+
+    def check_tasks(self) -> int:
+        """Emit `task.changed` for every task row that differs from last look.
+
+        The CLI writes tasks straight into the store (it must work with the
+        daemon off), so the daemon learns of them by watching the file, not by
+        being told. Returns how many events went out.
+        """
+        rows = {t["id"]: t for t in self.store.tasks()}
+        sent = 0
+        for tid, t in rows.items():
+            if self._task_seen.get(tid) != t["updated_at"]:
+                self.emit("task.changed", t)
+                sent += 1
+        for tid in set(self._task_seen) - set(rows):
+            self.emit("task.changed", {"id": tid, "deleted": True})
+            sent += 1
+        self._task_seen = {tid: t["updated_at"] for tid, t in rows.items()}
+        return sent
+
+    def _watch_tasks(self) -> None:
+        """Look at `data_version` every second; read rows only when it moved."""
+        self._task_seen = {t["id"]: t["updated_at"] for t in self.store.tasks()}
+        last = self.store.changes()
+        while not self._stop.wait(self.watch_interval):
+            try:
+                now = self.store.changes()
+                if now != last:
+                    last = now
+                    self.check_tasks()
+            except Exception:
+                pass   # a locked or closing store costs one look, not the watcher
+
     # ── RPC ─────────────────────────────────────────────────────────────────
 
     def status(self) -> dict:
@@ -470,7 +609,18 @@ class Daemon:
             self._wake.set()
             return {"scheduled": True}
         if method == "tasks.list":
-            return self.store.tasks()
+            p = params if isinstance(params, dict) else {}
+            return self.store.tasks(include_done=bool(p.get("include_done", True)))
+        if method == "tasks.get":
+            p = params if isinstance(params, dict) else {}
+            if not isinstance(p.get("id"), str):
+                raise RpcError(-32602, "id must be a task id")
+            t = self.store.task(p["id"])
+            if t is None:
+                raise RpcError(-32004, f"no task {p['id']}")
+            return t
+        if method == "leases":
+            return self.store.leases()
         if method == "timeline":
             p = params if isinstance(params, dict) else {}
             return self.store.timeline(p.get("task_id"), int(p.get("limit", 100)))
@@ -563,6 +713,7 @@ class Daemon:
         self.store.record("daemon.started", {"pid": os.getpid(), "version": self.version})
         if clock:
             threading.Thread(target=self._clock, name="ws-clock", daemon=True).start()
+        threading.Thread(target=self._watch_tasks, name="ws-tasks", daemon=True).start()
         assert self.server is not None
         try:
             self.server.serve_forever(poll_interval=0.2)
