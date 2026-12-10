@@ -33,7 +33,7 @@ final class UpdateChecker: ObservableObject {
                 var request = URLRequest(url: URL(string: "https://api.github.com/repos/samiesmilz/wt-manager/releases/latest")!)
                 request.timeoutInterval = 12
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("wt-manager/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+                request.setValue("work-station/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
                 if let etag = defaults.string(forKey: "wtmanager.updateETag"), release != nil {
                     request.setValue(etag, forHTTPHeaderField: "If-None-Match")
                 }

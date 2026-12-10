@@ -60,6 +60,7 @@ final class Store: ObservableObject {
     func prepareToQuit() -> Bool {
         guard plan?.stage != .committing else { return false }
         timers.forEach { $0.invalidate() }
+        feed.stop()
         engine.shutdown()
         return true
     }
@@ -158,6 +159,20 @@ final class Store: ObservableObject {
 
     let mascot: Mascot?
     private let engine = Engine()
+    private let feed = DaemonFeed()
+    /// While the daemon is connected and its refreshes succeed, it is the
+    /// clock: the app's own timer passes are skipped. When it disconnects the
+    /// app refreshes at once and its timers take over; when its refreshes fail
+    /// or stop, these go stale and the timers take over on their next tick.
+    private var daemonConnected = false
+    /// Set when the daemon goes away, so the first refresh the app then runs
+    /// itself leaves a line in the log saying the fallback worked.
+    private var noteOwnRefresh = false
+    private var daemonOkAt = Date.distantPast
+    private var daemonDiskOkAt = Date.distantPast
+    private var daemonIsClock: Bool {
+        daemonConnected && Date().timeIntervalSince(daemonOkAt) < Engine.fastInterval
+    }
     private var timers: [Timer] = []
     private var wakeObserver: NSObjectProtocol?
 
@@ -199,16 +214,41 @@ final class Store: ObservableObject {
         refreshRunning()
         Pulse.shared.start()
         if automaticUpdates { updates.check() }
+        feed.start(onEnvelope: { [weak self] env in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.applyPushed(env) } }
+        }, onRefresh: { [weak self] ok, disk in
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self, ok else { return }
+                self.daemonOkAt = Date()
+                if disk { self.daemonDiskOkAt = self.daemonOkAt }
+            } }
+        }, onConnection: { [weak self] up in
+            NSLog("work-station: daemon \(up ? "connected; following its events" : "not reachable; refreshing on our own")")
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self else { return }
+                let was = self.daemonConnected
+                self.daemonConnected = up
+                // It was the clock and has gone: catch up now rather than at
+                // the next tick, which could be minutes off.
+                if was && !up { self.noteOwnRefresh = true; self.refreshWhenIdle(measureDisk: false) }
+            } }
+        })
         let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refresh(measureDisk: false)
-                if self?.automaticUpdates == true { self?.updates.check() }
+                guard let self else { return }
+                if !self.daemonIsClock { self.refresh(measureDisk: false) }
+                if self.automaticUpdates { self.updates.check() }
             }
         }
         fast.tolerance = 30
         timers.append(fast)
         let disk = Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh(measureDisk: true) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if !(self.daemonIsClock && Date().timeIntervalSince(self.daemonDiskOkAt) < Engine.diskInterval) {
+                    self.refresh(measureDisk: true)
+                }
+            }
         }
         disk.tolerance = 120
         timers.append(disk)
@@ -263,49 +303,12 @@ final class Store: ObservableObject {
             self.phase = nil
             self.scanProgress = nil
             switch result {
-            case .success(var env):
-                let previous = Dictionary(uniqueKeysWithValues: (self.envelope?.worktrees ?? []).map { ($0.path, $0) })
-                if !env.measuredDisk {
-                    for i in env.worktrees.indices {
-                        let w = env.worktrees[i]
-                        if w.removal?.state == "check", let old = previous[w.path],
-                           old.removalFingerprint == w.removalFingerprint {
-                            env.worktrees[i].removal = old.removal ?? w.removal
-                        }
-                    }
+            case .success(let env):
+                self.apply(env)
+                if self.noteOwnRefresh {
+                    self.noteOwnRefresh = false
+                    NSLog("work-station: refreshed without the daemon (\(env.worktrees.count) worktrees)")
                 }
-                if env.measuredDisk {
-                    self.disk = (env.totalKb, env.reclaimKb)
-                    var sizes: [String: (size: Int, reclaim: Int)] = [:]
-                    for w in env.worktrees { sizes[w.path] = (w.sizeKb, w.reclaimKb) }
-                    self.lastSizes = sizes
-                    self.lastFolders = Dictionary(env.worktrees.compactMap { w in
-                        w.folder?.checked == true ? (w.path, w.folder!) : nil }, uniquingKeysWith: { a, _ in a })
-                } else {
-                    // A partial pass measured a few new worktrees; keep theirs
-                    // and carry every other size, which it left unmeasured.
-                    let fresh = Set(env.measuredPaths ?? [])
-                    for i in env.worktrees.indices {
-                        let w = env.worktrees[i]
-                        if fresh.contains(w.path), w.sizeKb >= 0 {
-                            self.lastSizes[w.path] = (w.sizeKb, max(w.reclaimKb, 0))
-                        } else if let s = self.lastSizes[w.path] {
-                            env.worktrees[i].sizeKb = s.size
-                            env.worktrees[i].reclaimKb = s.reclaim
-                        }
-                        if w.folder?.checked == true {
-                            self.lastFolders[w.path] = w.folder
-                        } else {
-                            env.worktrees[i].folder = FolderInfo.carried(w.folder, over: self.lastFolders[w.path])
-                        }
-                    }
-                }
-                self.prLifecycle.observe(env.worktrees, complete: env.notices.isEmpty)
-                self.savePRLifecycle()
-                self.envelope = env
-                self.error = nil
-                self.countedAt = Date()
-                self.announceMerges(); self.announceReviews(); self.announceDisk()
             case .failure(let e):
                 self.error = e.localizedDescription
             }
@@ -324,6 +327,65 @@ final class Store: ObservableObject {
                 }
             }
         }
+    }
+
+
+    /// One envelope landing, whoever ran the engine: this app or the daemon.
+    private func apply(_ incoming: Envelope) {
+        var env = incoming
+        let previous = Dictionary(uniqueKeysWithValues: (envelope?.worktrees ?? []).map { ($0.path, $0) })
+        if !env.measuredDisk {
+            for i in env.worktrees.indices {
+                let w = env.worktrees[i]
+                if w.removal?.state == "check", let old = previous[w.path],
+                   old.removalFingerprint == w.removalFingerprint {
+                    env.worktrees[i].removal = old.removal ?? w.removal
+                }
+            }
+        }
+        if env.measuredDisk {
+            disk = (env.totalKb, env.reclaimKb)
+            var sizes: [String: (size: Int, reclaim: Int)] = [:]
+            for w in env.worktrees { sizes[w.path] = (w.sizeKb, w.reclaimKb) }
+            lastSizes = sizes
+            lastFolders = Dictionary(env.worktrees.compactMap { w in
+                w.folder?.checked == true ? (w.path, w.folder!) : nil }, uniquingKeysWith: { a, _ in a })
+        } else {
+            // A partial pass measured a few new worktrees; keep theirs
+            // and carry every other size, which it left unmeasured.
+            let fresh = Set(env.measuredPaths ?? [])
+            for i in env.worktrees.indices {
+                let w = env.worktrees[i]
+                if fresh.contains(w.path), w.sizeKb >= 0 {
+                    lastSizes[w.path] = (w.sizeKb, max(w.reclaimKb, 0))
+                } else if let s = lastSizes[w.path] {
+                    env.worktrees[i].sizeKb = s.size
+                    env.worktrees[i].reclaimKb = s.reclaim
+                }
+                if w.folder?.checked == true {
+                    lastFolders[w.path] = w.folder
+                } else {
+                    env.worktrees[i].folder = FolderInfo.carried(w.folder, over: lastFolders[w.path])
+                }
+            }
+        }
+        prLifecycle.observe(env.worktrees, complete: env.notices.isEmpty)
+        savePRLifecycle()
+        envelope = env
+        error = nil
+        countedAt = Date()
+        announceMerges(); announceReviews(); announceDisk()
+    }
+
+    /// An envelope the daemon pushed. Skipped while this app's own refresh is
+    /// in flight — that one is at least as fresh and lands in a moment — and
+    /// when it is older than what is already showing.
+    func applyPushed(_ env: Envelope) {
+        guard !busy else { return }
+        if let current = envelope, env.generatedAt > 0, env.generatedAt < current.generatedAt { return }
+        apply(env)
+        if env.measuredDisk { engine.noteReclaim(env.reclaimKb) }
+        NSLog("work-station: daemon pushed an envelope (\(env.worktrees.count) worktrees, disk \(env.measuredDisk ? "measured" : "carried"))")
     }
 
 
@@ -563,7 +625,7 @@ final class Store: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = "Scan this"
         panel.message = "Pick the folder your repositories live in. "
-            + "wt-manager looks three levels down, and never writes to them."
+            + "work-station looks three levels down, and never writes to them."
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         adopt(roots: panel.urls.map(\.path))
     }

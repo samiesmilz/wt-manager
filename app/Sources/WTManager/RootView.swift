@@ -120,9 +120,9 @@ struct Sidebar: View {
             // first row reads as deliberate, and the header keeps its own
             // tighter padding because nothing overlaps it.
             Color.clear.frame(height: 34)
-            (Text("wt-").foregroundColor(Palette.rust) + Text("manager"))
+            (Text("work-").foregroundColor(Palette.rust) + Text("station"))
                 .font(.system(size: 15, weight: .bold, design: .monospaced))
-                .accessibilityLabel("wt-manager")
+                .accessibilityLabel("work-station")
                 .padding(.horizontal, 19).padding(.bottom, 18)
 
             let ready = store.envelope != nil && !store.unconfigured
@@ -282,7 +282,7 @@ struct Header: View {
                     Button("Change coat") { store.nextSkin() }.disabled(store.usingOwnImage)
                     Button("Check for updates…") { store.updates.check(manual: true) }
                     Divider()
-                    Button("Quit wt-manager") { store.quit() }
+                    Button("Quit work-station") { store.quit() }
                         .disabled(store.plan?.stage == .committing)
                 }
                 VStack(alignment: .leading, spacing: 1) {

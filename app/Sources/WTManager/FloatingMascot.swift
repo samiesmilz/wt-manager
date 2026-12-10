@@ -83,7 +83,7 @@ final class FloatingMascot {
         size = metrics.panel
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "wt-manager floating mascot"
+        panel.title = "work-station floating mascot"
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -114,8 +114,8 @@ final class FloatingMascot {
         // `updateClickThrough`.
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.button)
-        view.setAccessibilityLabel("Open wt-manager")
-        view.setAccessibilityHelp("Click to open wt-manager. Drag to move. Optional strolls can be interrupted with a click or drag.")
+        view.setAccessibilityLabel("Open work-station")
+        view.setAccessibilityHelp("Click to open work-station. Drag to move. Optional strolls can be interrupted with a click or drag.")
         restorePosition()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -248,9 +248,9 @@ final class FloatingMascot {
             let l = DiskBalloon.label(kb: kb)
             let f = store.freeable
             let parts = f.map { " (\(Store.human($0.finishedKb)) in folders safe to delete, \(Store.human($0.cachesKb)) rebuildable)" } ?? ""
-            setToolTip("\(l.number) \(l.unit) you could free\(parts) · click the balloon to see where · click the character to open wt-manager; drag to move; right-click for more")
+            setToolTip("\(l.number) \(l.unit) you could free\(parts) · click the balloon to see where · click the character to open work-station; drag to move; right-click for more")
         } else {
-            setToolTip("\(store.face?.meaning ?? "Reading your repos") · click to open wt-manager; drag to move; right-click for more actions")
+            setToolTip("\(store.face?.meaning ?? "Reading your repos") · click to open work-station; drag to move; right-click for more actions")
         }
         // Walking left draws everything mirrored; keep the balloon where it is.
         let shouldMirror = pose.walking && pose.facesLeft
@@ -464,7 +464,7 @@ final class FloatingMascot {
         if speech == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.title = "wt-manager speech"
+            p.title = "work-station speech"
             // The bubble draws its own shadow; a window shadow would square it off.
             p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
             p.level = .floating; p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false
@@ -562,7 +562,7 @@ final class FloatingMascot {
         movingFigure = store.figure
         if MascotWander.staysRooted(figure: store.figure) {
             facesLeft = false
-            if traceMovement { NSLog("wt-manager wander: rooted gesture started at %@", NSStringFromPoint(panel.frame.origin)) }
+            if traceMovement { NSLog("work-station wander: rooted gesture started at %@", NSStringFromPoint(panel.frame.origin)) }
             firstWander = false
             walking = true
             walkFrame = 0
@@ -605,13 +605,13 @@ final class FloatingMascot {
         legDestination = destination
         legGoingHome = goingHome
         legDistance = hypot(destination.x-current.minX, destination.y-current.minY)
-        if traceMovement { NSLog("wt-manager wander: stroll from %@ to %@", NSStringFromPoint(current.origin), NSStringFromPoint(destination)) }
+        if traceMovement { NSLog("work-station wander: stroll from %@ to %@", NSStringFromPoint(current.origin), NSStringFromPoint(destination)) }
         sync()
         scheduleGaitFrame()
     }
 
     private func finishLeg() {
-        if traceMovement { NSLog("wt-manager wander: arrived at %@", NSStringFromPoint(panel.frame.origin)) }
+        if traceMovement { NSLog("work-station wander: arrived at %@", NSStringFromPoint(panel.frame.origin)) }
         walking = false
         facesLeft = false
         gaitWork = nil
@@ -636,7 +636,7 @@ final class FloatingMascot {
             guard let self, self.walking else { return }
             if let start = self.rootedStartedAt {
                 if ProcessInfo.processInfo.systemUptime - start >= MascotWander.gustDuration {
-                    if self.traceMovement { NSLog("wt-manager wander: rooted recovery at %@", NSStringFromPoint(self.panel.frame.origin)) }
+                    if self.traceMovement { NSLog("work-station wander: rooted recovery at %@", NSStringFromPoint(self.panel.frame.origin)) }
                     self.walking = false
                     self.rootedStartedAt = nil
                     self.forcedStroll = false

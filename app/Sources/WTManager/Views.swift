@@ -572,7 +572,7 @@ struct UpdateBanner: View {
         if let url = updates.availableURL, let release = updates.release,
            (release.tagName != store.dismissedUpdate || updates.showStatus) {
             Banner(tone: .info, symbol: "arrow.up",
-                   title: "wt-manager \(release.tagName) is available",
+                   title: "work-station \(release.tagName) is available",
                    detail: "Updates are announced, never installed for you",
                    onDismiss: { store.dismissedUpdate = release.tagName; updates.showStatus = false }) {
                 Button("Release notes") { NSWorkspace.shared.open(url) }

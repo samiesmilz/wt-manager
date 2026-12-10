@@ -1,6 +1,6 @@
-# wt-manager - what am I in the middle of, and what is it costing me?
+# work-station (`ws`) - what am I in the middle of, and what is it costing me?
 #
-# `make install` puts wt-manager.app in /Applications, registers it as a login item,
+# `make install` puts work-station.app in /Applications, registers it as a login item,
 # and links the CLI onto PATH from inside the bundle. One installed artifact
 # serves both surfaces, so the menu bar and the terminal can never be running
 # different versions of the engine.
@@ -12,17 +12,25 @@
 # match, this changes nothing. A cached .build hides the problem entirely.
 export DEVELOPER_DIR ?= $(shell xcode-select -p)
 
-APP      := app/wt-manager.app
-DEST     := /Applications/wt-manager.app
-BUNDLE   := com.samiesmilz.wtmanager
+APP      := app/work-station.app
+DEST     := /Applications/work-station.app
+BUNDLE   := com.samiesmilz.workstation
+# What the rename from wt-manager left behind on machines that installed it.
+# `make install` and `make uninstall` take these away; nothing else reads them.
+OLD_DEST  := /Applications/wt-manager.app
+OLD_AGENT := $(HOME)/Library/LaunchAgents/com.samiesmilz.wtmanager.plist
+LOG      := $(HOME)/Library/Logs/work-station.log
 AGENT    := $(HOME)/Library/LaunchAgents/$(BUNDLE).plist
+DAEMON   := $(BUNDLE).daemon
+DAGENT   := $(HOME)/Library/LaunchAgents/$(DAEMON).plist
+DLOG     := $(HOME)/Library/Logs/work-station-daemon.log
 BINDIR   := $(HOME)/.local/bin
 LSREG    := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off
+.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old daemon-on daemon-off daemon-status
 
 help:
-	@echo "make bundle     build wt-manager.app"
+	@echo "make bundle     build work-station.app"
 	@echo "make install    install to /Applications, run at login, link the CLI"
 	@echo "                LOGIN=0 make install  installs without the login item"
 	@echo "make stop       quit the app and keep it from returning until make start or next login"
@@ -30,6 +38,8 @@ help:
 	@echo "make login-off  stop launching it at login (leaves the app installed)"
 	@echo "make login-on   launch it at login again"
 	@echo "make cli        link only the CLI (no app)"
+	@echo "make daemon-on  run the optional background service (launchd), for live updates"
+	@echo "make daemon-off stop it and remove its launchd agent; everything still works"
 	@echo "make uninstall  remove all of it"
 	@echo "make run        run the app from the checkout"
 	@echo "make check      exercise the engine without installing"
@@ -40,15 +50,15 @@ build:
 bundle:
 	@CONFIG=release app/Scripts/bundle.sh
 
-# Every subcommand, against THIS copy of the engine - not whatever `wt-manager` on
+# Every subcommand, against THIS copy of the engine - not whatever `ws` on
 # PATH happens to point at. The symlink points into the installed bundle, so a
-# check that ran `wt-manager` would test the previously installed build and pass while
+# check that ran `ws` would test the previously installed build and pass while
 # the code in front of you is broken. That is exactly how a missing method
 # shipped.
 check:
-	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
+	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','wsdaemon.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
 		&& echo "  parses"
-	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art
+	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art test_wsdaemon
 	@swift test --package-path app
 	@python3 mascot.py - > /dev/null && echo "  character exports"
 	@python3 wtmanager.py --here --json > /dev/null && echo "  default view"
@@ -57,6 +67,10 @@ check:
 	@python3 wtmanager.py --here clean --list-unknown > /dev/null && echo "  clean"
 	@python3 wtmanager.py --here doctor > /dev/null && echo "  doctor"
 	@python3 wtmanager.py --here size > /dev/null && echo "  size"
+	@# The daemon is optional; asking after one that is not there must be an
+	@# answer (exit 1, "not running"), never a traceback.
+	@WS_SOCKET=/tmp/ws-check-$$$$.sock python3 wtmanager.py daemon status > /dev/null; \
+		test $$? -eq 1 && echo "  daemon status (none running)"
 	@echo "engine ok"
 
 install: bundle
@@ -64,8 +78,9 @@ install: bundle
 	@# launchctl unload only stops the copy it manages. One started any other
 	@# way - double-clicked, an old login item - would survive and be joined by
 	@# a second, giving two status items at once.
-	@pkill -f 'wt-manager\.app/Contents/MacOS/wt-manager' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
+	@$(MAKE) --no-print-directory retire-old
 	@cp -R $(APP) $(DEST)
 	@# Replacing a bundle in place does not invalidate the LaunchServices icon
 	@# cache, so re-register to force a re-read.
@@ -89,18 +104,20 @@ install: bundle
 	@# than as a failed install, which is far harder to trace back to here.
 	@printf "==> checking the installed engine... "
 	@/usr/bin/python3 $(DEST)/Contents/Resources/engine/wtmanager.py --here agent --no-size \
-		> /dev/null 2>/tmp/wt-manager-install-check.err \
+		> /dev/null 2>/tmp/work-station-install-check.err \
 		&& echo "ok" \
-		|| { echo "FAILED"; tail -5 /tmp/wt-manager-install-check.err; exit 1; }
-	@echo "==> running. Wity is on screen; the CLI is \`wt-manager\`."
+		|| { echo "FAILED"; tail -5 /tmp/work-station-install-check.err; exit 1; }
+	@echo "==> running. Wity is on screen; the CLI is \`ws\` (\`wt-manager\` still works)."
 
 # Linked from inside the bundle when installed, from the checkout otherwise, so
-# `wt-manager` on PATH is always the same engine the menu bar is using.
+# `ws` on PATH is always the same engine the menu bar is using.
 DEST_ENGINE ?= $(CURDIR)/wtmanager.py
 cli:
 	@mkdir -p $(BINDIR)
+	@ln -sf "$(DEST_ENGINE)" $(BINDIR)/ws
+	@# The old name stays an alias, so scripts and muscle memory keep working.
 	@ln -sf "$(DEST_ENGINE)" $(BINDIR)/wt-manager
-	@echo "==> wt-manager -> $(DEST_ENGINE)"
+	@echo "==> ws (and wt-manager) -> $(DEST_ENGINE)"
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; \
 		*) echo "    note: $(BINDIR) is not on your PATH" ;; esac
 
@@ -112,12 +129,12 @@ login-on:
 	@/usr/libexec/PlistBuddy -c "Clear dict" \
 		-c "Add :Label string $(BUNDLE)" \
 		-c "Add :ProgramArguments array" \
-		-c "Add :ProgramArguments:0 string $(DEST)/Contents/MacOS/wt-manager" \
+		-c "Add :ProgramArguments:0 string $(DEST)/Contents/MacOS/work-station" \
 		-c "Add :RunAtLoad bool true" \
 		-c "Add :KeepAlive bool false" \
 		-c "Add :ProcessType string Interactive" \
-		-c "Add :StandardOutPath string $(HOME)/Library/Logs/wt-manager.log" \
-		-c "Add :StandardErrorPath string $(HOME)/Library/Logs/wt-manager.log" \
+		-c "Add :StandardOutPath string $(LOG)" \
+		-c "Add :StandardErrorPath string $(LOG)" \
 		$(AGENT) >/dev/null
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@launchctl load $(AGENT)
@@ -132,7 +149,7 @@ login-off:
 # brings it back.
 stop:
 	@launchctl unload $(AGENT) 2>/dev/null || true
-	@pkill -f 'wt-manager\.app/Contents/MacOS/wt-manager' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@echo "==> stopped. \`make start\` runs it again$$( [ -e "$(AGENT)" ] && echo ', as will the next login' )."
 
 start:
@@ -140,20 +157,74 @@ start:
 	@echo "==> running."
 
 uninstall:
-	@pkill -f 'wt-manager\.app/Contents/MacOS/wt-manager' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@if [ -e "$(AGENT)" ]; then rm "$(AGENT)"; fi
+	@$(MAKE) --no-print-directory daemon-off >/dev/null
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
+	@if [ -L "$(BINDIR)/ws" ]; then rm "$(BINDIR)/ws"; fi
 	@if [ -L "$(BINDIR)/wt-manager" ]; then rm "$(BINDIR)/wt-manager"; fi
+	@$(MAKE) --no-print-directory retire-old
 	@echo "==> removed the app, the login item and the CLI link."
 	@echo "    deliberately left behind, so a reinstall picks up where it left off:"
 	@printf "      %-40s %s\n" "~/.cache/wt-manager" "$$(du -sh $(HOME)/.cache/wt-manager 2>/dev/null | cut -f1 || echo 0B) of caches — \`python3 wtmanager.py config --clear-cache\` or rm -r"
 	@printf "      %-40s %s\n" "~/.config/wt-manager/config.json" "your roots and base pins"
-	@printf "      %-40s %s\n" "~/Library/Logs/wt-manager.log" "$$(du -sh $(HOME)/Library/Logs/wt-manager.log 2>/dev/null | cut -f1 || echo 0B) of log"
+	@printf "      %-40s %s\n" "~/Library/Logs/work-station.log" "$$(du -sh $(LOG) 2>/dev/null | cut -f1 || echo 0B) of log"
 
 run: bundle
-	@$(APP)/Contents/MacOS/wt-manager
+	@$(APP)/Contents/MacOS/work-station
 
 clean:
 	@swift package clean --package-path app 2>/dev/null || true
 	@if [ -e "$(APP)" ]; then rm -r "$(APP)"; fi
+
+# The pre-rename install: its login item, its app. Settings are not touched -
+# the app copies them across on first launch - and neither are the data
+# folders, which keep the wt-manager name on purpose.
+retire-old:
+	@launchctl unload $(OLD_AGENT) 2>/dev/null || true
+	@if [ -e "$(OLD_AGENT)" ]; then rm "$(OLD_AGENT)"; echo "==> removed the old wt-manager login item"; fi
+	@if [ -e "$(OLD_DEST)" ]; then rm -r "$(OLD_DEST)"; echo "==> removed the old wt-manager.app"; fi
+
+# The daemon: optional, and off unless asked for. It runs the engine inside
+# the installed bundle (or this checkout when nothing is installed), keeps the
+# task store, and pushes changes to the app over a Unix socket. KeepAlive is
+# true, unlike the app's login item: a service that a crash quietly ends is a
+# window that silently stops updating. With it off, the app and the CLI run
+# the engine themselves, as they always have.
+DAEMON_ENGINE ?= $(if $(wildcard $(DEST)/Contents/Resources/engine/wsdaemon.py),$(DEST)/Contents/Resources/engine/wtmanager.py,$(CURDIR)/wtmanager.py)
+daemon-on:
+	@echo "==> registering the work-station daemon ($(DAEMON_ENGINE))"
+	@mkdir -p $(HOME)/Library/LaunchAgents
+	@/usr/libexec/PlistBuddy -c "Clear dict" \
+		-c "Add :Label string $(DAEMON)" \
+		-c "Add :ProgramArguments array" \
+		-c "Add :ProgramArguments:0 string /usr/bin/env" \
+		-c "Add :ProgramArguments:1 string python3" \
+		-c "Add :ProgramArguments:2 string $(DAEMON_ENGINE)" \
+		-c "Add :ProgramArguments:3 string daemon" \
+		-c "Add :ProgramArguments:4 string run" \
+		-c "Add :EnvironmentVariables dict" \
+		-c "Add :EnvironmentVariables:PATH string /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+		$(DAGENT) >/dev/null
+	@# Two calls, not one: PlistBuddy on macOS 27 aborts (SIGABRT) when given
+	@# 15 or more -c commands in a single run, after writing the file.
+	@/usr/libexec/PlistBuddy \
+		-c "Add :RunAtLoad bool true" \
+		-c "Add :KeepAlive bool true" \
+		-c "Add :ThrottleInterval integer 10" \
+		-c "Add :ProcessType string Background" \
+		-c "Add :StandardOutPath string $(DLOG)" \
+		-c "Add :StandardErrorPath string $(DLOG)" \
+		$(DAGENT) >/dev/null
+	@launchctl unload $(DAGENT) 2>/dev/null || true
+	@launchctl load $(DAGENT)
+	@sleep 1; python3 $(DAEMON_ENGINE) daemon status || echo "    not answering yet; see $(DLOG)"
+
+daemon-off:
+	@launchctl unload $(DAGENT) 2>/dev/null || true
+	@if [ -e "$(DAGENT)" ]; then rm "$(DAGENT)"; fi
+	@echo "==> daemon off. the app and \`ws\` run the engine themselves."
+
+daemon-status:
+	@python3 wtmanager.py daemon status

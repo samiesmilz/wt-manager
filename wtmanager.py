@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wt-manager — what am I in the middle of, and what is it costing me?
+"""work-station (`ws`, formerly wt-manager) — what am I in the middle of, and what is it costing me?
 
 A read-only census of every git worktree on this machine: which are alive,
 which are finished, which you forgot, and how much disk each one is holding.
@@ -609,7 +609,7 @@ def have(tool: str) -> bool:
 
 
 def warn(msg: str) -> None:
-    print(f"{C.dim}wt-manager: {msg}{C.off}", file=sys.stderr)
+    print(f"{C.dim}ws: {msg}{C.off}", file=sys.stderr)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2890,7 +2890,7 @@ def gather(cfg: dict, roots: Sequence[str], sizes: bool, detail: bool = True,
                 # terminal `run this command` is the right next move.
                 raise NotConfigured(
                     "not inside a git repository, and no roots configured.\n"
-                    "       run `wt-manager config --init` to find them for you.")
+                    "       run `ws config --init` to find them for you.")
             gitdirs = [cd]
 
     wts: List[Worktree] = []
@@ -2945,7 +2945,7 @@ def gather(cfg: dict, roots: Sequence[str], sizes: bool, detail: bool = True,
 # inside a string, which is the one place it is no use.
 #
 # Opt-in, not "whenever stderr is not a terminal". That test is true of every
-# pipe, so `wt-manager --json agent | jq` would start printing sixty lines of
+# pipe, so `ws --json agent | jq` would start printing sixty lines of
 # progress into a terminal that never asked for any — a caller that wants it
 # says so.
 # A run is not one bar, it is several. Reading every repo, measuring every
@@ -3048,7 +3048,7 @@ class Spinner:
 
 
 def die(msg: str, code: int = 2):
-    print(f"{C.red}wt-manager: {msg}{C.off}", file=sys.stderr)
+    print(f"{C.red}ws: {msg}{C.off}", file=sys.stderr)
     sys.exit(code)
 
 
@@ -3230,7 +3230,7 @@ def render_size(wts: List[Worktree], detailed: bool = True) -> None:
     if reapable:
         kb = sum(w.size_kb for w in reapable)
         print(f"  {C.dim}{len(reapable)} finished worktrees hold {human(kb)} — "
-              f"preview eligibility with `wt-manager reap`{C.off}")
+              f"preview eligibility with `ws reap`{C.off}")
     precious = sorted({p for w in sized for p in w.precious_hits})
     if precious:
         shown = ", ".join(precious[:4]) + ("…" if len(precious) > 4 else "")
@@ -3238,7 +3238,7 @@ def render_size(wts: List[Worktree], detailed: bool = True) -> None:
     unknown = sorted({p for w in sized for p in w.unknown_paths})
     if unknown:
         print(f"  {C.dim}{len(unknown)} ignored paths not recognised either way "
-              f"(left alone; `wt-manager clean --list-unknown` to see them){C.off}")
+              f"(left alone; `ws clean --list-unknown` to see them){C.off}")
     print_notices()
 
 
@@ -3476,6 +3476,8 @@ def changed_files(w: Worktree) -> Optional[List[str]]:
     return sorted(files)
 
 
+# Stored names keep the old product name on purpose: the rename to work-station
+# (`ws`) changed what people type and see, never where their data already is.
 RESCUE_REFS = "refs/wt-manager/rescue"
 
 
@@ -4102,7 +4104,7 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
         # a sweep reaches, so like `push` they act only on folders you name.
         die("--folders and --discard-work need --path: they reach unfinished work, "
             "so they are never a sweep.\n"
-            "       `wt-manager --json` lists every worktree and its path.")
+            "       `ws --json` lists every worktree and its path.")
     begin_step()
     for i, w in enumerate(wts):
         progress(i, len(wts), f"checking safety of {w.repo}/{w.name}")
@@ -4695,7 +4697,7 @@ def _push(wts: List[Worktree], args, plan: dict) -> int:
     wts = only(wts, args)
     if not getattr(args, "path", None):
         die("push needs --path: it writes to a remote, so it is never a sweep.\n"
-            "       `wt-manager --json` lists every worktree and its path.")
+            "       `ws --json` lists every worktree and its path.")
     cands, skipped = [], []
     for w in wts:
         if not w.branch:
@@ -5748,11 +5750,11 @@ def cmd_config(args) -> int:
         if found:
             for root, n in found:
                 print(f"  {root}  {C.dim}{n} repo{'s' if n != 1 else ''}{C.off}")
-            print(f"{C.dim}run `wt-manager` from anywhere.{C.off}")
+            print(f"{C.dim}run `ws` from anywhere.{C.off}")
         else:
             print(f"{C.dim}no repositories found in the usual places. add the "
                   f"directories holding yours to \"roots\", or run "
-                  f"`wt-manager config --roots ~/where/they/are`.{C.off}")
+                  f"`ws config --roots ~/where/they/are`.{C.off}")
         return 0
     print(f"{C.dim}# {p}{'' if p.exists() else '  (not created yet)'}{C.off}")
     print(json.dumps(load_config(), indent=2))
@@ -5767,17 +5769,17 @@ HIDDEN_BY_DEFAULT = (MERGED, EMPTY, TRUNK)
 
 EPILOG = """\
 examples
-  wt-manager                     what is in flight, here or everywhere
-  wt-manager --all               include finished, empty and trunk
-  wt-manager size                disk held per worktree, and what is reclaimable
-  wt-manager clean --stale       free build output from forgotten work (dry run)
-  wt-manager clean --stale --yes and actually free it
-  wt-manager reap                list finished worktrees; --yes removes them
-  wt-manager push --path P       send commits that exist only on this machine
-  wt-manager doctor              show how each repo's base branch was resolved
-  wt-manager config --init       scan every repo under a set of roots
+  ws                     what is in flight, here or everywhere
+  ws --all               include finished, empty and trunk
+  ws size                disk held per worktree, and what is reclaimable
+  ws clean --stale       free build output from forgotten work (dry run)
+  ws clean --stale --yes and actually free it
+  ws reap                list finished worktrees; --yes removes them
+  ws push --path P       send commits that exist only on this machine
+  ws doctor              show how each repo's base branch was resolved
+  ws config --init       scan every repo under a set of roots
 
-wt-manager never fetches, never writes to a repo except through `git worktree remove`,
+ws never fetches, never writes to a repo except through `git worktree remove`,
 and never deletes an ignored file it does not recognise as reproducible.
 """
 
@@ -5787,7 +5789,7 @@ def add_global_flags(p: argparse.ArgumentParser, after_verb: bool = False) -> No
 
     Added once to the top parser with real defaults, and again to every
     subparser with `SUPPRESS`. Without the second copy argparse rejects
-    `wt-manager clean --json` outright — flags declared before `add_subparsers`
+    `ws clean --json` outright — flags declared before `add_subparsers`
     are simply not accepted after the verb — and "clean, as JSON" is the order
     almost everyone types. `SUPPRESS` is what makes the second copy safe: it
     leaves the attribute unset when the flag is absent, so a subparser can no
@@ -5817,9 +5819,9 @@ def add_global_flags(p: argparse.ArgumentParser, after_verb: bool = False) -> No
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="wt-manager", description="what am I in the middle of, and what is it costing me?",
+        prog="ws", description="what am I in the middle of, and what is it costing me?",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", action="version", version=f"wt-manager {VERSION}")
+    p.add_argument("--version", action="version", version=f"ws (work-station) {VERSION}")
     add_global_flags(p)
 
     # The globals repeated on each verb, so they parse on either side of it.
@@ -5875,7 +5877,7 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--path", metavar="P", action="append",
                     help="only this worktree (repeatable)")
     cl.add_argument("--list-unknown", action="store_true",
-                    help="show ignored paths wt-manager refuses to classify")
+                    help="show ignored paths ws refuses to classify")
     cl.add_argument("--plan", metavar="HASH",
                     help="the plan hash from a --json dry run; --yes refuses to run if "
                          "what it would delete no longer matches")
@@ -5932,6 +5934,18 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --no-size: measure only these worktrees (repeatable). "
                          "lets a client that holds the other sizes see a new "
                          "worktree's size now instead of at the next full measure")
+
+    dm = sub.add_parser("daemon", help="the optional background service the app can subscribe to")
+    dm.add_argument("action", choices=["run", "status", "stop"],
+                    help="run: serve in the foreground (launchd runs this); "
+                         "status: is one listening; stop: ask it to exit")
+    dm.add_argument("--socket", metavar="PATH",
+                    help="socket path (default: $WS_SOCKET, else ~/.local/share/wt-manager/ws.sock)")
+    dm.add_argument("--db", metavar="PATH", help="task store (default: beside the socket's default)")
+    dm.add_argument("--interval", type=float, default=60.0, metavar="S",
+                    help="seconds between counts refreshes (default 60)")
+    dm.add_argument("--disk-interval", type=float, default=3600.0, metavar="S",
+                    help="seconds between disk measures (default 3600)")
 
     cf = sub.add_parser("config", help="show or create the config file")
     cf.add_argument("--init", action="store_true", help="write a starter config")
@@ -6131,7 +6145,57 @@ def cmd_disk(args) -> int:
     print(f"\n{human(measured)} measured outside worktrees, {human(rebuilds)} of it rebuilds on its own"
           + (f"; {human(free_kb)} free" if free_kb >= 0 else ""))
     print(f"{C.dim}nothing was deleted: each line says how its own tool cleans it. "
-          f"Worktrees are in `wt-manager size`.{C.off}")
+          f"Worktrees are in `ws size`.{C.off}")
+    return 0
+
+
+def cmd_daemon(args) -> int:
+    """`ws daemon run|status|stop`.
+
+    Optional by design: every other command reads git itself and never asks
+    whether a daemon is up, so stopping it changes nothing for the terminal.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import wsdaemon
+    path = Path(args.socket).expanduser() if args.socket else wsdaemon.default_socket_path()
+    if args.action == "run":
+        try:
+            d = wsdaemon.Daemon(socket_path=path, db_path=args.db and Path(args.db).expanduser(),
+                                interval=args.interval, disk_interval=args.disk_interval,
+                                version=VERSION)
+            d.bind()
+        except (RuntimeError, OSError) as e:
+            die(f"daemon: {e}")
+        # launchd stops an agent with SIGTERM; answer it like `daemon stop`,
+        # so the socket file goes with the process instead of outliving it.
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=d.stop, daemon=True).start())
+        print(f"ws daemon {VERSION} listening on {path}", file=sys.stderr, flush=True)
+        try:
+            d.serve()
+        except KeyboardInterrupt:
+            pass
+        return 0
+    try:
+        if args.action == "status":
+            st = wsdaemon.request("status", path=path)
+        else:
+            st = wsdaemon.request("shutdown", path=path)
+    except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
+        if args.json:
+            print(json.dumps({"running": False, "socket": str(path)}))
+        else:
+            print(f"ws daemon: not running ({path}). Every command still works without it.")
+        return 1
+    if args.json:
+        print(json.dumps(dict(st, running=True) if args.action == "status" else st))
+    elif args.action == "status":
+        last = st.get("last_refresh") or {}
+        when = time.strftime("%H:%M:%S", time.localtime(last["at"])) if last.get("at") else "not yet"
+        print(f"ws daemon {st.get('version')} running, pid {st.get('pid')}, "
+              f"{st.get('subscribers', 0)} subscribed, last refresh {when}"
+              + ("" if last.get("ok", True) else f" (failed: {last.get('error')})"))
+    else:
+        print("ws daemon: stopping")
     return 0
 
 
@@ -6142,6 +6206,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "config":
         return cmd_config(args)
+    if args.cmd == "daemon":
+        return cmd_daemon(args)
 
     global _SIZE_CACHE_TTL, _REPO_SCAN_TTL, _UNSEEN_TTL, _state_ignore_file
     if args.refresh:
@@ -6251,7 +6317,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if hidden and not args.all:
         # Counted by kind, and only the reapable half gets the verb.
         #
-        # This read "24 finished or empty hidden — `wt-manager reap` to
+        # This read "24 finished or empty hidden — `ws reap` to
         # remove". Nineteen of the twenty-four were `trunk`: the repos'
         # own main checkouts, which are neither finished nor empty and which
         # git refuses to remove for ever. Measured against it, `reap` removed
@@ -6266,7 +6332,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             parts.append(f"{trunk_n} main checkout{'s' if trunk_n != 1 else ''}")
         line = f"{' and '.join(parts)} hidden — --all to show"
         if done_n:
-            line += ", `wt-manager reap` to remove the finished ones"
+            line += ", `ws reap` to remove the finished ones"
         print(f"{C.dim}{line}{C.off}")
     return 0
 
