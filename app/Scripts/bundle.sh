@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assembles wt-manager.app.
+# Assembles work-station.app.
 #
 # The bundle carries its own engine. A menu bar app that shells out to whatever
 # `wt-manager` happens to be on PATH would change behaviour when the checkout moves,
@@ -10,21 +10,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE="$(cd "$ROOT/.." && pwd)"          # the wt-manager/ directory holding wtmanager.py
 CONFIG="${CONFIG:-release}"
-APP="$ROOT/wt-manager.app"
-BUNDLE_ID="com.samiesmilz.wtmanager"
+APP="$ROOT/work-station.app"
+# Was com.samiesmilz.wtmanager before the rename; main.swift adopts that
+# domain's settings on first launch.
+BUNDLE_ID="com.samiesmilz.workstation"
 VERSION="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$ENGINE/wtmanager.py" | head -1)"
 VERSION="${VERSION:-0.0.0}"
 
 echo "==> building ($CONFIG)"
 swift build -c "$CONFIG" --package-path "$ROOT"
-# The SwiftPM target is WTManager; the bundle executable is wt-manager.
+# The SwiftPM target is WTManager; the bundle executable is work-station.
 BIN="$(swift build -c "$CONFIG" --package-path "$ROOT" --show-bin-path)/WTManager"
 [ -f "$BIN" ] || { echo "binary not found at $BIN" >&2; exit 1; }
 
 echo "==> assembling $APP"
 [ -e "$APP" ] && rm -r "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/engine"
-cp "$BIN" "$APP/Contents/MacOS/wt-manager"
+cp "$BIN" "$APP/Contents/MacOS/work-station"
 
 echo "==> baking the character"
 python3 "$ENGINE/mascot.py" "$APP/Contents/Resources/mascot.json" >/dev/null
@@ -54,10 +56,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>wt-manager</string>
-  <key>CFBundleDisplayName</key><string>wt-manager</string>
+  <key>CFBundleName</key><string>work-station</string>
+  <key>CFBundleDisplayName</key><string>work-station</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleExecutable</key><string>wt-manager</string>
+  <key>CFBundleExecutable</key><string>work-station</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>

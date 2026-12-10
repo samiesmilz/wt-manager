@@ -1,6 +1,8 @@
 <div align="center">
 
-# wt-manager
+# work-station
+
+*Formerly wt-manager. The CLI is `ws`; `wt-manager` still works as an alias, and settings, caches and kept files stay where they were.*
 
 **Too many worktrees. Too much disk. One clear next step.**
 
@@ -8,13 +10,13 @@ A native macOS menu-bar companion for developers working across Git branches, pr
 
 [Install](#install) · [How it works](#your-first-five-minutes) · [Safety](#cleanup-with-a-review-first) · [CLI](#the-same-tool-in-your-terminal)
 
-![wt-manager overview with example projects](docs/images/overview.png)
+![work-station overview with example projects](docs/images/overview.png)
 
 </div>
 
 A Git worktree is another checkout of a repository, with its own files and branch. It makes parallel work easy. It also makes it easy to forget a finished branch, leave a dependency folder behind, or lose track of work that exists only on your laptop.
 
-wt-manager answers three questions:
+work-station answers three questions:
 
 - **What needs me?** See active work, review requests, failing checks, forgotten branches, and finished checkouts.
 - **Where did my space go?** Measure checkout sizes, find rebuildable output, and watch disk usage change between full scans.
@@ -27,7 +29,7 @@ No hosted account. No subscription. A Python standard-library engine, a native S
 ### Download the app — Apple Silicon
 
 1. Download `wt-manager-macos-arm64.zip` from the [latest release](https://github.com/samiesmilz/wt-manager/releases/latest).
-2. Unzip it and move **wt-manager.app** into **Applications**.
+2. Unzip it and move **work-station.app** into **Applications**.
 3. Open the app. Choose the folders containing your repositories.
 
 You need **macOS 13 or later**, **Git**, and **Python 3.9 or later**. The app looks for Python in the standard Apple and Homebrew locations. It does not bundle a Python runtime. GitHub pull-request enrichment is optional and requires the [GitHub CLI](https://cli.github.com/) signed into accounts that can read your repositories.
@@ -46,7 +48,7 @@ cd wt-manager
 make install
 ```
 
-This builds the app, installs it into `/Applications`, links the CLI at `~/.local/bin/wt-manager`, and registers a login item. Add `~/.local/bin` to your shell's `PATH` if it is not already there.
+This builds the app, installs it into `/Applications`, links the CLI at `~/.local/bin/ws`, and registers a login item. Add `~/.local/bin` to your shell's `PATH` if it is not already there.
 
 To install without launching at login:
 
@@ -58,7 +60,7 @@ The app and CLI share the engine inside the installed bundle, so they use the sa
 
 ## Your first five minutes
 
-1. **Choose watched folders.** Select a parent such as `~/dev`. wt-manager searches up to three directory levels deep for repositories.
+1. **Choose watched folders.** Select a parent such as `~/dev`. work-station searches up to three directory levels deep for repositories.
 2. **Read the Folders page.** Every worktree folder, its size, and one verdict: safe to delete, in progress, unsaved work, or kept. The header says how much you could free. The first full scan can take a few minutes; counts appear first and disk measurement runs behind them.
 3. **Pick a cleanup.** **Clean caches** removes rebuildable output in every checkout, main ones included. **Delete N safe** removes every folder that loses nothing. Each row has its own **clean** link and delete button.
 4. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
@@ -70,7 +72,7 @@ Folders answers what can go. It replaced the old status lists (All worktrees, Ne
 
 ## Cleanup with a review first
 
-wt-manager has two different actions:
+work-station has two different actions:
 
 | Action | What changes | What stays |
 |---|---|---|
@@ -78,7 +80,7 @@ wt-manager has two different actions:
 | **Remove eligible worktrees** | Finished, eligible extra checkouts via `git worktree remove` | Work at risk; verified copies of protected local files |
 | **Delete folders** (the Folders section) | Any extra checkout whose work is all on a remote, finished or not | The branch itself, work at risk, and protected local files |
 
-**Folders** shows every worktree as what it is on disk: a folder, grouped by where it lives, with one verdict each. A folder is *safe to delete* when deleting it loses nothing: its PR merged, or its branch is on GitHub. It is *in progress* when it has an open PR or was worked on this week, and has *unsaved work* when commits or edits exist only on this Mac. **Clear everything safe** is the start-of-sprint cleanup people do by hand in Finder, with the check in front of it. `git worktree remove` keeps the branch, so an unmerged branch on GitHub survives its folder. Tick several folders to delete them together. A folder with unsaved work can still go when you are done with it ("delete anyway"): its edits are saved as a patch, its commits stay on their branch or are bundled when they are on none, and the preview names anything that is deleted outright. From the terminal: `wt-manager reap --folders`, plus `--discard-work` to delete anyway.
+**Folders** shows every worktree as what it is on disk: a folder, grouped by where it lives, with one verdict each. A folder is *safe to delete* when deleting it loses nothing: its PR merged, or its branch is on GitHub. It is *in progress* when it has an open PR or was worked on this week, and has *unsaved work* when commits or edits exist only on this Mac. **Clear everything safe** is the start-of-sprint cleanup people do by hand in Finder, with the check in front of it. `git worktree remove` keeps the branch, so an unmerged branch on GitHub survives its folder. Tick several folders to delete them together. A folder with unsaved work can still go when you are done with it ("delete anyway"): its edits are saved as a patch, its commits stay on their branch or are bundled when they are on none, and the preview names anything that is deleted outright. From the terminal: `ws reap --folders`, plus `--discard-work` to delete anyway.
 
 Removal checks local changes, unpushed work, base resolution, locks, submodules, and unknown-file size. Primary/base checkouts are kept. Protected ignored files, such as environment files, are copied to `~/.local/share/wt-manager/kept/` and verified byte for byte before removal. Recognized output containing protected descendants preserves those descendants without archiving the whole build folder. Truly unclassified data over the backup limit (100 MB) blocks removal.
 
@@ -92,7 +94,7 @@ A successful cleanup in the app triggers a short burst of pixel sparks, and the 
 
 ## Merge messages
 
-After wt-manager has observed a PR open, a later verified merge produces a mascot speech message. It appears in the window, or beside the floating companion when the window is closed. **Review checkout** opens the engine's safety preview; merging a PR never automatically deletes files. New local commits, protected files, locked worktrees and unreadable folders can still prevent removal. Occupied disk space is labelled separately from safely reclaimable space.
+After work-station has observed a PR open, a later verified merge produces a mascot speech message. It appears in the window, or beside the floating companion when the window is closed. **Review checkout** opens the engine's safety preview; merging a PR never automatically deletes files. New local commits, protected files, locked worktrees and unreadable folders can still prevent removal. Occupied disk space is labelled separately from safely reclaimable space.
 
 The first scan quietly establishes a baseline. Messages and dismissals persist locally, partial scans preserve known state, and duplicate checkouts do not duplicate alerts. Turn them off using **Mascots → Tell me when a pull request merges**. PR reads use your existing `gh` session and short local caches; detection follows periodic refreshes, rather than real-time GitHub push events.
 
@@ -101,7 +103,7 @@ The first scan quietly establishes a baseline. Messages and dismissals persist l
 
 Detailed companions have **32×32 drawings**, shown at **64×64pt** on the desktop. The menu bar shows the same character: each 22px icon is computed from the desktop drawing, so the two cannot differ. Wity and Nipper are already 22px wide and are used as they are.
 
-You can also let the floating companion take slow, short screen strolls from **Mascots → Let it wander now and then**. This is off by default. Moving companions use separate side profiles, facing their direction of travel, then turn back to their front portraits when resting. Their gaits suit their shapes: the rabbit hops with a planted back foot, the crab scuttles, Bork trots on diagonal pairs, Chomp stomps on thick legs with its head landing a beat late, and the little machines lift each foot ahead before landing. Mallow rolls. Walking keeps each character’s portrait scale and foot baseline, with a brief blend when turning into or out of its profile. Coco stays rooted: a gust sways its fronds and trunk while its base and sand never move. The companion pauses between mostly horizontal walks, then returns to the position you chose at the same gentle pace. Clicking or dragging stops it at once. The first stroll starts a few seconds after enabling wandering, whether the wt-manager window is open or closed. Wandering pauses during cleanup and while macOS Reduce Motion is enabled. Unread PR messages stay still and readable without stopping the mascot. The body advances with each alternating walking pose and hides its status arrow while walking. The pose clock runs only during travel.
+You can also let the floating companion take slow, short screen strolls from **Mascots → Let it wander now and then**. This is off by default. Moving companions use separate side profiles, facing their direction of travel, then turn back to their front portraits when resting. Their gaits suit their shapes: the rabbit hops with a planted back foot, the crab scuttles, Bork trots on diagonal pairs, Chomp stomps on thick legs with its head landing a beat late, and the little machines lift each foot ahead before landing. Mallow rolls. Walking keeps each character’s portrait scale and foot baseline, with a brief blend when turning into or out of its profile. Coco stays rooted: a gust sways its fronds and trunk while its base and sand never move. The companion pauses between mostly horizontal walks, then returns to the position you chose at the same gentle pace. Clicking or dragging stops it at once. The first stroll starts a few seconds after enabling wandering, whether the work-station window is open or closed. Wandering pauses during cleanup and while macOS Reduce Motion is enabled. Unread PR messages stay still and readable without stopping the mascot. The body advances with each alternating walking pose and hides its status arrow while walking. The pose clock runs only during travel.
 
 ![Side-profile walking poses: Wity, Nipper, Byte, Cooper, Pip, Flurry, Mallow, Bop, Bork and Chomp](docs/images/walking.gif)
 
@@ -123,7 +125,7 @@ You can also let the floating companion take slow, short screen strolls from **M
 
 ### The disk balloon
 
-The floating character holds a balloon showing **how much wt-manager could free**: the whole of every folder that is safe to delete, plus the rebuildable caches (`node_modules`, `.build` and the like) inside everything else. Main checkouts and blocked removals count only their caches, because cleaning up cannot remove them.
+The floating character holds a balloon showing **how much work-station could free**: the whole of every folder that is safe to delete, plus the rebuildable caches (`node_modules`, `.build` and the like) inside everything else. Main checkouts and blocked removals count only their caches, because cleaning up cannot remove them.
 
 - **Colour** is green below 5 GB, yellow to 20 GB, and orange above. When the disk is more than 90% full, it steps up one colour. A colour only falls back once the figure is half a gigabyte below the boundary, so it does not flicker.
 - **Size** grows in three steps with the amount; urgency changes the colour, not the size.
@@ -147,7 +149,7 @@ Choose a character with **one click on its portrait beneath the window headline*
 
 **The menu-bar mascot stays clean, without the arrow/status badge; the attention count still appears beside it.** Full status badges remain on the window's mascot, and the menu-bar tooltip explains current status. The floating character carries the disk balloon instead.
 
-**Click the desktop or menu-bar mascot to open wt-manager immediately.** Right-click either mascot for less frequent actions, including Quit. The compact floating desktop mascot is shown by default. Drag it anywhere without opening the window; its position survives restarting the app. Right-click the large header mascot for coat, update and Quit actions. Hide/show the desktop companion using **Mascots → Show it on the desktop** or its right-click menu. **Reset mascot position** brings it back if needed. It stays available when you close the main window and follows your Mac's Spaces. Saved positions are recovered onto a connected display when the display layout changes.
+**Click the desktop or menu-bar mascot to open work-station immediately.** Right-click either mascot for less frequent actions, including Quit. The compact floating desktop mascot is shown by default. Drag it anywhere without opening the window; its position survives restarting the app. Right-click the large header mascot for coat, update and Quit actions. Hide/show the desktop companion using **Mascots → Show it on the desktop** or its right-click menu. **Reset mascot position** brings it back if needed. It stays available when you close the main window and follows your Mac's Spaces. Saved positions are recovered onto a connected display when the display layout changes.
 
 The menu-bar mascot also offers Open window, Refresh, Watched folders, updates, and Quit. Quit is unavailable while a destructive operation is running. Closing the window leaves the menu-bar companion running; quitting stops the app until you open it again or the next configured login launch.
 
@@ -155,7 +157,7 @@ The menu-bar mascot also offers Open window, Refresh, Watched folders, updates, 
 
 Automatic update checks are **off by default**. Enable **Appearance → Check updates automatically** to check this repository's latest stable GitHub release at launch and then no more than once a day after a successful check. An existing explicitly saved preference is retained. A new version appears in a dismissible banner with a link to the release and installation instructions. You can always check manually from either mascot menu or Appearance.
 
-Updates are **announced, not silently installed**. To update a downloaded app, quit wt-manager and replace it with the new download. For a source install, update your checkout and run `make install` again. Settings and local reward history survive replacement.
+Updates are **announced, not silently installed**. To update a downloaded app, quit work-station and replace it with the new download. For a source install, update your checkout and run `make install` again. Settings and local reward history survive replacement.
 
 Turn automatic checks off in **Appearance → Check updates automatically**. Checks contact GitHub's public release API without an authentication token or repository data. GitHub receives ordinary network metadata such as your IP address and the installed app version. Offline or failed checks are shown honestly when requested manually; they do not erase a previously discovered update.
 
@@ -191,50 +193,50 @@ For a source installation, the CLI is linked automatically. For a downloaded app
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-ln -sf /Applications/wt-manager.app/Contents/Resources/engine/wtmanager.py "$HOME/.local/bin/wt-manager"
+ln -sf /Applications/work-station.app/Contents/Resources/engine/wtmanager.py "$HOME/.local/bin/ws"
 ```
 
 Add `~/.local/bin` to your `PATH`, then:
 
 ```sh
-wt-manager                    # work across watched repositories
-wt-manager --all              # include finished and primary checkouts
-wt-manager --here              # just the current repository
-wt-manager size                # measure checkout and rebuildable sizes
-wt-manager doctor              # explain base resolution and forge access
-wt-manager --json              # machine-readable inventory
-wt-manager clean               # preview rebuildable-output cleanup
-wt-manager reap                # preview eligible worktree removal
-wt-manager ports               # dev servers listening now, by worktree
+ws                            # work across watched repositories
+ws --all                      # include finished and primary checkouts
+ws --here                     # just the current repository
+ws size                       # measure checkout and rebuildable sizes
+ws doctor                     # explain base resolution and forge access
+ws --json                     # machine-readable inventory
+ws clean                      # preview rebuildable-output cleanup
+ws reap                       # preview eligible worktree removal
+ws ports                      # dev servers listening now, by worktree
 ```
 
 Explicitly act on a checkout after reviewing it:
 
 ```sh
-wt-manager clean --path /path/to/worktree --yes
-wt-manager reap --path /path/to/worktree --yes
+ws clean --path /path/to/worktree --yes
+ws reap --path /path/to/worktree --yes
 ```
 
 Stop one server that `ports` listed. The start time and command are part of the request, so a pid that has since been reused is refused:
 
 ```sh
-wt-manager ports --json
-wt-manager stop --pid 4101 --started "Fri Nov 20 09:14:02 2026" --command node
+ws ports --json
+ws stop --pid 4101 --started "Fri Nov 20 09:14:02 2026" --command node
 ```
 
-For scripts, bind confirmation to the preview hash with `--json` and `--plan HASH`. Read `wt-manager --help`, `wt-manager clean --help`, and `wt-manager reap --help` for the complete options, including advanced overrides. The app uses the conservative defaults.
+For scripts, bind confirmation to the preview hash with `--json` and `--plan HASH`. Read `ws --help`, `ws clean --help`, and `ws reap --help` for the complete options, including advanced overrides. The app uses the conservative defaults.
 
 Configure folders and bases:
 
 ```sh
-wt-manager config --init
-wt-manager config --roots ~/dev --roots ~/projects
-wt-manager config --clear-cache
+ws config --init
+ws config --roots ~/dev --roots ~/projects
+ws config --clear-cache
 ```
 
 ## What is read, stored, and sent
 
-- **Git repositories:** local refs, status, worktree metadata, and directory sizes. wt-manager performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
+- **Git repositories:** local refs, status, worktree metadata, and directory sizes. work-station performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
 - **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works.
 - **Update checks:** the public release endpoint for this project. No scanned paths, branch names, disk measurements, reward data, or PR data are included in update requests.
 - **Running processes:** the Running page reads which of your processes are listening on a TCP port, their working directories, start times and parent processes, with `lsof` and `ps`. It reads the *names* of env files (`.env`, `.env.local`, `.env.development*`) to say whether they are present, and never opens one. Nothing is signalled until you confirm a Stop.
@@ -263,7 +265,7 @@ make login-on     # enable launch at login
 make uninstall    # remove app, CLI link, and login item
 ```
 
-Uninstall intentionally leaves settings, caches, reward history, and preserved files. Backups are yours to retain or remove. `wt-manager config --clear-cache` only clears the engine's caches.
+Uninstall intentionally leaves settings, caches, reward history, and preserved files. Backups are yours to retain or remove. `ws config --clear-cache` only clears the engine's caches.
 
 ## Development
 

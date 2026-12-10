@@ -1,6 +1,6 @@
-# wt-manager - what am I in the middle of, and what is it costing me?
+# work-station (`ws`) - what am I in the middle of, and what is it costing me?
 #
-# `make install` puts wt-manager.app in /Applications, registers it as a login item,
+# `make install` puts work-station.app in /Applications, registers it as a login item,
 # and links the CLI onto PATH from inside the bundle. One installed artifact
 # serves both surfaces, so the menu bar and the terminal can never be running
 # different versions of the engine.
@@ -12,17 +12,22 @@
 # match, this changes nothing. A cached .build hides the problem entirely.
 export DEVELOPER_DIR ?= $(shell xcode-select -p)
 
-APP      := app/wt-manager.app
-DEST     := /Applications/wt-manager.app
-BUNDLE   := com.samiesmilz.wtmanager
+APP      := app/work-station.app
+DEST     := /Applications/work-station.app
+BUNDLE   := com.samiesmilz.workstation
+# What the rename from wt-manager left behind on machines that installed it.
+# `make install` and `make uninstall` take these away; nothing else reads them.
+OLD_DEST  := /Applications/wt-manager.app
+OLD_AGENT := $(HOME)/Library/LaunchAgents/com.samiesmilz.wtmanager.plist
+LOG      := $(HOME)/Library/Logs/work-station.log
 AGENT    := $(HOME)/Library/LaunchAgents/$(BUNDLE).plist
 BINDIR   := $(HOME)/.local/bin
 LSREG    := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off
+.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old
 
 help:
-	@echo "make bundle     build wt-manager.app"
+	@echo "make bundle     build work-station.app"
 	@echo "make install    install to /Applications, run at login, link the CLI"
 	@echo "                LOGIN=0 make install  installs without the login item"
 	@echo "make stop       quit the app and keep it from returning until make start or next login"
@@ -40,9 +45,9 @@ build:
 bundle:
 	@CONFIG=release app/Scripts/bundle.sh
 
-# Every subcommand, against THIS copy of the engine - not whatever `wt-manager` on
+# Every subcommand, against THIS copy of the engine - not whatever `ws` on
 # PATH happens to point at. The symlink points into the installed bundle, so a
-# check that ran `wt-manager` would test the previously installed build and pass while
+# check that ran `ws` would test the previously installed build and pass while
 # the code in front of you is broken. That is exactly how a missing method
 # shipped.
 check:
@@ -64,8 +69,9 @@ install: bundle
 	@# launchctl unload only stops the copy it manages. One started any other
 	@# way - double-clicked, an old login item - would survive and be joined by
 	@# a second, giving two status items at once.
-	@pkill -f 'wt-manager\.app/Contents/MacOS/wt-manager' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
+	@$(MAKE) --no-print-directory retire-old
 	@cp -R $(APP) $(DEST)
 	@# Replacing a bundle in place does not invalidate the LaunchServices icon
 	@# cache, so re-register to force a re-read.
@@ -89,18 +95,20 @@ install: bundle
 	@# than as a failed install, which is far harder to trace back to here.
 	@printf "==> checking the installed engine... "
 	@/usr/bin/python3 $(DEST)/Contents/Resources/engine/wtmanager.py --here agent --no-size \
-		> /dev/null 2>/tmp/wt-manager-install-check.err \
+		> /dev/null 2>/tmp/work-station-install-check.err \
 		&& echo "ok" \
-		|| { echo "FAILED"; tail -5 /tmp/wt-manager-install-check.err; exit 1; }
-	@echo "==> running. Wity is on screen; the CLI is \`wt-manager\`."
+		|| { echo "FAILED"; tail -5 /tmp/work-station-install-check.err; exit 1; }
+	@echo "==> running. Wity is on screen; the CLI is \`ws\` (\`wt-manager\` still works)."
 
 # Linked from inside the bundle when installed, from the checkout otherwise, so
-# `wt-manager` on PATH is always the same engine the menu bar is using.
+# `ws` on PATH is always the same engine the menu bar is using.
 DEST_ENGINE ?= $(CURDIR)/wtmanager.py
 cli:
 	@mkdir -p $(BINDIR)
+	@ln -sf "$(DEST_ENGINE)" $(BINDIR)/ws
+	@# The old name stays an alias, so scripts and muscle memory keep working.
 	@ln -sf "$(DEST_ENGINE)" $(BINDIR)/wt-manager
-	@echo "==> wt-manager -> $(DEST_ENGINE)"
+	@echo "==> ws (and wt-manager) -> $(DEST_ENGINE)"
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; \
 		*) echo "    note: $(BINDIR) is not on your PATH" ;; esac
 
@@ -112,12 +120,12 @@ login-on:
 	@/usr/libexec/PlistBuddy -c "Clear dict" \
 		-c "Add :Label string $(BUNDLE)" \
 		-c "Add :ProgramArguments array" \
-		-c "Add :ProgramArguments:0 string $(DEST)/Contents/MacOS/wt-manager" \
+		-c "Add :ProgramArguments:0 string $(DEST)/Contents/MacOS/work-station" \
 		-c "Add :RunAtLoad bool true" \
 		-c "Add :KeepAlive bool false" \
 		-c "Add :ProcessType string Interactive" \
-		-c "Add :StandardOutPath string $(HOME)/Library/Logs/wt-manager.log" \
-		-c "Add :StandardErrorPath string $(HOME)/Library/Logs/wt-manager.log" \
+		-c "Add :StandardOutPath string $(LOG)" \
+		-c "Add :StandardErrorPath string $(LOG)" \
 		$(AGENT) >/dev/null
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@launchctl load $(AGENT)
@@ -132,7 +140,7 @@ login-off:
 # brings it back.
 stop:
 	@launchctl unload $(AGENT) 2>/dev/null || true
-	@pkill -f 'wt-manager\.app/Contents/MacOS/wt-manager' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@echo "==> stopped. \`make start\` runs it again$$( [ -e "$(AGENT)" ] && echo ', as will the next login' )."
 
 start:
@@ -140,20 +148,30 @@ start:
 	@echo "==> running."
 
 uninstall:
-	@pkill -f 'wt-manager\.app/Contents/MacOS/wt-manager' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@if [ -e "$(AGENT)" ]; then rm "$(AGENT)"; fi
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
+	@if [ -L "$(BINDIR)/ws" ]; then rm "$(BINDIR)/ws"; fi
 	@if [ -L "$(BINDIR)/wt-manager" ]; then rm "$(BINDIR)/wt-manager"; fi
+	@$(MAKE) --no-print-directory retire-old
 	@echo "==> removed the app, the login item and the CLI link."
 	@echo "    deliberately left behind, so a reinstall picks up where it left off:"
 	@printf "      %-40s %s\n" "~/.cache/wt-manager" "$$(du -sh $(HOME)/.cache/wt-manager 2>/dev/null | cut -f1 || echo 0B) of caches — \`python3 wtmanager.py config --clear-cache\` or rm -r"
 	@printf "      %-40s %s\n" "~/.config/wt-manager/config.json" "your roots and base pins"
-	@printf "      %-40s %s\n" "~/Library/Logs/wt-manager.log" "$$(du -sh $(HOME)/Library/Logs/wt-manager.log 2>/dev/null | cut -f1 || echo 0B) of log"
+	@printf "      %-40s %s\n" "~/Library/Logs/work-station.log" "$$(du -sh $(LOG) 2>/dev/null | cut -f1 || echo 0B) of log"
 
 run: bundle
-	@$(APP)/Contents/MacOS/wt-manager
+	@$(APP)/Contents/MacOS/work-station
 
 clean:
 	@swift package clean --package-path app 2>/dev/null || true
 	@if [ -e "$(APP)" ]; then rm -r "$(APP)"; fi
+
+# The pre-rename install: its login item, its app. Settings are not touched -
+# the app copies them across on first launch - and neither are the data
+# folders, which keep the wt-manager name on purpose.
+retire-old:
+	@launchctl unload $(OLD_AGENT) 2>/dev/null || true
+	@if [ -e "$(OLD_AGENT)" ]; then rm "$(OLD_AGENT)"; echo "==> removed the old wt-manager login item"; fi
+	@if [ -e "$(OLD_DEST)" ]; then rm -r "$(OLD_DEST)"; echo "==> removed the old wt-manager.app"; fi

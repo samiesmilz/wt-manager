@@ -84,7 +84,7 @@ final class Engine {
             return .failure(Err("wtmanager.py not found in the bundle"))
         }
         guard let python = pythonURL else {
-            return .failure(Err("Python 3 is required. Install it and reopen wt-manager."))
+            return .failure(Err("Python 3 is required. Install it and reopen work-station."))
         }
         var args = [script.path, "--progress", "agent"]
         if !measureDisk {
@@ -107,11 +107,11 @@ final class Engine {
         let timeout: TimeInterval = measureDisk ? 900 : 180
         let (data, errData, timedOut) = Self.drain(task, out, err, timeout: timeout, progress: progress)
         if timedOut {
-            return .failure(Err("wt-manager timed out after \(Int(timeout))s"))
+            return .failure(Err("ws timed out after \(Int(timeout))s"))
         }
         guard task.terminationStatus == 0, !data.isEmpty else {
             let msg = String(data: errData, encoding: .utf8) ?? "no output"
-            return .failure(Err("wt-manager exited \(task.terminationStatus): \(msg.prefix(200))"))
+            return .failure(Err("ws exited \(task.terminationStatus): \(msg.prefix(200))"))
         }
         do { return .success(try JSONDecoder().decode(Envelope.self, from: data)) }
         catch { return .failure(error) }
@@ -134,7 +134,7 @@ final class Engine {
                 return
             }
             guard let python = self.pythonURL else {
-                DispatchQueue.main.async { completion(.failure(Err("Python 3 is required. Install it and reopen wt-manager."))) }
+                DispatchQueue.main.async { completion(.failure(Err("Python 3 is required. Install it and reopen work-station."))) }
                 return
             }
             let task = Process()

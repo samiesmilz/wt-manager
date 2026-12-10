@@ -87,8 +87,8 @@ extension Notifier {
         guard Date().timeIntervalSince1970 - last > 86400 else { return }
         let content = UNMutableNotificationContent()
         content.title = "Your disk is \(Int((used * 100).rounded()))% full"
-        content.body = freeable.map { "wt-manager could free " + $0 + " from worktree folders and caches." }
-            ?? "Open wt-manager to see what your worktree folders hold."
+        content.body = freeable.map { "work-station could free " + $0 + " from worktree folders and caches." }
+            ?? "Open work-station to see what your worktree folders hold."
         let request = UNNotificationRequest(identifier: "disk-full", content: content, trigger: nil)
         center.add(request) { error in
             guard error == nil else { return }

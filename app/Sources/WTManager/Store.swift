@@ -563,7 +563,7 @@ final class Store: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = "Scan this"
         panel.message = "Pick the folder your repositories live in. "
-            + "wt-manager looks three levels down, and never writes to them."
+            + "work-station looks three levels down, and never writes to them."
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         adopt(roots: panel.urls.map(\.path))
     }
