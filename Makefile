@@ -206,6 +206,10 @@ daemon-on:
 		-c "Add :ProgramArguments:4 string run" \
 		-c "Add :EnvironmentVariables dict" \
 		-c "Add :EnvironmentVariables:PATH string /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+		$(DAGENT) >/dev/null
+	@# Two calls, not one: PlistBuddy on macOS 27 aborts (SIGABRT) when given
+	@# 15 or more -c commands in a single run, after writing the file.
+	@/usr/libexec/PlistBuddy \
 		-c "Add :RunAtLoad bool true" \
 		-c "Add :KeepAlive bool true" \
 		-c "Add :ThrottleInterval integer 10" \
