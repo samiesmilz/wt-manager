@@ -269,3 +269,130 @@ final class Engine {
         var errorDescription: String? { msg }
     }
 }
+
+/// The optional daemon's event stream, followed for as long as the app runs.
+///
+/// When the daemon is up it is the app's clock: it refreshes on its own
+/// schedule and pushes each changed envelope here, so the window updates
+/// without polling. When it is down — never installed, stopped, crashed — this
+/// quietly retries and `Store`'s own timers and the shell-out in `Engine` do
+/// the work, exactly as before the daemon existed. Nothing here can make the
+/// app worse off than having no daemon at all.
+final class DaemonFeed {
+    private let lock = NSLock()
+    private var stopped = false
+    private var fd: Int32 = -1
+    private var thread: Thread?
+
+    /// Seconds between attempts while the daemon is absent. A connect to a
+    /// missing socket fails at once, so this costs next to nothing.
+    static let retry: TimeInterval = 10
+
+    func start(path: String = DaemonWire.socketPath(),
+               onEnvelope: @escaping (Envelope) -> Void,
+               onRefresh: @escaping (_ ok: Bool, _ measuredDisk: Bool) -> Void,
+               onConnection: @escaping (Bool) -> Void) {
+        let t = Thread { [weak self] in
+            var announcedDown = false
+            while let self, !self.isStopped {
+                if let fd = Self.connect(path) {
+                    self.setFd(fd)
+                    announcedDown = false
+                    onConnection(true)
+                    self.follow(fd, onEnvelope: onEnvelope, onRefresh: onRefresh)
+                    self.setFd(-1)
+                    Darwin.close(fd)
+                    if self.isStopped { break }
+                    announcedDown = true
+                    onConnection(false)
+                } else if !announcedDown {
+                    announcedDown = true
+                    onConnection(false)
+                }
+                Thread.sleep(forTimeInterval: Self.retry)
+            }
+        }
+        t.name = "work-station daemon feed"
+        t.qualityOfService = .utility
+        thread = t
+        t.start()
+    }
+
+    func stop() {
+        lock.lock(); stopped = true; let f = fd; lock.unlock()
+        if f >= 0 { shutdown(f, SHUT_RDWR) }   // wakes the blocked read
+    }
+
+    private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    private func setFd(_ f: Int32) { lock.lock(); fd = f; lock.unlock() }
+
+    private func follow(_ fd: Int32, onEnvelope: @escaping (Envelope) -> Void,
+                        onRefresh: @escaping (Bool, Bool) -> Void) {
+        guard Self.send(fd, DaemonWire.request(id: 1, method: "subscribe")) else { return }
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        let decoder = JSONDecoder()
+        while !isStopped {
+            let n = read(fd, &chunk, chunk.count)
+            if n <= 0 { return }                  // daemon gone, or stop()
+            buffer.append(contentsOf: chunk[0..<n])
+            while let nl = buffer.firstIndex(of: 0x0a) {
+                let line = buffer.subdata(in: buffer.startIndex..<nl)
+                buffer = buffer.subdata(in: (nl + 1)..<buffer.endIndex)
+                let payload: Data?
+                switch DaemonWire.parse(line) {
+                case .result(id: 1, let result)?: payload = DaemonWire.subscribedEnvelope(result)
+                case .event(name: "envelope.changed", let data)?: payload = data
+                case .event(name: "refresh.done", let data)?:
+                    // Proof of life even when nothing changed, so the app
+                    // stays quiet behind a healthy daemon and wakes for a
+                    // failing one.
+                    let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                    onRefresh(o["ok"] as? Bool ?? false, o["measured_disk"] as? Bool ?? false)
+                    payload = nil
+                default: payload = nil
+                }
+                if let payload {
+                    do { onEnvelope(try decoder.decode(Envelope.self, from: payload)) }
+                    catch { NSLog("work-station: daemon sent an envelope this app cannot read: \(error)") }
+                }
+            }
+        }
+    }
+
+    private static func connect(_ path: String) -> Int32? {
+        var addr = sockaddr_un()
+        let bytes = Array(path.utf8CString)
+        guard bytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else { return nil }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        addr.sun_family = sa_family_t(AF_UNIX)
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &addr.sun_path) { dst in
+            bytes.withUnsafeBytes { src in dst.copyMemory(from: src) }
+        }
+        let ok = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard ok == 0 else { Darwin.close(fd); return nil }
+        // A daemon that dies mid-write must not take the app with it.
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        return fd
+    }
+
+    private static func send(_ fd: Int32, _ data: Data) -> Bool {
+        data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            var off = 0
+            while off < raw.count {
+                let n = write(fd, base + off, raw.count - off)
+                if n <= 0 { return false }
+                off += n
+            }
+            return true
+        }
+    }
+}

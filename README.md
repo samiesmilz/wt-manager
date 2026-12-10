@@ -226,6 +226,13 @@ ws stop --pid 4101 --started "Fri Nov 20 09:14:02 2026" --command node
 
 For scripts, bind confirmation to the preview hash with `--json` and `--plan HASH`. Read `ws --help`, `ws clean --help`, and `ws reap --help` for the complete options, including advanced overrides. The app uses the conservative defaults.
 
+Optional live updates: a background service that refreshes on its own and pushes changes to the app. Nothing needs it; with it off the app and `ws` run the engine themselves.
+
+```sh
+make daemon-on                # run it under launchd (make daemon-off to remove)
+ws daemon status              # is one running
+```
+
 Configure folders and bases:
 
 ```sh

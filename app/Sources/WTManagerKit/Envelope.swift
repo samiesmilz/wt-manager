@@ -275,8 +275,12 @@ public struct Envelope: Decodable, Sendable {
     /// Set only by a partial pass: the worktrees whose sizes are new. Every
     /// other size in it is unmeasured, not zero.
     public var measuredPaths: [String]? = nil
+    /// When the engine wrote it (epoch seconds; 0 from an engine too old to
+    /// say). Lets a pushed envelope be told apart from an older one.
+    public var generatedAt: Int = 0
     public enum CodingKeys: String, CodingKey {
         case counts, notices, face, worktrees, headline, insights
+        case generatedAt = "generated_at"
         case unconfigured, candidates, roots
         case emptyLocations = "empty_locations"
         case leftovers
@@ -304,6 +308,7 @@ public struct Envelope: Decodable, Sendable {
         leftovers = try c.decodeIfPresent([Leftover].self, forKey: .leftovers) ?? []
         configPath = try c.decodeIfPresent(String.self, forKey: .configPath) ?? ""
         measuredPaths = try c.decodeIfPresent([String].self, forKey: .measuredPaths)
+        generatedAt = (try? c.decodeIfPresent(Int.self, forKey: .generatedAt)) ?? 0
     }
 }
 

@@ -21,10 +21,13 @@ OLD_DEST  := /Applications/wt-manager.app
 OLD_AGENT := $(HOME)/Library/LaunchAgents/com.samiesmilz.wtmanager.plist
 LOG      := $(HOME)/Library/Logs/work-station.log
 AGENT    := $(HOME)/Library/LaunchAgents/$(BUNDLE).plist
+DAEMON   := $(BUNDLE).daemon
+DAGENT   := $(HOME)/Library/LaunchAgents/$(DAEMON).plist
+DLOG     := $(HOME)/Library/Logs/work-station-daemon.log
 BINDIR   := $(HOME)/.local/bin
 LSREG    := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old
+.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old daemon-on daemon-off daemon-status
 
 help:
 	@echo "make bundle     build work-station.app"
@@ -35,6 +38,8 @@ help:
 	@echo "make login-off  stop launching it at login (leaves the app installed)"
 	@echo "make login-on   launch it at login again"
 	@echo "make cli        link only the CLI (no app)"
+	@echo "make daemon-on  run the optional background service (launchd), for live updates"
+	@echo "make daemon-off stop it and remove its launchd agent; everything still works"
 	@echo "make uninstall  remove all of it"
 	@echo "make run        run the app from the checkout"
 	@echo "make check      exercise the engine without installing"
@@ -51,9 +56,9 @@ bundle:
 # the code in front of you is broken. That is exactly how a missing method
 # shipped.
 check:
-	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
+	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','wsdaemon.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
 		&& echo "  parses"
-	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art
+	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art test_wsdaemon
 	@swift test --package-path app
 	@python3 mascot.py - > /dev/null && echo "  character exports"
 	@python3 wtmanager.py --here --json > /dev/null && echo "  default view"
@@ -62,6 +67,10 @@ check:
 	@python3 wtmanager.py --here clean --list-unknown > /dev/null && echo "  clean"
 	@python3 wtmanager.py --here doctor > /dev/null && echo "  doctor"
 	@python3 wtmanager.py --here size > /dev/null && echo "  size"
+	@# The daemon is optional; asking after one that is not there must be an
+	@# answer (exit 1, "not running"), never a traceback.
+	@WS_SOCKET=/tmp/ws-check-$$$$.sock python3 wtmanager.py daemon status > /dev/null; \
+		test $$? -eq 1 && echo "  daemon status (none running)"
 	@echo "engine ok"
 
 install: bundle
@@ -151,6 +160,7 @@ uninstall:
 	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@if [ -e "$(AGENT)" ]; then rm "$(AGENT)"; fi
+	@$(MAKE) --no-print-directory daemon-off >/dev/null
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
 	@if [ -L "$(BINDIR)/ws" ]; then rm "$(BINDIR)/ws"; fi
 	@if [ -L "$(BINDIR)/wt-manager" ]; then rm "$(BINDIR)/wt-manager"; fi
@@ -175,3 +185,42 @@ retire-old:
 	@launchctl unload $(OLD_AGENT) 2>/dev/null || true
 	@if [ -e "$(OLD_AGENT)" ]; then rm "$(OLD_AGENT)"; echo "==> removed the old wt-manager login item"; fi
 	@if [ -e "$(OLD_DEST)" ]; then rm -r "$(OLD_DEST)"; echo "==> removed the old wt-manager.app"; fi
+
+# The daemon: optional, and off unless asked for. It runs the engine inside
+# the installed bundle (or this checkout when nothing is installed), keeps the
+# task store, and pushes changes to the app over a Unix socket. KeepAlive is
+# true, unlike the app's login item: a service that a crash quietly ends is a
+# window that silently stops updating. With it off, the app and the CLI run
+# the engine themselves, as they always have.
+DAEMON_ENGINE ?= $(if $(wildcard $(DEST)/Contents/Resources/engine/wsdaemon.py),$(DEST)/Contents/Resources/engine/wtmanager.py,$(CURDIR)/wtmanager.py)
+daemon-on:
+	@echo "==> registering the work-station daemon ($(DAEMON_ENGINE))"
+	@mkdir -p $(HOME)/Library/LaunchAgents
+	@/usr/libexec/PlistBuddy -c "Clear dict" \
+		-c "Add :Label string $(DAEMON)" \
+		-c "Add :ProgramArguments array" \
+		-c "Add :ProgramArguments:0 string /usr/bin/env" \
+		-c "Add :ProgramArguments:1 string python3" \
+		-c "Add :ProgramArguments:2 string $(DAEMON_ENGINE)" \
+		-c "Add :ProgramArguments:3 string daemon" \
+		-c "Add :ProgramArguments:4 string run" \
+		-c "Add :EnvironmentVariables dict" \
+		-c "Add :EnvironmentVariables:PATH string /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+		-c "Add :RunAtLoad bool true" \
+		-c "Add :KeepAlive bool true" \
+		-c "Add :ThrottleInterval integer 10" \
+		-c "Add :ProcessType string Background" \
+		-c "Add :StandardOutPath string $(DLOG)" \
+		-c "Add :StandardErrorPath string $(DLOG)" \
+		$(DAGENT) >/dev/null
+	@launchctl unload $(DAGENT) 2>/dev/null || true
+	@launchctl load $(DAGENT)
+	@sleep 1; python3 $(DAEMON_ENGINE) daemon status || echo "    not answering yet; see $(DLOG)"
+
+daemon-off:
+	@launchctl unload $(DAGENT) 2>/dev/null || true
+	@if [ -e "$(DAGENT)" ]; then rm "$(DAGENT)"; fi
+	@echo "==> daemon off. the app and \`ws\` run the engine themselves."
+
+daemon-status:
+	@python3 wtmanager.py daemon status

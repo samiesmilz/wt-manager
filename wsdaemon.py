@@ -1,0 +1,634 @@
+"""work-station daemon: the task store, the event stream, and a socket to reach them.
+
+The CLI and the app have always been complete on their own: each run of
+`wtmanager.py` reads git, decides every verdict and exits. That stays true.
+The daemon adds what a process that exits cannot have:
+
+  * a store for what git cannot derive (tasks, their timeline, events already
+    seen) -- SQLite, versioned by a migration table;
+  * a clock: it refreshes on its own schedule and pushes `envelope.changed`
+    to everyone subscribed, so a window learns about a change without polling;
+  * one address for every client: a Unix socket speaking line-delimited
+    JSON-RPC 2.0.
+
+It decides nothing. Envelopes come from running the engine exactly as the app
+always has (`wtmanager.py --progress agent ...`) in a child process, so the
+verdict and safety rules have one implementation and no daemon-only state can
+leak into them. Only read-only engine calls are reachable over the socket:
+`agent` accepts a fixed set of flags and nothing that deletes, stops or
+pushes. When the daemon is not running nothing else changes; clients fall
+back to running the engine themselves.
+
+Stdlib only, like the engine.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+PROTOCOL = 1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Where things live
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def data_dir() -> Path:
+    """`~/.local/share/wt-manager`, beside `kept/`.
+
+    The old name on purpose: the rename to work-station changed what people type,
+    never where their data is.
+    """
+    base = os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
+    return Path(base) / "wt-manager"
+
+
+def default_socket_path() -> Path:
+    """`WS_SOCKET` wins, so tests and a second copy never meet the real one.
+
+    A Unix socket path is capped at 104 bytes on macOS; the default is well
+    under it, and a long override fails loudly at bind rather than silently.
+    """
+    override = os.environ.get("WS_SOCKET")
+    return Path(override) if override else data_dir() / "ws.sock"
+
+
+def default_db_path() -> Path:
+    return data_dir() / "ws.db"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Store
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Append-only. A migration that has shipped is never edited: a machine that
+# already applied it would never see the edit, and two machines would hold two
+# schemas under one version number.
+MIGRATIONS: List[str] = [
+    # 1 -- tasks, their timeline, and events a client has already shown.
+    """
+    CREATE TABLE tasks (
+        id            TEXT PRIMARY KEY,
+        title         TEXT NOT NULL DEFAULT '',
+        kind          TEXT NOT NULL DEFAULT 'feature',
+        repo          TEXT NOT NULL DEFAULT '',
+        branch        TEXT NOT NULL DEFAULT '',
+        worktree_path TEXT,
+        source        TEXT,
+        created_at    REAL NOT NULL,
+        updated_at    REAL NOT NULL
+    );
+    CREATE TABLE timeline (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id  TEXT,
+        at       REAL NOT NULL,
+        kind     TEXT NOT NULL,
+        data     TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX timeline_task ON timeline(task_id, at);
+    CREATE TABLE seen_events (
+        key      TEXT PRIMARY KEY,
+        seen_at  REAL NOT NULL
+    );
+    """,
+]
+
+
+class Store:
+    """The SQLite file. One connection, used under one lock.
+
+    sqlite3 objects may not cross threads by default, and the daemon answers
+    each client on its own thread. A single serialised connection is simpler
+    than a pool and far faster than the traffic it will ever see.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(self.path), check_same_thread=False,
+                                   isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self.migrate()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version()
+
+    def _version(self) -> int:
+        self._db.execute("CREATE TABLE IF NOT EXISTS schema_migrations ("
+                         "version INTEGER PRIMARY KEY, applied_at REAL NOT NULL)")
+        row = self._db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+        return row[0] or 0
+
+    def migrate(self) -> int:
+        """Apply every migration this file has and the database does not.
+
+        Each one is a transaction with its version row, so a crash midway
+        leaves the previous version intact rather than half of the next. A
+        database newer than this code is refused: guessing at a schema this
+        code has never seen is how rows get dropped.
+        """
+        with self._lock:
+            have = self._version()
+            if have > len(MIGRATIONS):
+                raise RuntimeError(f"{self.path} is schema v{have}; this work-station "
+                                   f"knows up to v{len(MIGRATIONS)}. Update work-station.")
+            for v in range(have + 1, len(MIGRATIONS) + 1):
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    for stmt in MIGRATIONS[v - 1].split(";"):
+                        if stmt.strip():
+                            self._db.execute(stmt)
+                    self._db.execute("INSERT INTO schema_migrations VALUES (?, ?)",
+                                     (v, time.time()))
+                    self._db.execute("COMMIT")
+                except BaseException:
+                    self._db.execute("ROLLBACK")
+                    raise
+            return self._version()
+
+    def tables(self) -> List[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+
+    def record(self, kind: str, data: Optional[dict] = None,
+               task_id: Optional[str] = None) -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO timeline (task_id, at, kind, data) VALUES (?, ?, ?, ?)",
+                (task_id, time.time(), kind, json.dumps(data or {})))
+            return int(cur.lastrowid)
+
+    def timeline(self, task_id: Optional[str] = None, limit: int = 100) -> List[dict]:
+        with self._lock:
+            if task_id is None:
+                rows = self._db.execute("SELECT id, task_id, at, kind, data FROM timeline "
+                                        "ORDER BY id DESC LIMIT ?", (limit,))
+            else:
+                rows = self._db.execute("SELECT id, task_id, at, kind, data FROM timeline "
+                                        "WHERE task_id = ? ORDER BY id DESC LIMIT ?",
+                                        (task_id, limit))
+            return [{"id": r[0], "task_id": r[1], "at": r[2], "kind": r[3],
+                     "data": json.loads(r[4])} for r in rows]
+
+    def tasks(self) -> List[dict]:
+        with self._lock:
+            cols = ("id", "title", "kind", "repo", "branch", "worktree_path", "source",
+                    "created_at", "updated_at")
+            rows = self._db.execute(f"SELECT {', '.join(cols)} FROM tasks ORDER BY updated_at DESC")
+            return [dict(zip(cols, r)) for r in rows]
+
+    def mark_seen(self, key: str) -> bool:
+        """True the first time a key is seen, False after."""
+        with self._lock:
+            cur = self._db.execute("INSERT OR IGNORE INTO seen_events VALUES (?, ?)",
+                                   (key, time.time()))
+            return cur.rowcount == 1
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Running the engine
+# ─────────────────────────────────────────────────────────────────────────────
+
+ENGINE = Path(__file__).resolve().parent / "wtmanager.py"
+
+# The child's PATH, as the app builds it: a launchd agent starts with almost
+# none, and an engine that cannot find git reports an empty machine -- the most
+# misleading answer it has.
+_PATH_EXTRA = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"]
+
+
+def child_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    have = [p for p in env.get("PATH", "").split(":") if p]
+    env["PATH"] = ":".join(_PATH_EXTRA + [p for p in have if p not in _PATH_EXTRA])
+    env.pop("WS_SOCKET", None)
+    return env
+
+
+def agent_args(params: Any) -> List[str]:
+    """The `agent` flags a client may ask for, and nothing else.
+
+    The socket is a read path. Passing a client's argv straight to the engine
+    would make it a way to run `reap --yes` with nobody looking at the plan.
+    """
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise RpcError(-32602, "params must be an object")
+    out: List[str] = []
+    if params.get("measure_disk"):
+        return out
+    out.append("--no-size")
+    rk = params.get("reclaim_kb")
+    if rk is not None:
+        if not isinstance(rk, int) or isinstance(rk, bool) or rk < 0:
+            raise RpcError(-32602, "reclaim_kb must be a non-negative integer")
+        if rk:
+            out += ["--reclaim-kb", str(rk)]
+    measure = params.get("measure") or []
+    if not isinstance(measure, list) or not all(isinstance(p, str) and p for p in measure):
+        raise RpcError(-32602, "measure must be a list of paths")
+    for p in measure:
+        out += ["--measure", p]
+    return out
+
+
+class RpcError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def run_engine(cmd: List[str], args: List[str], timeout: float,
+               on_progress: Optional[Callable[[str], None]] = None) -> dict:
+    """One engine run; its stdout is the envelope.
+
+    stderr is read line by line so `wt-progress` lines can be forwarded while
+    they are still progress. Both streams are drained at once: reading one to
+    its end first deadlocks the moment the other fills its pipe buffer.
+    """
+    proc = subprocess.Popen(cmd + ["--color=never", "--progress", "agent"] + args,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, env=child_env(), text=True)
+    err_lines: List[str] = []
+
+    def drain_err() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            err_lines.append(line)
+            if on_progress and line.startswith("wt-progress "):
+                try:
+                    on_progress(line.rstrip("\n"))
+                except Exception:
+                    pass
+
+    t = threading.Thread(target=drain_err, daemon=True)
+    t.start()
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise RpcError(-32001, f"engine timed out after {int(timeout)}s")
+    t.join(5)
+    if proc.returncode != 0 or not out.strip():
+        tail = "".join(err_lines[-5:]).strip()
+        raise RpcError(-32002, f"engine exited {proc.returncode}: {tail[:300]}")
+    try:
+        return json.loads(out)
+    except ValueError as e:
+        raise RpcError(-32003, f"engine printed something that is not an envelope: {e}")
+
+
+def _comparable(env: dict) -> str:
+    """The envelope minus its timestamp: what "changed" is judged on."""
+    return json.dumps({k: v for k, v in env.items() if k != "generated_at"}, sort_keys=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The daemon
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class Subscriber:
+    def __init__(self, wfile):
+        self.wfile = wfile
+        self.alive = True
+        self.lock = threading.Lock()
+
+    def send(self, obj: dict) -> bool:
+        line = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
+        with self.lock:
+            if not self.alive:
+                return False
+            try:
+                self.wfile.write(line)
+                self.wfile.flush()
+                return True
+            except (OSError, ValueError):
+                self.alive = False
+                return False
+
+
+class Daemon:
+    """Owns the store, the engine lock, the subscriber list and the clock."""
+
+    def __init__(self, socket_path: Optional[Path] = None, db_path: Optional[Path] = None,
+                 interval: float = 60.0, disk_interval: float = 3600.0,
+                 engine_cmd: Optional[List[str]] = None, version: str = "0"):
+        self.socket_path = Path(socket_path or default_socket_path())
+        self.store = Store(Path(db_path or default_db_path()))
+        self.interval = interval
+        self.disk_interval = disk_interval
+        self.engine_cmd = engine_cmd or [sys.executable, str(ENGINE)]
+        self.version = version
+        self.started_at = time.time()
+        self._engine_lock = threading.Lock()   # one engine run at a time, as the app does
+        self._subs: List[Subscriber] = []
+        self._subs_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self.last_envelope: Optional[dict] = None
+        self._last_key: Optional[str] = None
+        self.last_reclaim_kb = 0
+        self.last_refresh: Optional[dict] = None
+        self.server: Optional[socketserver.ThreadingUnixStreamServer] = None
+
+    # ── events ──────────────────────────────────────────────────────────────
+
+    def emit(self, name: str, data: Any) -> int:
+        """Push one event to every subscriber; returns how many got it."""
+        msg = {"jsonrpc": "2.0", "method": "event", "params": {"name": name, "data": data}}
+        with self._subs_lock:
+            subs = list(self._subs)
+        delivered = 0
+        for s in subs:
+            if s.send(msg):
+                delivered += 1
+            else:
+                self._drop(s)
+        return delivered
+
+    def _drop(self, s: Subscriber) -> None:
+        with self._subs_lock:
+            if s in self._subs:
+                self._subs.remove(s)
+
+    @property
+    def subscriber_count(self) -> int:
+        with self._subs_lock:
+            return len(self._subs)
+
+    # ── refresh ─────────────────────────────────────────────────────────────
+
+    def refresh(self, params: Optional[dict] = None,
+                on_progress: Optional[Callable[[str], None]] = None,
+                reason: str = "request") -> dict:
+        """Run the engine, remember the answer, tell subscribers if it changed."""
+        params = dict(params or {})
+        measure_disk = bool(params.get("measure_disk"))
+        if not measure_disk and "reclaim_kb" not in params and self.last_reclaim_kb:
+            params["reclaim_kb"] = self.last_reclaim_kb
+        args = agent_args(params)
+        started = time.time()
+        with self._engine_lock:
+            try:
+                env = run_engine(self.engine_cmd, args,
+                                 timeout=900 if measure_disk else 180,
+                                 on_progress=on_progress)
+            except RpcError as e:
+                self.last_refresh = {"ok": False, "reason": reason, "at": time.time(),
+                                     "error": e.message}
+                failed = dict(self.last_refresh, code=e.code)
+            else:
+                failed = None
+                # A partial measure (`--measure`) describes a few worktrees'
+                # sizes, not the machine: it is answered to the asker but
+                # neither remembered nor pushed, or every subscriber would see
+                # the gauge empty.
+                partial = "measured_paths" in env
+                rk = env.get("reclaim_kb") or 0
+                if rk > 0 and not partial:
+                    self.last_reclaim_kb = rk
+                changed = False
+                if not partial:
+                    key = _comparable(env)
+                    changed = key != self._last_key
+                    self._last_key = key
+                    self.last_envelope = env
+                self.last_refresh = {"ok": True, "reason": reason, "at": time.time(),
+                                     "ms": int((time.time() - started) * 1000),
+                                     "measured_disk": bool(env.get("measured_disk")),
+                                     "changed": changed}
+                done = dict(self.last_refresh)
+        if failed is not None:
+            self.emit("refresh.done", {k: v for k, v in failed.items() if k != "code"})
+            raise RpcError(failed["code"], failed["error"])
+        if changed:
+            self.emit("envelope.changed", env)
+        self.emit("refresh.done", done)
+        return env
+
+    def _clock(self) -> None:
+        """Counts every `interval`, disk every `disk_interval`. First tick at once."""
+        next_disk = time.time() + self.disk_interval
+        while not self._stop.is_set():
+            disk = time.time() >= next_disk
+            try:
+                self.refresh({"measure_disk": disk}, reason="disk" if disk else "schedule")
+            except RpcError:
+                pass   # already reported as refresh.done ok=false
+            except Exception as e:   # the clock must outlive one bad tick
+                self.emit("refresh.done", {"ok": False, "reason": "schedule",
+                                           "at": time.time(), "error": repr(e)})
+            if disk:
+                next_disk = time.time() + self.disk_interval
+            self._wake.wait(self.interval)
+            self._wake.clear()
+
+    # ── RPC ─────────────────────────────────────────────────────────────────
+
+    def status(self) -> dict:
+        return {"protocol": PROTOCOL, "version": self.version, "pid": os.getpid(),
+                "socket": str(self.socket_path), "db": str(self.store.path),
+                "schema": self.store.version, "started_at": self.started_at,
+                "subscribers": self.subscriber_count, "interval": self.interval,
+                "last_refresh": self.last_refresh}
+
+    def call(self, method: str, params: Any, notify: Callable[[dict], None]) -> Any:
+        if method == "ping":
+            return {"pong": True, "protocol": PROTOCOL, "version": self.version}
+        if method == "status":
+            return self.status()
+        if method == "agent":
+            def fwd(line: str) -> None:
+                notify({"jsonrpc": "2.0", "method": "progress", "params": {"line": line}})
+            if params is not None and not isinstance(params, dict):
+                raise RpcError(-32602, "params must be an object")
+            return self.refresh(params, on_progress=fwd, reason="request")
+        if method == "envelope":
+            return self.last_envelope
+        if method == "refresh":
+            self._wake.set()
+            return {"scheduled": True}
+        if method == "tasks.list":
+            return self.store.tasks()
+        if method == "timeline":
+            p = params if isinstance(params, dict) else {}
+            return self.store.timeline(p.get("task_id"), int(p.get("limit", 100)))
+        if method == "shutdown":
+            threading.Thread(target=self.stop, daemon=True).start()
+            return {"stopping": True}
+        raise RpcError(-32601, f"no such method: {method}")
+
+    # ── lifecycle ───────────────────────────────────────────────────────────
+
+    def bind(self) -> None:
+        path = self.socket_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        if path.exists() or path.is_symlink():
+            if is_running(path):
+                raise RuntimeError(f"a daemon is already listening on {path}")
+            path.unlink()   # left behind by one that died
+        daemon = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):  # noqa: D401 -- one connection, many requests
+                daemon._serve(self.rfile, self.wfile)
+
+        class Server(socketserver.ThreadingUnixStreamServer):
+            daemon_threads = True
+
+        old = os.umask(0o077)       # the socket is the user's alone
+        try:
+            self.server = Server(str(path), Handler)
+        finally:
+            os.umask(old)
+
+    def _serve(self, rfile, wfile) -> None:
+        sub: Optional[Subscriber] = None
+        out = Subscriber(wfile)    # every write on this connection goes through one lock
+        try:
+            for raw in rfile:
+                if self._stop.is_set():
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    req = json.loads(line)
+                    if not isinstance(req, dict) or not isinstance(req.get("method"), str):
+                        raise RpcError(-32600, "invalid request")
+                except ValueError:
+                    out.send({"jsonrpc": "2.0", "id": None,
+                              "error": {"code": -32700, "message": "parse error"}})
+                    continue
+                except RpcError as e:
+                    out.send({"jsonrpc": "2.0", "id": None,
+                              "error": {"code": e.code, "message": e.message}})
+                    continue
+                rid = req.get("id")
+                if req["method"] == "subscribe":
+                    if sub is None:
+                        sub = out
+                        with self._subs_lock:
+                            self._subs.append(sub)
+                    # The current state rides along, so a new subscriber does
+                    # not wait a whole interval to draw something.
+                    out.send({"jsonrpc": "2.0", "id": rid,
+                              "result": {"subscribed": True, "envelope": self.last_envelope}})
+                    continue
+                try:
+                    result = self.call(req["method"], req.get("params"), out.send)
+                    out.send({"jsonrpc": "2.0", "id": rid, "result": result})
+                except RpcError as e:
+                    out.send({"jsonrpc": "2.0", "id": rid,
+                              "error": {"code": e.code, "message": e.message}})
+                except Exception as e:
+                    out.send({"jsonrpc": "2.0", "id": rid,
+                              "error": {"code": -32603, "message": repr(e)}})
+                if not out.alive:
+                    break
+        finally:
+            if sub is not None:
+                sub.alive = False
+                self._drop(sub)
+
+    def serve(self, clock: bool = True) -> None:
+        """Bind, start the clock, answer until `stop`."""
+        if self.server is None:
+            self.bind()
+        self.store.record("daemon.started", {"pid": os.getpid(), "version": self.version})
+        if clock:
+            threading.Thread(target=self._clock, name="ws-clock", daemon=True).start()
+        assert self.server is not None
+        try:
+            self.server.serve_forever(poll_interval=0.2)
+        finally:
+            self._cleanup()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self.server is not None:
+            self.server.shutdown()
+
+    def _cleanup(self) -> None:
+        with self._subs_lock:
+            for s in self._subs:
+                s.alive = False
+            self._subs.clear()
+        if self.server is not None:
+            self.server.server_close()
+        try:
+            if self.socket_path.exists():
+                self.socket_path.unlink()
+        except OSError:
+            pass
+        try:
+            self.store.record("daemon.stopped", {"pid": os.getpid()})
+        except Exception:
+            pass
+        self.store.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Client
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def connect(path: Optional[Path] = None, timeout: float = 2.0) -> socket.socket:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(str(path or default_socket_path()))
+    except OSError:
+        s.close()
+        raise
+    return s
+
+
+def request(method: str, params: Any = None, path: Optional[Path] = None,
+            timeout: float = 5.0) -> Any:
+    """One call; notifications on the way to the answer are skipped."""
+    with connect(path, timeout) as s:
+        s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                               "params": params}) + "\n").encode())
+        f = s.makefile("rb")
+        for raw in f:
+            msg = json.loads(raw)
+            if msg.get("id") == 1:
+                if "error" in msg:
+                    raise RpcError(msg["error"].get("code", -1), msg["error"].get("message", ""))
+                return msg.get("result")
+        raise ConnectionError("the daemon closed the connection without answering")
+
+
+def is_running(path: Optional[Path] = None) -> bool:
+    try:
+        request("ping", path=path, timeout=1.0)
+        return True
+    except (OSError, ConnectionError, ValueError, RpcError):
+        return False

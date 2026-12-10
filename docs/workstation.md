@@ -1,7 +1,7 @@
 # The workstation — vision
 
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
-(2026-12); M2 onward is not built. A clickable mockup of the Inbox and Task focus lives in
+(2026-12); M2 (daemon, store, events) built 2026-12-10; M3 onward is not built. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).
 
 ## The shift in one paragraph
@@ -264,7 +264,7 @@ Each milestone ships on its own and is useful on its own.
 |---|---|---|---|
 | M0 | **Truthful verdicts** — handoff Part A (8 "safe without proof" fixes) | The workstation creates and destroys far more worktrees; the base must not lie | each fix has a failing-then-passing test; `make check` + `python3 -m unittest` green |
 | M1 | **Review lifecycle** — handoff Part B (match by upstream/commit, review-done verdict, nudge) | First task-shaped feature, entirely on existing plumbing | acceptance in the handoff |
-| M2 | **Daemon + task store + events** | Everything after needs live state | app gets events over the socket; CLI works with the daemon off |
+| M2 ✅ | **Daemon + task store + events** | Everything after needs live state | app gets events over the socket; CLI works with the daemon off |
 | M3 | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
 | M4 | **Supervisor + terminals** (tmux, terminal pane, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
 | M5 | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
@@ -273,6 +273,32 @@ Each milestone ships on its own and is useful on its own.
 
 M0 and M1 are done: commit `956e51e` ("Safety fixes, review-aware verdicts…") and the follow-up
 accuracy pass merged as samiesmilz/wt-manager#1.
+
+### M2 as built (2026-12-10)
+
+- **`wsdaemon.py`**, a sibling stdlib module bundled beside `wtmanager.py`; `ws daemon run|status|stop`
+  drives it. `make daemon-on` / `daemon-off` install a launchd agent
+  (`com.samiesmilz.workstation.daemon`, KeepAlive, log `~/Library/Logs/work-station-daemon.log`). Off
+  unless asked for; `make install` does not turn it on.
+- **The daemon runs the engine, it does not import it.** Each refresh is the same child process
+  the app has always run (`wtmanager.py --progress agent …`). The engine keeps module-level caches
+  and notices that assume one run per process; a child per refresh keeps every verdict exactly as
+  the CLI computes it and lets an engine crash cost one refresh, not the daemon.
+- **Socket:** `~/.local/share/wt-manager/ws.sock` (`$WS_SOCKET` overrides), mode 0600 in a 0700
+  folder. Line-delimited JSON-RPC 2.0. Methods: `ping`, `status`, `agent`, `envelope`, `refresh`,
+  `subscribe`, `tasks.list`, `timeline`, `shutdown`. `agent` accepts only its own read-only flags
+  (`measure_disk`, `reclaim_kb`, `measure`) — the socket cannot reach `reap`, `clean`, `stop` or
+  `push`. Events: `envelope.changed` (only when the envelope differs, timestamp aside),
+  `refresh.done` (every pass, with `ok`); `agent` requests also stream `progress` lines.
+- **Store:** `~/.local/share/wt-manager/ws.db`, WAL, `schema_migrations` table, append-only
+  migrations; v1 holds `tasks`, `timeline`, `seen_events`. A database newer than the code is
+  refused, not guessed at. The daemon records only its own start/stop so far; M3 writes tasks.
+- **The app:** `DaemonFeed` (in `Engine.swift`) follows the event stream and retries every 10 s
+  while the daemon is absent. While connected and its refreshes succeed, the daemon is the app's
+  clock and the app's own 5-minute/hourly passes are skipped; on disconnect the app refreshes at
+  once and its timers resume. App-initiated refreshes and every action still run the engine
+  directly, so a long daemon disk pass never makes a click wait. Envelope gained `generated_at`
+  (decoded with a default).
 
 ## Open decisions
 

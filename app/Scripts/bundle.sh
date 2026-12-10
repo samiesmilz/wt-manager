@@ -13,7 +13,7 @@ CONFIG="${CONFIG:-release}"
 APP="$ROOT/work-station.app"
 # Was com.samiesmilz.wtmanager before the rename; main.swift adopts that
 # domain's settings on first launch.
-BUNDLE_ID="com.samiesmilz.workstation"
+BUNDLE_ID="${BUNDLE_ID:-com.samiesmilz.workstation}"   # override for a test copy
 VERSION="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$ENGINE/wtmanager.py" | head -1)"
 VERSION="${VERSION:-0.0.0}"
 
@@ -32,7 +32,7 @@ echo "==> baking the character"
 python3 "$ENGINE/mascot.py" "$APP/Contents/Resources/mascot.json" >/dev/null
 
 echo "==> embedding the engine"
-for f in wtmanager.py mascot.py companion_art.py walk_art.py menu_art.py; do
+for f in wtmanager.py wsdaemon.py mascot.py companion_art.py walk_art.py menu_art.py; do
   cp "$ENGINE/$f" "$APP/Contents/Resources/engine/$f"
 done
 chmod +x "$APP/Contents/Resources/engine/wtmanager.py"

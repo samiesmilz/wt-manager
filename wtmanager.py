@@ -5935,6 +5935,18 @@ def build_parser() -> argparse.ArgumentParser:
                          "lets a client that holds the other sizes see a new "
                          "worktree's size now instead of at the next full measure")
 
+    dm = sub.add_parser("daemon", help="the optional background service the app can subscribe to")
+    dm.add_argument("action", choices=["run", "status", "stop"],
+                    help="run: serve in the foreground (launchd runs this); "
+                         "status: is one listening; stop: ask it to exit")
+    dm.add_argument("--socket", metavar="PATH",
+                    help="socket path (default: $WS_SOCKET, else ~/.local/share/wt-manager/ws.sock)")
+    dm.add_argument("--db", metavar="PATH", help="task store (default: beside the socket's default)")
+    dm.add_argument("--interval", type=float, default=60.0, metavar="S",
+                    help="seconds between counts refreshes (default 60)")
+    dm.add_argument("--disk-interval", type=float, default=3600.0, metavar="S",
+                    help="seconds between disk measures (default 3600)")
+
     cf = sub.add_parser("config", help="show or create the config file")
     cf.add_argument("--init", action="store_true", help="write a starter config")
     cf.add_argument("--force", action="store_true", help="overwrite an existing one")
@@ -6137,6 +6149,56 @@ def cmd_disk(args) -> int:
     return 0
 
 
+def cmd_daemon(args) -> int:
+    """`ws daemon run|status|stop`.
+
+    Optional by design: every other command reads git itself and never asks
+    whether a daemon is up, so stopping it changes nothing for the terminal.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import wsdaemon
+    path = Path(args.socket).expanduser() if args.socket else wsdaemon.default_socket_path()
+    if args.action == "run":
+        try:
+            d = wsdaemon.Daemon(socket_path=path, db_path=args.db and Path(args.db).expanduser(),
+                                interval=args.interval, disk_interval=args.disk_interval,
+                                version=VERSION)
+            d.bind()
+        except (RuntimeError, OSError) as e:
+            die(f"daemon: {e}")
+        # launchd stops an agent with SIGTERM; answer it like `daemon stop`,
+        # so the socket file goes with the process instead of outliving it.
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=d.stop, daemon=True).start())
+        print(f"ws daemon {VERSION} listening on {path}", file=sys.stderr, flush=True)
+        try:
+            d.serve()
+        except KeyboardInterrupt:
+            pass
+        return 0
+    try:
+        if args.action == "status":
+            st = wsdaemon.request("status", path=path)
+        else:
+            st = wsdaemon.request("shutdown", path=path)
+    except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
+        if args.json:
+            print(json.dumps({"running": False, "socket": str(path)}))
+        else:
+            print(f"ws daemon: not running ({path}). Every command still works without it.")
+        return 1
+    if args.json:
+        print(json.dumps(dict(st, running=True) if args.action == "status" else st))
+    elif args.action == "status":
+        last = st.get("last_refresh") or {}
+        when = time.strftime("%H:%M:%S", time.localtime(last["at"])) if last.get("at") else "not yet"
+        print(f"ws daemon {st.get('version')} running, pid {st.get('pid')}, "
+              f"{st.get('subscribers', 0)} subscribed, last refresh {when}"
+              + ("" if last.get("ok", True) else f" (failed: {last.get('error')})"))
+    else:
+        print("ws daemon: stopping")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     C.setup({"always": True, "never": False}.get(args.color))
@@ -6144,6 +6206,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "config":
         return cmd_config(args)
+    if args.cmd == "daemon":
+        return cmd_daemon(args)
 
     global _SIZE_CACHE_TTL, _REPO_SCAN_TTL, _UNSEEN_TTL, _state_ignore_file
     if args.refresh:
