@@ -96,6 +96,13 @@ def isolate_caches(case):
     T._ref_cache.clear()
     T._repo_facts.clear()
     T._identity.clear()
+    # Fixture worktrees are made the instant a test starts, and the test
+    # runner's own shell may sit anywhere. Freshness and "in use" are tested
+    # on purpose in FolderActivity, and are unknown everywhere else.
+    T._process_dirs = set()
+    times = mock.patch.object(T, "worktree_times", return_value=(0, 0))
+    times.start()
+    case.addCleanup(times.stop)
 
     def restore():
         for k, v in old.items():
@@ -1663,13 +1670,51 @@ class DiscardChanges(unittest.TestCase):
         self.assertEqual(plan["changes"], {self.wt: ["app.txt", "notes.md"]})
         saved = next(T.Path(d) for d, _, files in os.walk(T.kept_root()) if "RESTORE.txt" in files)
         self.assertIn(self.head, (saved / "RESTORE.txt").read_text())
-        # The way RESTORE.txt says: a worktree at the commit, the patch, the copies.
+        # Nothing but the record leaves the repo: the work is a rescue branch.
+        self.assertEqual(sorted(os.listdir(saved)), ["RESTORE.txt"])
+        ref = self.rescue_ref(saved)
+        # The way RESTORE.txt says: a worktree at the rescue, edits uncommitted again.
         again = os.path.join(self.fx.root, "again")
-        git("worktree", "add", "-q", "--detach", again, self.head, cwd=self.fx.main)
-        git("apply", "--binary", str(saved / "changes.patch"), cwd=again)
+        git("worktree", "add", "-q", "--detach", again, ref, cwd=self.fx.main)
+        git("reset", "-q", "HEAD~1", cwd=again)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=again), self.head)
         with open(os.path.join(again, "app.txt")) as fh:
             self.assertEqual(fh.read(), edited)
-        self.assertEqual((saved / "untracked" / "notes.md").read_bytes(), b"untracked \x00 bytes\n")
+        with open(os.path.join(again, "notes.md"), "rb") as fh:
+            self.assertEqual(fh.read(), b"untracked \x00 bytes\n")
+
+    def test_a_rescue_leaves_the_folders_own_index_alone(self):
+        self.edit()
+        w = self.probe()
+        before = git("status", "--porcelain", cwd=self.wt)
+        commit, err = T.rescue_commit(w, self.head)
+        self.assertTrue(commit, err)
+        self.assertEqual(git("status", "--porcelain", cwd=self.wt), before)
+        self.assertEqual(git("rev-parse", commit + "~1", cwd=self.wt), self.head)
+
+    def test_a_rescue_without_its_record_is_swept_once_old(self):
+        self.edit()
+        rc, _ = self.reap(self.probe(), discard_changes=True, yes=True)
+        self.assertEqual(rc, 0)
+        saved = next(T.Path(d) for d, _, files in os.walk(T.kept_root()) if "RESTORE.txt" in files)
+        ref = self.rescue_ref(saved)
+        gitdir = git("rev-parse", "--absolute-git-dir", cwd=self.fx.main)
+        repo = saved.parent.name
+        # Its record is there: kept, however old.
+        self.assertEqual(T.sweep_rescues(gitdir, repo, days=0), 0)
+        (saved / "RESTORE.txt").unlink()
+        saved.rmdir()
+        # Record gone but the rescue is new: kept, in case the folder only moved.
+        self.assertEqual(T.sweep_rescues(gitdir, repo, days=7), 0)
+        self.assertEqual(T.sweep_rescues(gitdir, repo, days=0), 1)
+        self.assertEqual(git("for-each-ref", ref, cwd=self.fx.main), "")
+
+    @staticmethod
+    def rescue_ref(saved):
+        for line in (saved / "RESTORE.txt").read_text().splitlines():
+            if line.startswith("rescue: "):
+                return line.split(": ", 1)[1]
+        raise AssertionError("no rescue named in RESTORE.txt")
 
     def test_a_commit_after_the_merge_is_new_work_and_stays(self):
         self.fx.commit(self.wt, "later.txt", "after the merge")
@@ -1780,8 +1825,9 @@ class Folders(unittest.TestCase):
         self.assertEqual(plan["changes"], {self.wt: ["work.txt"]})
         self.assertEqual(git("rev-parse", "feat/f", cwd=self.fx.main), commit,
                          "the branch keeps the commit no remote has")
-        saved = next(T.Path(d) for d, _, files in os.walk(T.kept_root()) if "changes.patch" in files)
-        self.assertIn("uncommitted", (saved / "changes.patch").read_text())
+        saved = next(T.Path(d) for d, _, files in os.walk(T.kept_root()) if "RESTORE.txt" in files)
+        ref = DiscardChanges.rescue_ref(saved)
+        self.assertIn("uncommitted", git("show", ref + ":work.txt", cwd=self.fx.main))
 
     def test_done_with_a_detached_checkout_bundles_its_commits(self):
         git("checkout", "-q", "--detach", cwd=self.wt)
@@ -1791,11 +1837,10 @@ class Folders(unittest.TestCase):
         rc, plan = self.reap(w, folders=True, discard_work=True, yes=True)
         self.assertEqual(rc, 0)
         self.assertFalse(os.path.exists(self.wt))
-        bundle = next(T.Path(d) / "commits.bundle" for d, _, files in os.walk(T.kept_root())
-                      if "commits.bundle" in files)
-        # The way RESTORE.txt says, and the commit is back.
-        git("fetch", "-q", str(bundle), "HEAD:refs/heads/restored", cwd=self.fx.main)
-        self.assertEqual(git("rev-parse", "restored", cwd=self.fx.main), commit)
+        saved = next(T.Path(d) for d, _, files in os.walk(T.kept_root()) if "RESTORE.txt" in files)
+        ref = DiscardChanges.rescue_ref(saved)
+        # Nothing else points at the commit; the rescue holds it.
+        self.assertEqual(git("rev-parse", ref + "~1", cwd=self.fx.main), commit)
 
     def test_done_with_it_never_passes_a_lock(self):
         with open(os.path.join(self.wt, "work.txt"), "a") as fh:
@@ -1826,7 +1871,7 @@ class Folders(unittest.TestCase):
         note = next(T.Path(d) / "RESTORE.txt" for d, _, files in os.walk(T.kept_root())
                     if "RESTORE.txt" in files).read_text()
         self.assertIn("stays on branch feat/f", note)
-        self.assertNotIn("changes.patch", note, "no edits, so no patch to point at")
+        self.assertNotIn("rescue:", note, "no edits, so no rescue to point at")
         self.assertIn("the idea I dropped", note)
 
     def test_a_main_checkout_is_not_a_folder(self):
@@ -2589,3 +2634,1348 @@ class Rollup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class FolderActivity(unittest.TestCase):
+    """A folder is in use when it was just made, when its HEAD just moved, or
+    when a process is sitting in it. The last commit knows none of these."""
+
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+        # The base's only commit, a long time ago: every "last commit" below
+        # is old, as on a quiet repo.
+        self.old = mock.patch.object(T, "quiet_days", return_value=50)
+        self.old.start()
+        self.addCleanup(self.old.stop)
+        self.wt = self.fx.worktree("fresh", "worktree-fresh")
+
+    def probe(self, created=None, head=None):
+        w = self.fx.probe(self.wt, "worktree-fresh")
+        now = int(time.time())
+        w.created = now if created is None else created
+        w.head_moved = now if head is None else head
+        return w
+
+    def test_git_records_when_a_worktree_was_made(self):
+        mock.patch.stopall()
+        created, head = T.worktree_times(self.wt, self.fx.gitdir)
+        self.assertLess(abs(created - time.time()), 120)
+        self.assertLess(abs(head - time.time()), 120)
+        self.assertEqual(T.worktree_times(self.fx.main, self.fx.gitdir), (0, 0), "not for a main checkout")
+
+    def test_a_worktree_made_a_moment_ago_is_not_safe_to_delete(self):
+        w = self.probe()
+        self.assertEqual(w.status, T.EMPTY)
+        self.assertEqual(T.folder_info(w)["verdict"], "busy")
+        self.assertEqual(T.folder_info(w)["reason"], "created today")
+
+    def test_the_finished_sweep_leaves_a_new_empty_worktree(self):
+        w = self.probe()
+        blocker = T.reap_blocker(w)
+        self.assertIn("too new", blocker[0])
+        self.assertEqual(blocker[1], "--force")
+        self.assertIsNone(T.reap_blocker(w, force=True))
+
+    def test_an_old_untouched_worktree_is_still_safe(self):
+        month = int(time.time()) - 30 * 86400
+        w = self.probe(created=month, head=month)
+        self.assertEqual(T.folder_info(w)["verdict"], "safe")
+        self.assertIsNone(T.reap_blocker(w))
+
+    def test_a_recent_checkout_counts_as_work(self):
+        month = int(time.time()) - 30 * 86400
+        w = self.probe(created=month, head=int(time.time()) - 2 * 86400)
+        self.assertEqual(T.folder_info(w), {"verdict": "busy", "reason": "worked on 2 days ago", "checked": False})
+
+    def test_a_process_sitting_in_the_folder_keeps_it_out_of_every_sweep(self):
+        month = int(time.time()) - 30 * 86400
+        T._process_dirs = {os.path.realpath(os.path.join(self.wt, "src"))}
+        self.assertTrue(T.path_in_use(self.wt))
+        self.assertFalse(T.path_in_use(self.wt + "-other"), "a sibling whose name starts the same")
+        w = self.probe(created=month, head=month)
+        w.in_use = True
+        self.assertEqual(T.folder_info(w)["verdict"], "busy")
+        self.assertIn("right now", T.reap_blocker(w)[0])
+        self.assertIsNone(T.reap_blocker(w, folders=True), "named by hand, it is yours to judge")
+
+    def test_the_probe_fills_origin_and_use(self):
+        claude = os.path.join(self.fx.main, ".claude", "worktrees", "bright-fox")
+        git("worktree", "add", "-q", claude, "-b", "worktree-bright-fox", "origin/main", cwd=self.fx.main)
+        T._process_dirs = {os.path.realpath(claude)}
+        w = self.fx.probe(claude, "worktree-bright-fox")
+        self.assertEqual((w.origin, w.in_use), ("claude", True))
+        self.assertEqual(self.fx.probe(self.wt, "worktree-fresh").origin, "")
+
+
+class AgentLocks(unittest.TestCase):
+    """A lock held by a running agent is not a lock to talk someone out of."""
+
+    def test_an_agents_lock_says_wait_not_unlock(self):
+        w = wt(status=T.EMPTY, locked="claude agent a1 (pid %d)" % os.getpid(), origin="claude")
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "agent")
+        self.assertFalse(info["anyway"])
+        self.assertEqual(info["lock"]["stale"], False)
+        self.assertNotIn("Terminal", T.reap_blocker(w)[0])
+        self.assertIn("session is running", T.reap_blocker(w)[0])
+        self.assertIsNotNone(T.reap_blocker(w, force=True, folders=True, discard_work=True))
+
+    def test_a_running_agents_edits_are_in_progress_not_forgotten(self):
+        w = wt(status=T.ACTIVE, locked="session", untracked=2, origin="claude")
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "agent")
+        self.assertIn("2 edits so far", info["reason"])
+
+    def test_a_lock_whose_process_is_gone_is_called_stale(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        w = wt(status=T.EMPTY, locked="claude session (pid %d)" % gone.pid, origin="claude")
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "kept")
+        self.assertTrue(info["lock"]["stale"])
+        self.assertIn("git worktree unlock", info["reason"])
+
+    def test_your_own_lock_reads_as_before(self):
+        w = wt(status=T.EMPTY, locked="keep this")
+        self.assertEqual(T.folder_info(w)["verdict"], "kept")
+        self.assertIn("unlock it in Terminal first", T.reap_blocker(w)[0])
+        self.assertFalse(T.lock_info(w)["agent"])
+
+    def test_a_lock_with_no_process_named_is_never_called_stale(self):
+        w = wt(status=T.EMPTY, locked="locked", origin="claude")
+        self.assertFalse(T.lock_info(w)["stale"])
+        self.assertEqual(T.folder_info(w)["verdict"], "agent")
+
+
+class QuietReads(unittest.TestCase):
+    def test_no_git_call_takes_an_optional_lock(self):
+        seen = {}
+        def fake(args, cwd=None, timeout=30, env=None):
+            seen["env"] = env
+            return 0, "", ""
+        with mock.patch.object(T, "sh", side_effect=fake):
+            T.git(["status"], cwd="/tmp")
+        self.assertEqual(seen["env"].get("GIT_OPTIONAL_LOCKS"), "0")
+        self.assertEqual(seen["env"].get("GIT_TERMINAL_PROMPT"), "0")
+
+    def test_status_leaves_a_locked_index_alone(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        path = fx.worktree("a", "feat/a")
+        admin = T._worktree_gitdir(path, fx.gitdir)
+        lock = os.path.join(admin, "index.lock")
+        open(lock, "w").close()             # an agent is mid-commit
+        w = fx.probe(path, "feat/a")
+        self.assertEqual(w.uncertain, "", "the read does not need the lock")
+        self.assertTrue(os.path.exists(lock), "and never removes someone else's")
+
+
+class Leftovers(unittest.TestCase):
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+
+    def rows(self):
+        with mock.patch.object(T, "have", return_value=False):
+            return T.scan_repo(self.fx.gitdir, dict(T.DEFAULT_CONFIG))
+
+    def test_a_folder_git_has_no_worktree_for_is_an_orphan(self):
+        home = os.path.join(self.fx.main, ".claude", "worktrees")
+        git("worktree", "add", "-q", os.path.join(home, "real"), "-b", "worktree-real", "origin/main", cwd=self.fx.main)
+        os.makedirs(os.path.join(home, "stray"))
+        with open(os.path.join(home, "stray", "big"), "w") as fh:
+            fh.write("x" * 4096)
+        os.makedirs(os.path.join(home, "empty"))
+        found = T.leftovers(self.rows())
+        self.assertEqual([(f["kind"], os.path.basename(f["path"])) for f in found], [("orphan", "stray")])
+
+    def test_a_registration_whose_folder_is_gone_is_prunable(self):
+        path = self.fx.worktree("gone", "feat/gone")
+        rows = self.rows()
+        shutil.move(path, path + "-moved")
+        found = T.leftovers(rows)
+        self.assertEqual([(f["kind"], f["repo"]) for f in found], [("prunable", "repo")])
+        # git reports the real path; on macOS the temp folder is a symlink.
+        self.assertEqual(os.path.realpath(found[0]["main"]), os.path.realpath(self.fx.main))
+
+
+class ReviewExtras(unittest.TestCase):
+    """Fetch before a review, a finished branch going with its folder, and
+    protected files that are only the main checkout's copy."""
+
+    class Args(DiscardChanges.Args):
+        folders = False
+        discard_work = False
+        delete_branch = False
+        fetch = False
+
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+
+    def reap(self, w, **flags):
+        args = self.Args()
+        args.path = [w.path]
+        for k, v in flags.items():
+            setattr(args, k, v)
+        plan = {}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = T._reap([w], args, plan)
+        return rc, plan, out.getvalue()
+
+    def test_a_branch_with_nothing_of_its_own_goes_with_its_folder_when_asked(self):
+        path = self.fx.worktree("e", "worktree-e")
+        w = self.fx.probe(path, "worktree-e")
+        self.assertTrue(T.branch_is_done(w))
+        _, plan, _ = self.reap(w)
+        self.assertEqual(plan["branches"], {}, "never without being asked")
+        rc, plan, out = self.reap(w, delete_branch=True, yes=True)
+        self.assertEqual((rc, plan["branches"]), (0, {path: "worktree-e"}))
+        self.assertIn("removed branch worktree-e", out)
+        self.assertEqual(git("branch", "--list", "worktree-e", cwd=self.fx.main), "")
+
+    def test_a_branch_with_its_own_commit_stays(self):
+        path = self.fx.worktree("k", "feat/k")
+        self.fx.commit(path, "k.txt", "mine")
+        git("push", "-q", "-u", "origin", "feat/k", cwd=path)
+        w = self.fx.probe(path, "feat/k")
+        self.assertFalse(T.branch_is_done(w), "pushed, but never merged")
+        rc, plan, _ = self.reap(w, folders=True, delete_branch=True, yes=True)
+        self.assertEqual(plan["branches"], {})
+        self.assertTrue(git("rev-parse", "--verify", "feat/k", cwd=self.fx.main))
+
+    def test_deleting_the_branch_is_a_different_plan(self):
+        path = self.fx.worktree("h", "worktree-h")
+        w = self.fx.probe(path, "worktree-h")
+        _, keep, _ = self.reap(w)
+        _, drop, _ = self.reap(w, delete_branch=True)
+        self.assertNotEqual(keep["plan"], drop["plan"])
+
+    def test_a_protected_file_identical_to_the_main_checkouts_is_not_set_aside(self):
+        with open(os.path.join(self.fx.main, ".gitignore"), "w") as fh:
+            fh.write(".env\n.env.local\n")
+        git("add", ".gitignore", cwd=self.fx.main)
+        git("commit", "-qm", "ignore env", cwd=self.fx.main)
+        git("push", "-q", "origin", "main", cwd=self.fx.main)
+        path = self.fx.worktree("d", "worktree-d")
+        for root, text in ((self.fx.main, "KEY=1\n"), (path, "KEY=1\n")):
+            with open(os.path.join(root, ".env"), "w") as fh:
+                fh.write(text)
+        with open(os.path.join(path, ".env.local"), "w") as fh:
+            fh.write("ONLY=here\n")
+        w = self.fx.probe(path, "worktree-d")
+        T.measure(w)
+        self.assertTrue(T.same_in_main(w, ".env"))
+        self.assertFalse(T.same_in_main(w, ".env.local"))
+        rc, plan, out = self.reap(w, yes=True)
+        self.assertEqual(plan["duplicates"], {path: [".env"]})
+        self.assertIn("nothing to save", out)
+        kept = [os.path.join(r, f) for r, _, fs in os.walk(str(T.kept_root())) for f in fs]
+        self.assertTrue(any(k.endswith(".env.local") for k in kept), "the one that is only here is kept")
+        self.assertFalse(any(k.endswith(os.sep + ".env") for k in kept), "the copy is not")
+
+    def test_a_changed_copy_is_still_set_aside(self):
+        path = self.fx.worktree("c", "worktree-c")
+        with open(os.path.join(self.fx.main, ".env"), "w") as fh:
+            fh.write("KEY=1\n")
+        with open(os.path.join(path, ".env"), "w") as fh:
+            fh.write("KEY=2\n")
+        w = self.fx.probe(path, "worktree-c")
+        self.assertFalse(T.same_in_main(w, ".env"))
+
+    def test_fetch_learns_that_the_remote_branch_is_gone(self):
+        path = self.fx.worktree("f", "feat/f")
+        self.fx.commit(path, "f.txt", "work")
+        git("push", "-q", "-u", "origin", "feat/f", cwd=path)
+        git("--git-dir", self.fx.origin, "branch", "-D", "feat/f", cwd=self.fx.root)
+        self.assertEqual(self.fx.probe(path, "feat/f").unpushed, 0, "stale: still believed pushed")
+        T._state.clear()
+        self.assertTrue(T.fetch_quietly(self.fx.gitdir))
+        self.assertEqual(self.fx.probe(path, "feat/f").unpushed, 1, "after asking, it is only here")
+
+    def test_a_fetch_that_fails_says_so_and_does_not_stop_the_review(self):
+        git("remote", "set-url", "origin", os.path.join(self.fx.root, "nowhere.git"), cwd=self.fx.main)
+        before = len(T.NOTICES)
+        self.assertFalse(T.fetch_quietly(self.fx.gitdir))
+        self.assertIn("could not check the remote", T.NOTICES[-1][2])
+        del T.NOTICES[before:]
+
+
+class LockAndPrune(unittest.TestCase):
+    class Args:
+        path = None
+        force = False
+        yes = False
+
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+        self.wt = self.fx.worktree("l", "worktree-l")
+
+    def run_cmd(self, fn, **flags):
+        args = self.Args()
+        for k, v in flags.items():
+            setattr(args, k, v)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = fn(args)
+        return rc, out.getvalue()
+
+    def locked(self):
+        return os.path.realpath(self.wt) in T._locks(self.fx.gitdir)
+
+    def test_a_lock_whose_process_is_gone_is_released(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"]); gone.wait()
+        git("worktree", "lock", "--reason", "session (pid %d)" % gone.pid, self.wt, cwd=self.fx.main)
+        rc, out = self.run_cmd(T.cmd_unlock, path=[self.wt])
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.locked())
+
+    def test_a_lock_a_running_process_holds_is_left_unless_forced(self):
+        git("worktree", "lock", "--reason", "session (pid %d)" % os.getpid(), self.wt, cwd=self.fx.main)
+        rc, out = self.run_cmd(T.cmd_unlock, path=[self.wt])
+        self.assertEqual(rc, 1)
+        self.assertIn("still running", out)
+        self.assertTrue(self.locked())
+        rc, _ = self.run_cmd(T.cmd_unlock, path=[self.wt], force=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(self.locked())
+
+    def test_prune_previews_then_forgets_a_folder_that_is_gone(self):
+        shutil.move(self.wt, self.wt + "-moved")
+        listed = lambda: "worktree-l" in git("worktree", "list", "--porcelain", cwd=self.fx.main)
+        rc, out = self.run_cmd(T.cmd_prune, path=[self.fx.main])
+        self.assertEqual(rc, 0)
+        self.assertIn("dry run", out)
+        self.assertTrue(listed(), "a preview forgets nothing")
+        rc, _ = self.run_cmd(T.cmd_prune, path=[self.fx.main], yes=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(listed())
+
+
+LISTEN = "import socket,sys,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen(1)\n" \
+         "print(s.getsockname()[1],flush=True)\ntime.sleep(120)\n"
+DEAF = "import signal,sys,time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" \
+       "print('ready',flush=True)\ntime.sleep(120)\n"
+IDLE = "import time\nprint('ready',flush=True)\ntime.sleep(120)\n"
+
+
+class Running(unittest.TestCase):
+    """What is listening, where, and what `stop` is allowed to signal."""
+
+    def setUp(self):
+        isolate_caches(self)
+        T._toplevels.clear()
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+        self.wt = self.fx.worktree("r", "feat/r")
+        self.cfg = dict(T.DEFAULT_CONFIG, roots=[self.fx.root])
+
+    def child(self, code, cwd):
+        p = subprocess.Popen([sys.executable, "-c", code], cwd=cwd,
+                             stdout=subprocess.PIPE, universal_newlines=True)
+        def end():
+            p.kill(); p.wait(); p.stdout.close()
+        self.addCleanup(end)
+        return p, p.stdout.readline().strip()
+
+    def stop(self, pid, started, command, force=False):
+        args = argparse.Namespace(pid=pid, started=started, command=command,
+                                  force=force, json=True, here=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = T.cmd_stop(args, self.cfg)
+        return rc, json.loads(out.getvalue())
+
+    # ── reading the three tables ────────────────────────────────────────────
+
+    def test_listeners_are_read_per_process_with_each_port_once(self):
+        out = "p701\nf12\nn*:51791\nf13\nn*:51791\nf18\nn[::1]:3000\np745\nf36\nn127.0.0.1:9277\np9\nf1\nn*:*\n"
+        self.assertEqual(T.parse_listeners(out), {701: [3000, 51791], 745: [9277]})
+
+    def test_working_directories_are_read_per_process(self):
+        out = "p16009\nfcwd\nn/Users/a/dev/shop\np17353\nfcwd\nn/Users/a/dev/shop wt/apps/web\n"
+        self.assertEqual(T.parse_cwds(out), {16009: "/Users/a/dev/shop",
+                                             17353: "/Users/a/dev/shop wt/apps/web"})
+
+    def test_ps_rows_keep_a_start_time_and_a_short_command(self):
+        out = ("16009 16008 S    Fri Nov 20 17:15:48 2026     /Applications/A B.app/Contents/MacOS/tool\n"
+               "17353 17246 S+   Thu Nov  5 01:02:03 2026     node\n"
+               "  222   111 Z    Thu Nov  5 01:02:03 2026     <defunct>\n"
+               "garbage\n")
+        t = T.parse_ps(out)
+        self.assertEqual(t[16009].command, "tool")
+        self.assertEqual(t[17353].started, "Thu Nov 5 01:02:03 2026")
+        self.assertEqual((t[17353].ppid, t[17353].command), (17246, "node"))
+        self.assertFalse(T.alive(t[222]))
+        self.assertEqual(len(t), 3)
+
+    # ── which worktree a process belongs to ─────────────────────────────────
+
+    def test_a_folder_inside_a_linked_worktree_maps_to_that_worktree(self):
+        sub = os.path.join(self.wt, "apps", "web")
+        os.makedirs(sub)
+        got = T.worktree_of(sub)
+        self.assertEqual(got["path"], os.path.realpath(self.wt))
+        self.assertEqual(got["branch"], "feat/r")
+        self.assertFalse(got["primary"])
+        self.assertEqual(T.main_of(got), os.path.realpath(self.fx.main))
+        self.assertTrue(T.worktree_of(self.fx.main)["primary"])
+
+    def test_a_folder_outside_any_repo_maps_to_nothing(self):
+        d = tempfile.mkdtemp(prefix="wt-manager-plain-")
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertIsNone(T.worktree_of(d))
+
+    # ── env files: names, never contents ────────────────────────────────────
+
+    def test_env_files_the_main_checkout_has_and_the_worktree_lacks_are_missing(self):
+        for base in (self.fx.main, self.wt):
+            os.makedirs(os.path.join(base, "apps", "web"))
+            open(os.path.join(base, "apps", "web", "package.json"), "w").close()
+            os.makedirs(os.path.join(base, "apps", "notes"))      # no package.json: not an app
+        for name in (".env.local", ".env.development.local", ".env.development.example"):
+            with open(os.path.join(self.fx.main, "apps", "web", name), "w") as fh:
+                fh.write("SECRET=do-not-read\n")
+        open(os.path.join(self.fx.main, "apps", "notes", ".env"), "w").close()
+        open(os.path.join(self.wt, ".env"), "w").close()
+        got = T.env_presence(self.wt, self.fx.main)
+        self.assertEqual(got, [
+            {"folder": "", "present": [".env"], "missing": []},
+            {"folder": os.path.join("apps", "web"), "present": [],
+             "missing": [".env.development.local", ".env.local"]}])
+        self.assertNotIn("do-not-read", json.dumps(got))
+
+    # ── what goes down with a listener ──────────────────────────────────────
+
+    def chain(self, parents, cwds, wraps=lambda pid: True):
+        table = {10: T.Proc(10, 9, "S", "t", "node")}
+        table.update({p.pid: p for p in parents})
+        cwds = {10: "/w/apps/web", **cwds}
+        with mock.patch.object(T.os.path, "realpath", side_effect=lambda p: p):
+            return [p.pid for p in T.restart_chain(10, table, cwds, "/w", wraps=wraps)]
+
+    def test_the_runners_that_would_restart_a_server_stop_with_it(self):
+        parents = [T.Proc(9, 8, "S", "t", "sh"), T.Proc(8, 7, "S", "t", "node"),
+                   T.Proc(7, 6, "S", "t", "-zsh"), T.Proc(6, 1, "S", "t", "Terminal")]
+        self.assertEqual(self.chain(parents, {9: "/w/apps/web", 8: "/w", 7: "/w", 6: "/"}), [9, 8])
+
+    def test_a_shell_someone_is_typing_into_is_never_part_of_it(self):
+        parents = [T.Proc(9, 8, "S", "t", "zsh")]
+        self.assertEqual(self.chain(parents, {9: "/w"}, wraps=lambda pid: False), [])
+
+    def test_an_agent_or_editor_in_the_same_folder_is_never_part_of_it(self):
+        parents = [T.Proc(9, 8, "S", "t", "claude"), T.Proc(8, 1, "S", "t", "node")]
+        self.assertEqual(self.chain(parents, {9: "/w", 8: "/w"}), [])
+
+    def test_a_runner_sitting_outside_the_worktree_is_left_alone(self):
+        parents = [T.Proc(9, 8, "S", "t", "pnpm")]
+        self.assertEqual(self.chain(parents, {9: "/elsewhere"}), [])
+        self.assertEqual(self.chain(parents, {9: "/w-other"}), [])
+
+    # ── the real thing ──────────────────────────────────────────────────────
+
+    def test_a_listening_process_is_listed_under_its_worktree(self):
+        sub = os.path.join(self.wt, "apps", "web")
+        os.makedirs(sub)
+        p, port = self.child(LISTEN, sub)
+        plain = tempfile.mkdtemp(prefix="wt-manager-plain-")
+        self.addCleanup(shutil.rmtree, plain, True)
+        q, other_port = self.child(LISTEN, plain)
+        report = T.running(self.cfg)
+        self.assertIsNone(report["error"])
+        mine = [g for g in report["worktrees"] if g["path"] == os.path.realpath(self.wt)]
+        self.assertEqual(len(mine), 1, report)
+        self.assertEqual(mine[0]["branch"], "feat/r")
+        self.assertEqual((mine[0]["behind"], mine[0]["base"]), (0, "origin/main"))
+        row = [s for s in mine[0]["servers"] if s["pid"] == p.pid][0]
+        self.assertEqual(row["ports"], [int(port)])
+        self.assertEqual(row["folder"], os.path.join("apps", "web"))
+        self.assertTrue(row["stoppable"])
+        self.assertEqual([r["ports"] for r in report["other"] if r["pid"] == q.pid],
+                         [[int(other_port)]])
+
+    def test_behind_counts_what_the_base_gained_as_of_the_last_fetch(self):
+        self.fx.commit(self.fx.main)
+        git("push", "-q", "origin", "main", cwd=self.fx.main)
+        wt = T.worktree_of(self.wt)
+        self.assertEqual(T.behind_base(wt, "repo", self.cfg), (1, "origin/main"))
+
+    def test_a_repo_outside_the_watched_folders_is_not_a_known_worktree(self):
+        p, _ = self.child(LISTEN, self.wt)
+        elsewhere = tempfile.mkdtemp(prefix="wt-manager-roots-")
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        report = T.running(dict(self.cfg, roots=[elsewhere]))
+        self.assertEqual(report["worktrees"], [])
+        self.assertIn(p.pid, [r["pid"] for r in report["other"]])
+
+    def test_stop_ends_the_process_it_was_shown(self):
+        p, _ = self.child(IDLE, self.wt)
+        me = T.process_table([p.pid])[p.pid]
+        rc, body = self.stop(p.pid, me.started, me.command)
+        self.assertEqual((rc, body["status"]), (0, "stopped"), body)
+        self.assertEqual([s["pid"] for s in body["stopped"]], [p.pid])
+        self.assertEqual(p.wait(timeout=5), -15)
+
+    def test_stop_refuses_a_pid_that_now_belongs_to_something_else(self):
+        p, _ = self.child(IDLE, self.wt)
+        me = T.process_table([p.pid])[p.pid]
+        for started, command in (("Mon Jan 1 00:00:00 2001", me.command), (me.started, "next-server")):
+            rc, body = self.stop(p.pid, started, command)
+            self.assertEqual((rc, body["status"]), (1, "refused"), body)
+        self.assertIsNone(p.poll(), "a refusal signals nothing")
+
+    def test_stop_refuses_a_process_outside_every_worktree(self):
+        plain = tempfile.mkdtemp(prefix="wt-manager-plain-")
+        self.addCleanup(shutil.rmtree, plain, True)
+        p, _ = self.child(IDLE, plain)
+        me = T.process_table([p.pid])[p.pid]
+        rc, body = self.stop(p.pid, me.started, me.command, force=True)
+        self.assertEqual((rc, body["status"]), (1, "refused"), body)
+        self.assertIn("not running inside a worktree", body["reason"])
+        self.assertIsNone(p.poll())
+
+    def test_stop_never_signals_the_test_runners_own_parents(self):
+        # The child's parent is this test process, whose cwd is not the worktree
+        # and whose name is no runner: only the child may be named.
+        p, _ = self.child(IDLE, self.wt)
+        me = T.process_table([p.pid])[p.pid]
+        _, body = self.stop(p.pid, me.started, me.command)
+        self.assertNotIn(os.getpid(), [s["pid"] for s in body["stopped"]])
+
+    def test_one_that_ignores_the_ask_is_reported_and_only_force_kills_it(self):
+        p, _ = self.child(DEAF, self.wt)
+        me = T.process_table([p.pid])[p.pid]
+        with mock.patch.object(T, "STOP_WAIT", 0.5):
+            rc, body = self.stop(p.pid, me.started, me.command)
+        self.assertEqual((rc, body["status"]), (1, "still_running"), body)
+        self.assertEqual([s["pid"] for s in body["remaining"]], [p.pid])
+        self.assertIsNone(p.poll())
+        rc, body = self.stop(p.pid, me.started, me.command, force=True)
+        self.assertEqual((rc, body["status"]), (0, "stopped"), body)
+        self.assertEqual(p.wait(timeout=5), -9)
+
+    def test_one_that_already_ended_is_not_an_error(self):
+        p, _ = self.child(IDLE, self.wt)
+        me = T.process_table([p.pid])[p.pid]
+        p.kill(); p.wait()
+        rc, body = self.stop(p.pid, me.started, me.command)
+        self.assertEqual((rc, body["status"]), (0, "gone"))
+
+    def test_an_agent_session_is_never_stopped(self):
+        p, _ = self.child(IDLE, self.wt)
+        me = T.process_table([p.pid])[p.pid]
+        with mock.patch.object(T, "SESSIONS", {me.command}):
+            rc, body = self.stop(p.pid, me.started, me.command, force=True)
+        self.assertEqual((rc, body["status"]), (1, "refused"), body)
+        self.assertIsNone(p.poll())
+
+    def test_the_verbs_answer_without_reading_every_repo(self):
+        with mock.patch.object(T, "gather", side_effect=AssertionError("gather was called")), \
+                mock.patch.object(T, "load_config", return_value=self.cfg), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(T.main(["ports", "--json"]), 0)
+        self.assertIn("worktrees", json.loads(out.getvalue()))
+
+
+class AuditFixRegressions(unittest.TestCase):
+    def test_unmerged_conflict_is_never_reported_clean(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        wt = fx.worktree("conflict-branch", "conflict-branch")
+        # Create a real merge conflict so `git status --porcelain=v2` emits `u `.
+        with open(os.path.join(fx.main, "shared.txt"), "w") as fh:
+            fh.write("main version\n")
+        git("add", "shared.txt", cwd=fx.main)
+        git("commit", "-q", "-m", "main edit", cwd=fx.main)
+        with open(os.path.join(wt, "shared.txt"), "w") as fh:
+            fh.write("branch version\n")
+        git("add", "shared.txt", cwd=wt)
+        git("commit", "-q", "-m", "branch edit", cwd=wt)
+        subprocess.run(["git", "merge", "main"], cwd=wt, capture_output=True)
+        w = T.probe_worktree(fx.gitdir, "repo", fx.main, wt, "conflict-branch", {}, Counter(), {})
+        self.assertIsNotNone(w)
+        self.assertGreater(w.dirty, 0)
+        self.assertGreater(w.would_lose, 0)
+        self.assertFalse(w.clean)
+
+    def test_decode_prs_keeps_newest_pr_on_reused_branch_name(self):
+        rows = [
+            {"headRefName": "fix", "baseRefName": "main", "number": 200, "state": "OPEN"},
+            {"headRefName": "fix", "baseRefName": "main", "number": 100, "state": "OPEN"},
+        ]
+        prs, _, _, _ = T.decode_prs(rows)
+        self.assertEqual(prs["fix"].number, 200)
+
+    def test_regular_file_named_like_build_dir_is_not_regenerable(self):
+        d = tempfile.mkdtemp(prefix="wt-reg-file-")
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "out"), "w") as fh:
+            fh.write("important notes\n")
+        with open(os.path.join(d, ".eslintcache"), "w") as fh:
+            fh.write("{}")
+        os.mkdir(os.path.join(d, "dist"))
+        self.assertEqual(T.classify_ignored("out", d), T.UNKNOWN)
+        self.assertEqual(T.classify_ignored(".eslintcache", d), T.SAFE)
+        self.assertEqual(T.classify_ignored("dist", d), T.SAFE)
+
+    def test_ds_store_is_not_archived_as_unknown_work(self):
+        w = T.Worktree(repo="r", path="/tmp", branch="b", primary=False,
+                       base="origin/main", base_source="origin/HEAD")
+        T.record_ignored(w, ".DS_Store")
+        T.record_ignored(w, "sub/.DS_Store")
+        self.assertEqual(w.unknown_paths, [])
+        self.assertEqual(w.precious_hits, [])
+
+    def test_symlink_to_mains_env_is_recognized_as_same_in_main(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        wt = fx.worktree("review-env", "review-env")
+        main_env = os.path.join(fx.main, ".env.local")
+        with open(main_env, "w") as fh:
+            fh.write("SECRET=1\n")
+        os.symlink(main_env, os.path.join(wt, ".env.local"))
+        w = T.Worktree(repo="repo", path=wt, branch="review-env", primary=False,
+                       base="origin/main", base_source="origin/HEAD", repo_id=fx.gitdir)
+        self.assertTrue(T.same_in_main(w, ".env.local"))
+
+    def test_node_hosted_coding_agent_is_not_in_restart_chain(self):
+        agent = T.Proc(pid=10, ppid=1, state="S", started="Mon Jan 1 00:00:00 2026", command="node")
+        runner = T.Proc(pid=20, ppid=10, state="S", started="Mon Jan 1 00:00:00 2026", command="pnpm")
+        server = T.Proc(pid=30, ppid=20, state="S", started="Mon Jan 1 00:00:00 2026", command="node")
+        table = {10: agent, 20: runner, 30: server}
+        cwds = {10: "/repo/wt", 20: "/repo/wt", 30: "/repo/wt"}
+        args_map = {10: "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                    20: "pnpm dev", 30: "node next-server"}
+        with mock.patch.object(T, "process_args", side_effect=lambda pid: args_map.get(pid, "")):
+            self.assertTrue(T.is_agent_session(agent))
+            self.assertFalse(T.is_agent_session(server))
+            chain = T.restart_chain(30, table, cwds, "/repo/wt")
+        self.assertEqual([p.pid for p in chain], [20])
+
+    def test_load_config_does_not_duplicate_precious_regexes(self):
+        tmp = tempfile.mkdtemp(prefix="wt-cfg-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cfg_dir = os.path.join(tmp, "wt-manager")
+        os.makedirs(cfg_dir)
+        with open(os.path.join(cfg_dir, "config.json"), "w") as fh:
+            json.dump({"precious": [r"^custom\.secret$"]}, fh)
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+            T.load_config()
+            count_once = len(T._PRECIOUS_RE)
+            T.load_config()
+            self.assertEqual(len(T._PRECIOUS_RE), count_once)
+        T.load_config()
+
+    def test_pr_unknown_never_marks_folder_safe(self):
+        w = wt(status=T.STALE, ahead=2, unpushed=0, age_days=30)
+        w.pr_unknown = "could not check GitHub PRs"
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "busy")
+        self.assertEqual(info["reason"], "could not check GitHub PRs")
+
+    def test_fresh_worktree_reusing_merged_branch_after_merge_is_busy(self):
+        now = int(time.time())
+        w = wt(status=T.MERGED, ahead=0, unpushed=0, age_days=30,
+               pr=T.PR(number=12, state="MERGED", draft=False, checks="none",
+                       review="none", merged_at="2025-01-01T00:00:00Z"))
+        w.created = now
+        w.head_moved = now
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "busy")
+
+    def test_unresolved_base_is_never_safe(self):
+        w = wt(status=T.EMPTY, ahead=0, unpushed=0, age_days=30,
+               base="(none)", base_source="unresolved")
+        info = T.folder_info(w)
+        self.assertEqual(info["verdict"], "busy")
+        self.assertIn("unresolved", info["reason"])
+
+    def test_colleague_feature_upstream_is_not_treated_as_base(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        colleague = fx.worktree("colleague", "feat/colleague-pr")
+        fx.commit(colleague, "colleague.txt", "colleague work")
+        git("push", "-q", "-u", "origin", "feat/colleague-pr", cwd=colleague)
+        review = os.path.join(fx.root, "wts", "review-12")
+        git("worktree", "add", "-q", "-b", "review/pr-12", review, "origin/feat/colleague-pr", cwd=fx.main)
+        base, source = T.resolve_base(fx.gitdir, "repo", "review/pr-12", {}, Counter(), "")
+        self.assertNotEqual(source, "upstream")
+        self.assertEqual(base, "origin/main")
+
+    def test_drop_empty_parent_never_deletes_configured_scan_root(self):
+        tmp = tempfile.mkdtemp(prefix="wt-nested-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        scan_root = os.path.join(tmp, "dev")
+        direct = os.path.join(scan_root, "wt-1")
+        os.makedirs(direct)
+        os.rmdir(direct)  # simulate worktree already removed
+        with mock.patch.object(T, "load_config", return_value={"roots": [scan_root]}):
+            self.assertFalse(T.drop_empty_parent(direct))
+        self.assertTrue(os.path.isdir(scan_root), "configured scan root must survive")
+
+    def test_agent_with_json_flag_still_emits_agent_envelope(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        with mock.patch.object(T, "load_config", return_value=dict(T.DEFAULT_CONFIG, roots=[fx.root])), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = T.main(["--json", "agent", "--no-size"])
+        self.assertEqual(rc, 0)
+        body = json.loads(out.getvalue())
+        self.assertIsInstance(body, dict)
+        self.assertIn("face", body)
+        self.assertIn("worktrees", body)
+
+
+class ReviewAwareVerdicts(unittest.TestCase):
+    def _pr_row(self, *, number=812, head="feat/colleague", oid="a" * 40, author="colleague",
+                reviews=(), requests=(), commits=None):
+        row = {
+            "number": number, "state": "OPEN", "headRefName": head, "headRefOid": oid,
+            "baseRefName": "main", "isDraft": False, "statusCheckRollup": [],
+            "reviewDecision": "REVIEW_REQUIRED", "url": f"https://github.com/o/r/pull/{number}",
+            "author": {"login": author}, "title": "Colleague PR",
+            "latestReviews": [], "reviews": list(reviews),
+            "reviewRequests": list(requests),
+        }
+        if commits is not None:
+            row["commits"] = list(commits)
+        return row
+
+    def test_submitted_review_of_any_kind_marks_colleague_pr_safe(self):
+        for state in ("APPROVED", "COMMENTED", "CHANGES_REQUESTED"):
+            with self.subTest(state=state):
+                row = self._pr_row(
+                    reviews=[{"author": {"login": "me"}, "state": state, "submittedAt": "2026-11-25T12:00:00Z"}],
+                    commits=[{"oid": "a" * 40, "committedDate": "2026-11-25T10:00:00Z"}],
+                )
+                prs, _, _, _ = T.decode_prs([row], viewer="me")
+                pr = prs["feat/colleague"]
+                self.assertTrue(pr.review_done)
+                w = wt(status=T.ACTIVE, ahead=2, unpushed=0, unpushed_mine=0, pr=pr)
+                info = T.folder_info(w)
+                self.assertEqual(info["verdict"], "safe")
+                self.assertIn("812", info["reason"])
+                self.assertIn("reviewed", info["reason"])
+                self.assertIsNone(T.reap_blocker(w, folders=True))
+
+    def test_new_push_after_review_or_rerequest_returns_to_busy(self):
+        pushed = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=[{"oid": "b" * 40, "committedDate": "2026-11-25T13:00:00Z"}],
+        )
+        pr_pushed = T.decode_prs([pushed], viewer="me")[0]["feat/colleague"]
+        self.assertFalse(pr_pushed.review_done)
+        w1 = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_pushed)
+        self.assertEqual(T.folder_info(w1)["verdict"], "busy")
+        self.assertIn("pushed since your review", T.folder_info(w1)["reason"])
+
+        rereq = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            requests=[{"login": "me"}],
+            commits=[{"oid": "a" * 40, "committedDate": "2026-11-25T10:00:00Z"}],
+        )
+        pr_rereq = T.decode_prs([rereq], viewer="me")[0]["feat/colleague"]
+        self.assertFalse(pr_rereq.review_done)
+        w2 = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_rereq)
+        self.assertEqual(T.folder_info(w2)["verdict"], "busy")
+        self.assertIn("re-requested", T.folder_info(w2)["reason"])
+
+    def test_missing_pr_data_or_viewer_work_never_produces_review_safe(self):
+        # Missing `commits` list must never claim review_done.
+        no_commits = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=None,
+        )
+        pr_missing = T.decode_prs([no_commits], viewer="me")[0]["feat/colleague"]
+        self.assertFalse(pr_missing.review_done)
+
+        # Even with review_done, pr_unknown or viewer commits/edits block `safe`.
+        done_row = self._pr_row(
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=[{"oid": "a" * 40, "committedDate": "2026-11-25T10:00:00Z"}],
+        )
+        pr_done = T.decode_prs([done_row], viewer="me")[0]["feat/colleague"]
+        w_unknown = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_done)
+        w_unknown.pr_unknown = "open PR list capped at 100"
+        self.assertEqual(T.folder_info(w_unknown)["verdict"], "busy")
+
+        w_coauthored = wt(status=T.ACTIVE, ahead=2, unpushed=0, pr=pr_done)
+        w_coauthored.my_commits = 1
+        self.assertEqual(T.folder_info(w_coauthored)["verdict"], "busy")
+
+        # Co-authored review folder with a local edit is still protected as unsaved.
+        w_coauthored_dirty = wt(status=T.ACTIVE, ahead=2, unpushed=0, unstaged=1, pr=pr_done)
+        w_coauthored_dirty.my_commits = 1
+        self.assertEqual(T.folder_info(w_coauthored_dirty)["verdict"], "unsaved")
+
+        # Pure colleague review folder with a stray edit is saved first, not blocked as unsaved.
+        w_dirty = wt(status=T.ACTIVE, ahead=2, unpushed=0, unstaged=1, pr=pr_done)
+        dirty_info = T.folder_info(w_dirty)
+        self.assertEqual(dirty_info["verdict"], "safe")
+        self.assertIn("1 edit saved first", dirty_info["reason"])
+        self.assertIsNone(T.reap_blocker(w_dirty, folders=True, discard_changes=True))
+        self.assertIsNotNone(T.reap_blocker(w_dirty, folders=False, discard_changes=True))
+
+    def test_renamed_review_branch_and_detached_head_match_colleague_pr(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        colleague_wt = fx.worktree("colleague", "feat/colleague-pr")
+        with open(os.path.join(colleague_wt, "colleague.txt"), "w") as fh:
+            fh.write("colleague change\n")
+        git("add", "colleague.txt", cwd=colleague_wt)
+        git("-c", "user.email=colleague@example.com", "-c", "user.name=Colleague",
+            "commit", "-qm", "colleague change", cwd=colleague_wt)
+        head_oid = git("rev-parse", "HEAD", cwd=colleague_wt)
+        git("push", "-q", "-u", "origin", "feat/colleague-pr", cwd=colleague_wt)
+        # Main/reviewer identity is `t@t` (set by Fixture).
+        row = self._pr_row(
+            number=812, head="feat/colleague-pr", oid=head_oid, author="colleague",
+            reviews=[{"author": {"login": "me"}, "state": "APPROVED", "submittedAt": "2026-11-25T12:00:00Z"}],
+            commits=[{"oid": head_oid, "committedDate": "2026-11-25T10:00:00Z"}],
+        )
+        prs, pr_bases, _, _ = T.decode_prs([row], viewer="me", gitdir=fx.gitdir)
+
+        # 1. Local branch with different name tracking the PR's head branch.
+        renamed = os.path.join(fx.root, "wts", "review-812")
+        git("worktree", "add", "-q", "-b", "review/repo-812", renamed, "origin/feat/colleague-pr", cwd=fx.main)
+        w_renamed = T.probe_worktree(fx.gitdir, "repo", fx.main, renamed, "review/repo-812", {}, pr_bases, prs)
+        self.assertIsNotNone(w_renamed.pr)
+        self.assertEqual(w_renamed.pr.number, 812)
+        self.assertEqual(w_renamed.my_commits, 0)
+        self.assertEqual(T.folder_info(w_renamed)["verdict"], "safe")
+        self.assertIsNone(T.reap_blocker(w_renamed, folders=True))
+
+        # 2. Detached HEAD at the PR's head commit.
+        detached = os.path.join(fx.root, "wts", "detached-812")
+        git("worktree", "add", "-q", "--detach", detached, head_oid, cwd=fx.main)
+        w_detached = T.probe_worktree(fx.gitdir, "repo", fx.main, detached, None, {}, pr_bases, prs)
+        self.assertIsNotNone(w_detached.pr)
+        self.assertEqual(w_detached.pr.number, 812)
+        self.assertEqual(w_detached.my_commits, 0)
+        self.assertEqual(T.folder_info(w_detached)["verdict"], "safe")
+        self.assertIsNone(T.reap_blocker(w_detached, folders=True))
+
+    def test_oid_match_beats_colliding_branch_name(self):
+        row_real = self._pr_row(number=501, head="other-name", oid="1" * 40, author="colleague",
+                                commits=[{"oid": "1" * 40, "committedDate": "2026-11-25T10:00:00Z"}])
+        row_collide = self._pr_row(number=102, head="fix", oid="2" * 40, author="someone",
+                                   commits=[{"oid": "2" * 40, "committedDate": "2026-11-25T10:00:00Z"}])
+        prs, _, _, _ = T.decode_prs([row_real, row_collide], viewer="me")
+        matched = T.match_open_pr(prs, branch="fix", upstream="", head="1" * 40)
+        self.assertEqual(matched.number, 501)
+
+    def test_named_review_folder_with_colleague_commits_and_edit_is_lossless(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        review_wt = os.path.join(fx.root, "wts", "review-app-42")
+        git("worktree", "add", "-q", "-b", "review/app-42", review_wt, "origin/main", cwd=fx.main)
+        for i in range(2):
+            with open(os.path.join(review_wt, f"c{i}.txt"), "w") as fh:
+                fh.write(f"colleague {i}\n")
+            git("add", f"c{i}.txt", cwd=review_wt)
+            git("-c", "user.email=colleague@example.com", "-c", "user.name=Colleague",
+                "commit", "-qm", f"colleague commit {i}", cwd=review_wt)
+        # Stray local edit made while running the branch during review.
+        with open(os.path.join(review_wt, "c0.txt"), "a") as fh:
+            fh.write("local debug line\n")
+
+        w = fx.probe(review_wt, "review/app-42")
+        self.assertEqual(w.unpushed, 2)
+        self.assertEqual(w.unpushed_mine, 0)
+        self.assertEqual(w.my_commits, 0)
+        info = T.folder_info(w)
+        self.assertIn(info["verdict"], ("busy", "safe"))
+        self.assertIn("1 edit saved first", info["reason"])
+        self.assertIsNone(T.reap_blocker(w, folders=True, discard_changes=True))
+
+        # Reaping with --folders --discard-changes saves the edit and deletes the folder
+        # without claiming the colleague's commits as user work.
+        plan = {}
+        args = argparse.Namespace(path=[review_wt], force=False, discard_precious=False,
+                                  discard_unknown=False, discard_changes=True, folders=True,
+                                  discard_work=False, delete_branch=False, yes=True, plan="")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = T._reap([w], args, plan)
+        self.assertEqual(rc, 0)
+        self.assertEqual(plan["commits"], {})
+        self.assertEqual(plan["changes"].get(review_wt), ["c0.txt"])
+        self.assertFalse(os.path.exists(review_wt))
+
+    def test_named_review_folder_still_protects_viewer_commits(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        review_wt = os.path.join(fx.root, "wts", "review-app-43")
+        git("worktree", "add", "-q", "-b", "review/app-43", review_wt, "origin/main", cwd=fx.main)
+        # Viewer authored a commit on the review branch and pushed it.
+        fx.commit(review_wt, "mine.txt", "my fix")
+        git("push", "-q", "-u", "origin", "review/app-43", cwd=review_wt)
+        with open(os.path.join(review_wt, "mine.txt"), "a") as fh:
+            fh.write("more edits\n")
+
+        w = fx.probe(review_wt, "review/app-43")
+        self.assertEqual(w.my_commits, 1)
+        self.assertEqual(T.folder_info(w)["verdict"], "unsaved")
+        self.assertIsNotNone(T.reap_blocker(w, folders=True, discard_changes=True))
+
+    def test_duplicates_are_excluded_from_plan_precious_and_unknown(self):
+        isolate_caches(self)
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        with open(os.path.join(fx.main, ".gitignore"), "w") as fh:
+            fh.write(".env\n.env.local\nextra.cfg\nlocal.cfg\n")
+        git("add", ".gitignore", cwd=fx.main)
+        git("commit", "-qm", "ignore files", cwd=fx.main)
+        git("push", "-q", "origin", "main", cwd=fx.main)
+        path = fx.worktree("dup", "worktree-dup")
+        for root in (fx.main, path):
+            with open(os.path.join(root, ".env"), "w") as fh:
+                fh.write("SHARED=1\n")
+            with open(os.path.join(root, "extra.cfg"), "w") as fh:
+                fh.write("SAME=1\n")
+        with open(os.path.join(path, ".env.local"), "w") as fh:
+            fh.write("LOCAL=1\n")
+        with open(os.path.join(path, "local.cfg"), "w") as fh:
+            fh.write("ONLY_HERE=1\n")
+
+        w = fx.probe(path, "worktree-dup")
+        T.measure(w)
+        plan = {}
+        args = argparse.Namespace(path=[path], force=False, discard_precious=False,
+                                  discard_unknown=False, discard_changes=False, folders=True,
+                                  discard_work=False, delete_branch=False, yes=False, plan="")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = T._reap([w], args, plan)
+        self.assertEqual(rc, 0)
+        self.assertEqual(plan["duplicates"], {path: [".env", "extra.cfg"]})
+        self.assertEqual(plan["precious"], {path: [".env.local"]})
+        self.assertEqual(plan["unknown"], {path: ["local.cfg"]})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Accuracy and robustness: what a deletion leaves, and what a census misses.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def write(path, text="x\n"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(text)
+
+
+class GeneratedOutput(unittest.TestCase):
+    """A tool's own output is not kept on removal, and not cleaned either."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="wt-gen-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_a_folder_that_ignores_all_of_itself_is_generated(self):
+        write(os.path.join(self.root, ".husky", "_", ".gitignore"), "*\n")
+        write(os.path.join(self.root, ".husky", "_", "pre-commit"), "#!/bin/sh\n")
+        self.assertEqual(T.classify_ignored(".husky/_/", self.root), T.GENERATED)
+        self.assertEqual(T.classify_ignored(".husky/", self.root), T.GENERATED, "a lone wrapper too")
+
+    def test_a_file_that_says_a_tool_wrote_it_is_generated(self):
+        write(os.path.join(self.root, ".wt-ports"),
+              "# Dev-server ports for this worktree. Generated by the wt setup hook.\nWT_PORT_BASE=3050\n")
+        write(os.path.join(self.root, "tsconfig.tsbuildinfo"), '{"root":[]}')
+        self.assertEqual(T.classify_ignored(".wt-ports", self.root), T.GENERATED)
+        self.assertEqual(T.classify_ignored("tsconfig.tsbuildinfo", self.root), T.GENERATED)
+
+    def test_a_folder_of_generated_bindings_is_generated_but_one_note_in_it_is_not(self):
+        b = os.path.join(self.root, "generated", "swift")
+        write(os.path.join(b, "a.swift"), "// This file was autogenerated by some hot garbage in the `uniffi` crate.\n")
+        write(os.path.join(b, "aFFI.h"), "// This file was autogenerated by uniffi.\n")
+        write(os.path.join(b, "a.modulemap"), "module a {}\n")
+        self.assertEqual(T.classify_ignored("generated/", self.root), T.GENERATED)
+        write(os.path.join(b, "notes.md"), "my notes\n")
+        self.assertEqual(T.classify_ignored("generated/", self.root), T.UNKNOWN)
+
+    def test_a_modulemap_alone_is_not_generated(self):
+        write(os.path.join(self.root, "m", "a.modulemap"), "module a {}\n")
+        self.assertEqual(T.classify_ignored("m/", self.root), T.UNKNOWN)
+
+    def test_a_secret_with_a_generated_header_is_still_a_secret(self):
+        write(os.path.join(self.root, ".env.local"), "# generated by the setup hook\nKEY=1\n")
+        self.assertEqual(T.classify_ignored(".env.local", self.root), T.PRECIOUS)
+
+    def test_the_header_must_be_at_the_top(self):
+        write(os.path.join(self.root, "notes.txt"), "mine\n" * 20 + "do not edit\n")
+        self.assertEqual(T.classify_ignored("notes.txt", self.root), T.UNKNOWN)
+
+
+class GeneratedInAWorktree(unittest.TestCase):
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+
+    def test_clean_does_not_take_generated_output_and_reap_does_not_keep_it(self):
+        path = self.fx.worktree("g", "worktree-g")
+        write(os.path.join(path, ".gitignore"), ".wt-ports\n.husky/_\n")
+        git("add", ".gitignore", cwd=path)
+        git("commit", "-qm", "ignore", cwd=path)
+        write(os.path.join(path, ".wt-ports"), "# Generated by the wt setup hook\nWT_PORT_BASE=3050\n")
+        write(os.path.join(path, ".husky", "_", ".gitignore"), "*\n")
+        write(os.path.join(path, ".husky", "_", "h"), "#!/bin/sh\n")
+        w = self.fx.probe(path, "worktree-g")
+        T.measure(w)
+        self.assertEqual(w.reclaim_paths, [], "clean leaves a live checkout's hooks alone")
+        self.assertEqual(sorted(w.generated_paths), [".husky/", ".wt-ports"])
+        self.assertEqual((w.precious_hits, w.unknown_paths), ([], []), "nothing to keep")
+
+
+class CopiesElsewhere(unittest.TestCase):
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+        write(os.path.join(self.fx.main, ".gitignore"), ".env.local\n")
+        git("add", ".gitignore", cwd=self.fx.main)
+        git("commit", "-qm", "ignore env", cwd=self.fx.main)
+        git("push", "-q", "origin", "main", cwd=self.fx.main)
+        T._checkout_cache.clear()
+        self.addCleanup(T.DERIVED_KEYS.clear)
+
+    def test_a_hook_added_port_and_comment_do_not_make_a_copy_unique(self):
+        T.DERIVED_KEYS.update({"PORT"})
+        write(os.path.join(self.fx.main, ".env.local"), "A=1\nB=2")
+        path = self.fx.worktree("p", "worktree-p")
+        write(os.path.join(path, ".env.local"), "A=1\nB=2\n# assigned by wt setup hook\nPORT=3050\n")
+        w = self.fx.probe(path, "worktree-p")
+        self.assertTrue(T.copy_elsewhere(w, ".env.local"))
+        write(os.path.join(path, ".env.local"), "A=1\nB=3\nPORT=3050\n")
+        self.assertFalse(T.copy_elsewhere(w, ".env.local"), "a changed value is unique")
+
+    def test_without_derived_keys_a_port_is_a_difference(self):
+        write(os.path.join(self.fx.main, ".env.local"), "A=1\n")
+        path = self.fx.worktree("q", "worktree-q")
+        write(os.path.join(path, ".env.local"), "A=1\nPORT=3050\n")
+        self.assertFalse(T.copy_elsewhere(self.fx.probe(path, "worktree-q"), ".env.local"))
+
+    def test_a_siblings_copy_counts_unless_the_sibling_goes_too(self):
+        a = self.fx.worktree("a", "worktree-a")
+        b = self.fx.worktree("b", "worktree-b")
+        for p in (a, b):
+            write(os.path.join(p, ".env.local"), "ONLY=worktrees\n")
+        w = self.fx.probe(a, "worktree-a")
+        self.assertTrue(same := T.copy_elsewhere(w, ".env.local"))
+        self.assertTrue(T.same_path(same, b))
+        self.assertIsNone(T.copy_elsewhere(w, ".env.local", exclude=[a, b]),
+                          "two copies going in one run are not each other's backup")
+
+    def test_reaping_two_siblings_together_keeps_their_shared_file(self):
+        a = self.fx.worktree("a", "worktree-a")
+        b = self.fx.worktree("b", "worktree-b")
+        for p in (a, b):
+            write(os.path.join(p, ".env.local"), "ONLY=worktrees\n")
+        ws = [self.fx.probe(a, "worktree-a"), self.fx.probe(b, "worktree-b")]
+        for w in ws:
+            T.measure(w)
+        args = ReviewExtras.Args()
+        args.yes = True
+        plan = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = T._reap(ws, args, plan)
+        self.assertEqual(rc, 0)
+        self.assertEqual(plan["duplicates"], {})
+        kept = [f for r, _, fs in os.walk(str(T.kept_root())) for f in fs if f == ".env.local"]
+        self.assertEqual(len(kept), 2)
+
+
+class OneKeptSetPerFolder(unittest.TestCase):
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+
+    def test_files_and_the_rescue_record_share_one_set(self):
+        path = self.fx.worktree("r", "worktree-r")
+        write(os.path.join(path, ".gitignore"), ".env.local\n")
+        git("add", ".gitignore", cwd=path)
+        git("commit", "-qm", "ignore", cwd=path)
+        git("push", "-q", "-u", "origin", "worktree-r", cwd=path)
+        write(os.path.join(path, ".env.local"), "ONLY=here\n")
+        write(os.path.join(path, "draft.txt"), "an edit\n")
+        w = self.fx.probe(path, "worktree-r")
+        T.measure(w)
+        dest = T.kept_dest(w)
+        saved, err = T.save_changes(w, ["draft.txt"], dest=dest)
+        self.assertEqual(saved, dest, err)
+        kept, err = T.keep_precious(w, [".env.local"], dest=dest)
+        self.assertEqual(kept, dest, err)
+        sets = os.listdir(T.kept_root() / "repo")
+        self.assertEqual(len(sets), 1, sets)
+        names = set(os.listdir(T.kept_root() / "repo" / sets[0]))
+        self.assertTrue({".env.local", "RESTORE.txt", "FROM.txt"} <= names, names)
+        ref = next(l.split(": ", 1)[1] for l in (dest / "RESTORE.txt").read_text().splitlines()
+                   if l.startswith("rescue: "))
+        self.assertTrue(ref.endswith("/" + sets[0]), "sweep_rescues matches a rescue to its set by name")
+
+    def test_a_failed_copy_leaves_the_rescue_record_in_place(self):
+        path = self.fx.worktree("s", "worktree-s")
+        write(os.path.join(path, "draft.txt"), "an edit\n")
+        w = self.fx.probe(path, "worktree-s")
+        dest = T.kept_dest(w)
+        self.assertEqual(T.save_changes(w, ["draft.txt"], dest=dest)[0], dest)
+        kept, err = T.keep_precious(w, ["does-not-exist"], dest=dest)
+        self.assertIsNone(kept)
+        self.assertTrue((dest / "RESTORE.txt").exists())
+
+    def test_empty_repo_folders_in_the_kept_root_are_swept(self):
+        (T.kept_root() / "gone").mkdir(parents=True)
+        (T.kept_root() / "busy" / "set").mkdir(parents=True)
+        self.assertEqual(T.drop_empty_kept(), 1)
+        self.assertEqual(sorted(os.listdir(T.kept_root())), ["busy"])
+
+
+class FinishRemoval(unittest.TestCase):
+    """Git's word is about its registration, not the disk."""
+
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+        self.path = self.fx.worktree("x", "worktree-x")
+
+    def reap_with(self, fake_remove):
+        w = self.fx.probe(self.path, "worktree-x")
+        T.measure(w)
+        original = T.git
+
+        def git_(command, **kw):
+            if list(command[:2]) == ["worktree", "remove"]:
+                return fake_remove(command, kw, original)
+            return original(command, **kw)
+        args = ReviewExtras.Args()
+        args.yes = True
+        plan = {}
+        out = io.StringIO()
+        with mock.patch.object(T, "git", side_effect=git_), contextlib.redirect_stdout(out):
+            rc = T._reap([w], args, plan)
+        return rc, plan, out.getvalue()
+
+    def test_output_written_back_after_a_clean_delete_is_finished_off(self):
+        def remove_then_dev_server_writes(command, kw, original):
+            rc = original(command, **kw)
+            write(os.path.join(self.path, "apps", "web", ".next", "trace"), "{}")
+            return rc
+        rc, plan, _ = self.reap_with(remove_then_dev_server_writes)
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertNotIn("residue", plan)
+
+    def test_a_failure_git_unregistered_anyway_counts_once_the_rest_is_rebuildable(self):
+        def unregister_but_fail(command, kw, original):
+            original(command, **kw)
+            write(os.path.join(self.path, "packages", "ui", "node_modules", ".cache", "x"), "1")
+            return 1, "", "error: failed to delete"
+        rc, plan, _ = self.reap_with(unregister_but_fail)
+        self.assertEqual(rc, 0)
+        self.assertEqual(plan["completed_paths"], [self.path])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_file_that_is_not_rebuildable_is_never_deleted_and_is_named(self):
+        def unregister_and_leave_notes(command, kw, original):
+            original(command, **kw)
+            write(os.path.join(self.path, "notes.md"), "mine\n")
+            write(os.path.join(self.path, ".next", "x"), "1")
+            return 0, "", ""
+        rc, plan, out = self.reap_with(unregister_and_leave_notes)
+        self.assertTrue(os.path.exists(os.path.join(self.path, "notes.md")))
+        self.assertEqual(plan["residue"], {self.path: ["notes.md"]})
+        self.assertIn("stayed in the folder", out)
+
+    def test_a_failure_git_still_lists_is_left_alone(self):
+        rc, plan, _ = self.reap_with(lambda c, kw, o: (1, "", "permission denied"))
+        self.assertEqual(rc, 1)
+        self.assertTrue(os.path.isdir(self.path))
+        self.assertTrue(os.path.exists(os.path.join(self.path, "README")))
+
+
+class WiderLeftovers(unittest.TestCase):
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+        self.live = self.fx.worktree("live", "worktree-live")
+        self.container = os.path.dirname(self.live)
+
+    def rows(self):
+        with mock.patch.object(T, "have", return_value=False):
+            return T.scan_repo(self.fx.gitdir, dict(T.DEFAULT_CONFIG))
+
+    def kinds(self):
+        return sorted((f["kind"], os.path.basename(f["path"])) for f in T.leftovers(self.rows()))
+
+    def test_a_checkout_whose_registration_was_pruned_is_unlinked(self):
+        lost = self.fx.worktree("lost", "worktree-lost")
+        write(os.path.join(lost, "draft.txt"), "unsaved\n")
+        shutil.rmtree(os.path.join(self.fx.gitdir, "worktrees", "lost"))
+        self.assertEqual(self.kinds(), [("unlinked", "lost")])
+
+    def test_a_shell_of_build_output_beside_worktrees_is_residue(self):
+        write(os.path.join(self.container, "old", "apps", "web", ".next", "trace"), "{}")
+        self.assertEqual(self.kinds(), [("residue", "old")])
+
+    def test_a_persons_folder_beside_worktrees_is_not_reported(self):
+        write(os.path.join(self.container, "screenshots", "a.png"), "png")
+        self.assertEqual(self.kinds(), [])
+
+    def test_residue_is_deleted_only_after_checking_again(self):
+        shell = os.path.join(self.container, "old")
+        write(os.path.join(shell, "node_modules", ".cache", "x"), "1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(T.remove_residue(shell, yes=False)[0], True)
+            self.assertTrue(os.path.isdir(shell), "a preview deletes nothing")
+            write(os.path.join(shell, "notes.md"), "mine\n")
+            ok, why = T.remove_residue(shell, yes=True)
+        self.assertFalse(ok)
+        self.assertIn("notes.md", why)
+        os.remove(os.path.join(shell, "notes.md"))
+        self.assertEqual(T.remove_residue(shell, yes=True)[0], True)
+        self.assertFalse(os.path.exists(shell))
+
+    def test_a_checkout_is_never_residue(self):
+        self.assertFalse(T.remove_residue(self.live, yes=True)[0])
+        self.assertTrue(os.path.isdir(self.live))
+
+
+class CanonicalPaths(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "case-insensitive volumes are a macOS default")
+    def test_two_spellings_of_one_folder_are_one_path(self):
+        d = tempfile.mkdtemp(prefix="wt-Case-")
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "Dev", "x"))
+        self.assertEqual(T.canonical(os.path.join(d, "dev", "X")), T.canonical(os.path.join(d, "Dev", "x")))
+        self.assertTrue(T.canonical(os.path.join(d, "dev", "x", "missing")).endswith("/Dev/x/missing"))
+
+
+class DiskPlan(unittest.TestCase):
+    def sims(self, **dev):
+        base = {"name": "iPhone", "udid": "U", "dataPath": "/S/U/data", "isAvailable": True,
+                "state": "Shutdown"}
+        base.update(dev)
+        return {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-5": [base]}}
+
+    def sim_row(self, sims):
+        return next(i for i in T.disk_plan("/h", sims, {}) if i["group"] == "Simulators"
+                    and i["name"] != "Simulator caches")
+
+    def test_a_simulator_without_its_runtime_rebuilds_and_a_running_one_is_kept(self):
+        self.assertEqual(self.sim_row(self.sims(isAvailable=False))["kind"], T.REBUILDS)
+        self.assertEqual(self.sim_row(self.sims(state="Booted"))["kind"], T.KEEP)
+        row = self.sim_row(self.sims(lastBootedAt="2000-01-01T00:00:00Z"))
+        self.assertEqual(row["kind"], T.REVIEW)
+        self.assertIn("days ago", row["note"])
+        self.assertEqual(row["path"], "/S/U")
+
+    def test_sccache_reports_its_cap(self):
+        row = next(i for i in T.disk_plan("/h", None, {"SCCACHE_CACHE_SIZE": "40G"}) if i["name"] == "sccache")
+        self.assertEqual(row["kind"], T.KEEP)
+        self.assertIn("40GB", row["note"])
+
+    def test_sizes_parse(self):
+        self.assertEqual(T._size_text_to_kb("40G"), 40 * 1024 * 1024)
+        self.assertEqual(T._size_text_to_kb("2048"), 2)
+        self.assertEqual(T._size_text_to_kb("lots"), -1)
+
+    def test_small_simulators_fold_into_one_line(self):
+        rows = [{"group": "Simulators", "name": n, "kb": kb, "kind": T.REVIEW, "how": "xcrun simctl erase X",
+                 "note": "", "path": ""} for n, kb in (("a", 17000), ("b", 17000), ("big", 9 * GB))]
+        folded = T.fold_small_simulators(rows)
+        self.assertEqual(sorted(r["name"] for r in folded), ["2 small simulators", "big"])
+
+
+class ReviewFindings(unittest.TestCase):
+    """Each one a way a person's only copy could be dropped, found in review."""
+
+    def setUp(self):
+        isolate_caches(self)
+        self.root = tempfile.mkdtemp(prefix="wt-review-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(T.DERIVED_KEYS.clear)
+
+    def test_a_persons_star_ignored_scratch_folder_is_not_generated(self):
+        write(os.path.join(self.root, "scratch", ".gitignore"), "*\n")
+        write(os.path.join(self.root, "scratch", "notes.md"), "mine\n")
+        self.assertEqual(T.classify_ignored("scratch/", self.root), T.UNKNOWN)
+
+    def test_a_tools_star_ignored_cache_with_its_note_is_generated(self):
+        write(os.path.join(self.root, "tool-cache", ".gitignore"), "# Created by pytest automatically.\n*\n")
+        write(os.path.join(self.root, "tool-cache", "v"), "1")
+        self.assertEqual(T.classify_ignored("tool-cache/", self.root), T.GENERATED)
+
+    def test_a_plan_that_says_generated_by_is_not_generated(self):
+        write(os.path.join(self.root, "PLAN.md"), "# Plan\n\nGenerated by Claude after our call\n")
+        write(os.path.join(self.root, "notes"), "Generated by me, do not edit\n")
+        self.assertEqual(T.classify_ignored("PLAN.md", self.root), T.UNKNOWN)
+        self.assertEqual(T.classify_ignored("notes", self.root), T.UNKNOWN, "a header must be a comment")
+
+    def test_a_commented_out_key_is_part_of_the_file(self):
+        a, b = os.path.join(self.root, "a.env"), os.path.join(self.root, "b.env")
+        write(a, "API=1\n#API=sk_live_ONLYCOPY\n")
+        write(b, "API=1\n")
+        self.assertFalse(T.same_content(a, b))
+
+    def test_only_the_hooks_note_above_a_derived_key_is_ignored(self):
+        T.DERIVED_KEYS.update({"PORT"})
+        a, b = os.path.join(self.root, ".env.a"), os.path.join(self.root, ".env.b")
+        write(a, "API=1\n# assigned by wt setup hook\nPORT=3050\n")
+        write(b, "API=1\n")
+        self.assertTrue(T.same_content(a, b))
+
+    def test_a_multiline_value_compares_as_bytes(self):
+        a, b = os.path.join(self.root, ".env.a"), os.path.join(self.root, ".env.b")
+        write(a, 'KEY="line one\n\nline two"\n')
+        write(b, 'KEY="line one\nline two"\n')
+        self.assertFalse(T.same_content(a, b))
+
+    def test_a_file_reached_through_a_linked_folder_is_not_its_own_copy(self):
+        write(os.path.join(self.root, "wt", "config", ".env"), "ONLY=here\n")
+        os.makedirs(os.path.join(self.root, "other"))
+        os.symlink(os.path.join(self.root, "wt", "config"), os.path.join(self.root, "other", "config"))
+        self.assertFalse(T.same_content(os.path.join(self.root, "wt", "config", ".env"),
+                                        os.path.join(self.root, "other", "config", ".env")))
+
+
+class ResidueNeedsEvidence(unittest.TestCase):
+    def setUp(self):
+        isolate_caches(self)
+        self.fx = Fixture()
+        self.addCleanup(self.fx.close)
+
+    def rows(self):
+        with mock.patch.object(T, "have", return_value=False):
+            return T.scan_repo(self.fx.gitdir, dict(T.DEFAULT_CONFIG))
+
+    def test_a_folder_named_like_output_is_not_residue(self):
+        live = self.fx.worktree("live", "worktree-live")
+        exports = os.path.join(os.path.dirname(live), "my-exports")
+        write(os.path.join(exports, "output", "report.pdf"), "pdf")
+        write(os.path.join(os.path.dirname(live), "gen", "x.ts"), "// @generated\n")
+        self.assertEqual(T.leftovers(self.rows()), [])
+        ok, _ = T.remove_residue(exports, yes=True)
+        self.assertFalse(ok)
+        self.assertTrue(os.path.exists(os.path.join(exports, "output", "report.pdf")))
+
+    def test_worktrees_beside_their_repo_do_not_make_the_projects_folder_a_container(self):
+        beside = os.path.join(self.fx.root, "repo-feature")
+        git("worktree", "add", "-q", beside, "-b", "feature", "origin/main", cwd=self.fx.main)
+        write(os.path.join(self.fx.root, "old-site", "node_modules", "x", "i.js"), "1")
+        self.assertEqual(T.leftovers(self.rows()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

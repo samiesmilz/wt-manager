@@ -6,7 +6,7 @@ import Foundation
 /// because it is a *parser*, and a parser of a line format two programs have
 /// to agree on is the one piece of this worth a test. The executable target
 /// cannot be imported by tests; this can.
-public struct EngineProgress: Equatable {
+public struct EngineProgress: Equatable, Sendable {
     /// The tag the engine writes. Anything on stderr that does not start with
     /// it is a warning or a traceback and is left alone.
     public static let tag = "wt-progress"

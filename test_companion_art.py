@@ -48,9 +48,8 @@ class CompanionArtTests(unittest.TestCase):
             frames=[art['walking_sprites'][f'{fig}/open/{f}'] for f in range(C.WALK_FRAMES)]
             self.assertGreaterEqual(len({tuple(rows) for rows in frames}), 4, fig)
             for rows in frames:
-                height,width=(23,22) if fig in ('cat','crab') else (32,32)
-                self.assertEqual(len(rows), height, fig)
-                self.assertTrue(all(len(row)==width for row in rows), fig)
+                self.assertEqual(len(rows), 32, fig)
+                self.assertTrue(all(len(row)==32 for row in rows), fig)
 
     def test_machine_steps_lift_one_foot_while_the_other_is_grounded(self):
         for fig in ('robot','antenna'):
@@ -98,10 +97,12 @@ class CompanionArtTests(unittest.TestCase):
         # back one pixel a pose in the drawing. Some floor pixel, shifted by
         # the distance travelled, has to stay put through the whole stance.
         # Their first walks lunged and lurched with feet that did not follow.
-        for fig in ('pup', 'rex'):
-            for start in (0, 8):
+        # A step is eight poses with each foot down for five of them, so the
+        # stance to hold through is five poses long, starting at 0 and at 4.
+        for fig in ('cat', 'crab', 'fox', 'penguin', 'pup', 'rex', 'robot', 'antenna', 'rooster'):
+            for start in (0, 4, 8, 12):
                 held = None
-                for frame in range(start, start + 8):
+                for frame in range(start, start + 5):
                     floor = C.walking_sprite(fig, 'open', frame)[31]
                     on_screen = {x + frame for x, ch in enumerate(floor) if ch != '.'}
                     held = on_screen if held is None else held & on_screen
@@ -123,8 +124,7 @@ class CompanionArtTests(unittest.TestCase):
         # The string must start on the character in every frame, or the
         # balloon floats from a point in mid-air while an arm swings away.
         def front(fig, f):
-            return (M.sprite(0, 'open', f, M.FIGURES[fig]) if fig in ('cat', 'crab')
-                    else C.sprite(fig, 'open', f))
+            return C.sprite(fig, 'open', f)
         def touches(rows, x, y):
             return any(0 <= y+dy < len(rows) and 0 <= x+dx < len(rows[0])
                        and rows[y+dy][x+dx] != '.' for dx in (-1, 0, 1) for dy in (-1, 0, 1))
@@ -143,16 +143,36 @@ class CompanionArtTests(unittest.TestCase):
             self.assertEqual(len(art['hands'][fig]['walk']), C.WALK_FRAMES, fig)
 
     def test_walkers_keep_a_foot_or_body_on_the_floor(self):
-        for fig in ('rabbit', 'pup', 'rex', 'snowman', 'robot', 'antenna', 'orb'):
+        for fig in ('cat', 'crab', 'fox', 'penguin', 'frog', 'rabbit', 'pup', 'rex', 'snowman', 'robot', 'antenna', 'orb'):
             for frame in range(C.WALK_FRAMES):
                 rows = C.walking_sprite(fig, 'open', frame)
+                # Pip and Sprout hop: three poses of every eight are in the air, on purpose.
+                if fig in ('rabbit', 'frog') and frame % 8 in (5, 6, 7):
+                    self.assertTrue(all(ch == '.' for ch in rows[-1]), '%s is airborne on %d' % (fig, frame))
+                    continue
                 self.assertTrue(any(ch != '.' for ch in rows[-1]), '%s frame %d' % (fig, frame))
 
-    def test_original_profiles_keep_portrait_dimensions(self):
-        for fig in ('cat','crab'):
+    def test_a_walker_is_still_its_portrait(self):
+        # The redo's whole point: walking must not swap the character for a
+        # different drawing. Most of a walker's upper body is the portrait's
+        # own pixels: more than half match exactly, and the rest is the
+        # two-pixel turn of the face and the shade on the far side.
+        import walk_art
+        for fig in walk_art.REDRAWN:
+            if fig in ('robot', 'pup', 'rooster', 'cat', 'fox'):
+                continue        # rigged, re-posed on four legs, and mirrored: compared by eye
+            front = C.sprite(fig, 'open', 0)
+            walk = C.walking_sprite(fig, 'open', 0)
+            same = sum(1 for y in range(0, 24) for x in range(32)
+                       if front[y][x] != '.' and walk[y][x] == front[y][x])
+            filled = sum(1 for y in range(0, 24) for x in range(32) if front[y][x] != '.')
+            self.assertGreater(same / filled, 0.5, fig)
+
+    def test_original_profiles_upgraded_to_companion_dimensions(self):
+        for fig in ('cat', 'crab', 'fox', 'penguin', 'frog'):
             for frame in range(C.WALK_FRAMES):
                 rows=C.walking_sprite(fig,'open',frame)
-                self.assertEqual((len(rows[0]),len(rows)),(M.W,M.H))
+                self.assertEqual((len(rows[0]),len(rows)),(C.SIZE,C.SIZE))
 
 
 class MenuArtTests(unittest.TestCase):

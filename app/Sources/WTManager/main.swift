@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 import WTManagerKit
 
 /// wt-manager — an ambient reading of what you are in the middle of.
 ///
 /// The window, menu bar, and optional draggable companion all read one Store.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private var store: Store!
     private var statusItem: NSStatusItem!
     private var floating: FloatingMascot?
@@ -40,11 +41,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self.menuNeedsUpdate(menu)
             return menu
         }
+        store.onPetMascot = { [weak self] in self?.petFloating() }
+        store.onStrollNow = { [weak self] in self?.strollFloating() }
+        store.onResetMascotPosition = { [weak self] in self?.resetFloating() }
         installKeyboardShortcuts()
+        Notifier.center?.delegate = self
         store.start()
         drawStatusItem()
         floating?.sync()
         openWindow()
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.openWindow()
+            completionHandler()
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -56,10 +72,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// they would fire over whatever the person is actually typing in.
     private func installKeyboardShortcuts() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard let self, let window = self.window, window.isKeyWindow,
-                  event.modifierFlags.contains(.command) else { return event }
+                  mods == .command else { return event }
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "q": self.store.quit(); return nil
+            case "w": window.orderOut(nil); return nil
             case "r": self.store.refresh(measureDisk: true); return nil
             case "f": self.store.focusTheFilter(); return nil
             case ",": self.store.showingSettings = true; return nil
@@ -67,8 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
     }
-
-    static func loadMascotForSnapshot() -> Mascot? { loadMascot() }
 
     /// launchd appends every launch's output to one file and never rotates
     /// it. Keep the tail. launchd opened the file with O_APPEND, so writes after
@@ -109,7 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func drawStatusItem() {
         guard let button = statusItem.button else { return }
-        let n = store.attention
+        // Only what needs you: unsaved work. Safe folders never raise it.
+        let n = store.folderRows.filter { $0.folder?.verdict == "unsaved" }.count
         let wag = Pulse.shared.wag, blinking = Pulse.shared.blinking
         let key = "\(store.face?.gauge ?? -1)/\(blinking ? "shut" : store.face?.eyes ?? "")"
             + "/\(wag)/\(store.skin)/\(store.figure)/\(store.face?.tint ?? "")/\(store.face?.mood ?? "working")/\(n)"
@@ -146,18 +163,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(item("Open window", #selector(openWindow), key: "o"))
-        menu.addItem(.separator())
-        if let f = store.face {
+        // The summary, as the design draws it: what could be freed, then each
+        // verdict with folders in it.
+        let rows: [Worktree] = store.folderRows
+        func count(_ verdict: String) -> Int { rows.filter { $0.folder?.verdict == verdict }.count }
+        var lines: [(String, Color, Int, Bool)] = []
+        if count("unsaved") > 0 { lines.append(("Unsaved work", Palette.riskInk, count("unsaved"), true)) }
+        if count("agent") > 0 { lines.append(("Agent running", Palette.agentInk, count("agent"), false)) }
+        if count("safe") > 0 { lines.append(("Safe to delete", Palette.safeInk, count("safe"), false)) }
+        let free: String? = store.freeable.flatMap { $0.totalKb > 0 ? Store.human($0.totalKb) : nil }
+        if free != nil || !lines.isEmpty {
+            let summary = NSMenuItem()
+            let host = NSHostingView(rootView: MenuSummary(free: free, rows: lines))
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            summary.view = host
+            menu.addItem(summary)
+            menu.addItem(.separator())
+        } else if let f = store.face {
             let m = NSMenuItem(title: f.meaning, action: nil, keyEquivalent: "")
             m.isEnabled = false
             menu.addItem(m)
+            menu.addItem(.separator())
         }
-        if let f = store.freeable, f.totalKb > 0 {
-            let m = NSMenuItem(title: "\(Store.human(f.totalKb)) you could free", action: nil, keyEquivalent: "")
-            m.isEnabled = false
-            menu.addItem(m)
+        if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
+            let name: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
+            menu.addItem(item("PR #\(nudge.number) merged · \(name) · Review", #selector(openWindow), key: ""))
+            menu.addItem(.separator())
+        } else if store.mergeNudges, let review = store.prLifecycle.pendingReviews.first {
+            let name: String = review.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? review.repo
+            menu.addItem(item("Reviewed PR #\(review.number) · \(name) · Clean up", #selector(openWindow), key: ""))
+            menu.addItem(.separator())
         }
+        menu.addItem(item("Open wt-manager", #selector(openWindow), key: "o"))
+        menu.addItem(item("Refresh", #selector(refresh), key: "r"))
+        menu.addItem(item("Settings…", #selector(watchedFolders), key: ","))
         menu.addItem(.separator())
         let floatingItem = item("Show floating mascot", #selector(toggleFloating), key: "")
         floatingItem.state = store.floatingMascot ? .on : .off
@@ -165,10 +204,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let wanderItem = item("Let the mascot wander", #selector(toggleWandering), key: "")
         wanderItem.state = store.mascotWanders ? .on : .off
         menu.addItem(wanderItem)
+        if store.floatingMascot {
+            menu.addItem(item("Pet \(store.currentMascotName)", #selector(petFloating), key: ""))
+            let strollTitle = MascotWander.staysRooted(figure: store.figure) ? "Catch a breeze" : "Take a stroll now"
+            menu.addItem(item(strollTitle, #selector(strollFloating), key: ""))
+        }
         menu.addItem(item("Reset mascot position", #selector(resetFloating), key: ""))
-        menu.addItem(.separator())
-        menu.addItem(item("Refresh now", #selector(refresh), key: "r"))
-        menu.addItem(item("Watched folders…", #selector(watchedFolders), key: ","))
         menu.addItem(item("Check for updates…", #selector(checkUpdates), key: ""))
         let updateState = NSMenuItem(title: store.updates.status, action: nil, keyEquivalent: "")
         updateState.isEnabled = false
@@ -178,17 +219,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             release.representedObject = url; release.target = self; menu.addItem(release)
         }
         menu.addItem(.separator())
-        let quitItem = item("Quit wt-manager", #selector(quitApp), key: "q")
+        let quitItem = item("Quit", #selector(quitApp), key: "q")
         quitItem.isEnabled = store.plan?.stage != .committing
         menu.addItem(quitItem)
     }
 
     @objc private func toggleFloating() { store.floatingMascot.toggle(); floating?.sync() }
     @objc private func toggleWandering() { store.mascotWanders.toggle(); floating?.sync() }
+    @objc private func petFloating() { store.floatingMascot = true; floating?.pet() }
+    @objc private func strollFloating() { store.floatingMascot = true; floating?.strollNow() }
     @objc private func resetFloating() { store.floatingMascot = true; floating?.resetPosition(); floating?.sync() }
     @objc private func quitApp() { store.quit() }
     @objc private func checkUpdates() { store.updates.check(manual: true) }
     @objc private func openUpdate() { if let url = store.updates.availableURL { NSWorkspace.shared.open(url) } }
+
+    /// The window's own numbers, for a glance from the menu bar: what could
+    /// be freed, then each verdict that has folders in it.
+    private func statusLines() -> [String] {
+        var lines: [String] = []
+        if let free = store.freeable, free.totalKb > 0 {
+            lines.append(Store.human(free.totalKb) + " you could free")
+        }
+        let rows: [Worktree] = store.folderRows
+        func count(_ verdict: String) -> Int { rows.filter { $0.folder?.verdict == verdict }.count }
+        let unsaved: Int = count("unsaved"), agents: Int = count("agent"), safe: Int = count("safe")
+        if unsaved > 0 { lines.append("Unsaved work: \(unsaved)") }
+        if agents > 0 { lines.append("Agent running: \(agents)") }
+        if safe > 0 { lines.append("Safe to delete: \(safe)") }
+        return lines
+    }
 
     private func item(_ title: String, _ action: Selector, key: String,
                       target: AnyObject? = nil) -> NSMenuItem {
@@ -223,7 +282,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let margin: CGFloat = 48
         // Half the screen for the content, plus the sidebar on top of it: the
         // rail is chrome and holds none of the data.
-        let minW: CGFloat = 540 + Sidebar.railWidth
+        // Narrow enough for the chip layout: below 780 the rail folds away.
+        let minW: CGFloat = 660
         let maxW = max(minW, floor(vf.width / 2) + Sidebar.railWidth)
         let maxH = max(480, floor(vf.height - margin))
         let minH: CGFloat = 480
@@ -319,26 +379,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             w.title = "wt-manager"   // shown in Mission Control and the window list
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
-            // Required for the translucent surfaces: a visual effect view
-            // sampling what is behind the window needs the window itself to
-            // stop painting over it first.
-            w.isOpaque = false
-            w.backgroundColor = .clear
+            // RootView paints opaque grounds across the full window; keeping
+            // the window opaque avoids paying WindowServer blur compositing.
+            w.isOpaque = true
             w.isReleasedWhenClosed = false          // reopened, not rebuilt
             w.delegate = self
 
-            // One material for the whole window, underneath everything.
-            //
-            // Letting SwiftUI put a background on each pane is what made this
-            // look like two windows taped together: NavigationSplitView gives
-            // its sidebar and its detail separate materials, and a transparent
-            // window lets each one round its own corners. A single effect view
-            // as the window's content, with every SwiftUI layer clear on top of
-            // it, is one continuous surface by construction.
-            let backdrop = NSVisualEffectView()
-            backdrop.material = .underWindowBackground
-            backdrop.blendingMode = .behindWindow
-            backdrop.state = .active
+            let backdrop = NSView()
             let host = NSHostingView(rootView: RootView(store: store))
             // Constraints rather than a frame copied from `backdrop.bounds`:
             // the backdrop has no size until it becomes the content view, so
@@ -421,6 +468,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 }
 
+private var delegateAssocKey: UInt8 = 0
+
 // The delegate is main-actor isolated, so the entry point has to be too.
 @MainActor
 func start() {
@@ -432,508 +481,9 @@ func start() {
     app.setActivationPolicy(.accessory)
     // NSApplication does not retain its delegate, and nothing else here holds
     // it, so without this it deallocates and takes the store with it.
-    objc_setAssociatedObject(app, "wtmanager.delegate", delegate, .OBJC_ASSOCIATION_RETAIN)
+    objc_setAssociatedObject(app, &delegateAssocKey, delegate, .OBJC_ASSOCIATION_RETAIN)
     app.run()
 }
 
-/// `wt-manager --snapshot DIR [envelope.json]` renders the window offscreen in
-/// both appearances and exits, without a screen, a session or Screen Recording
-/// permission. It exists because the palette was once written without ever being
-/// seen rendered; this is how it gets seen, by a person or by `make`.
-///
-/// The envelope is the engine's own `agent` output, so what is rendered is what
-/// the engine would have said - a fixture is one saved run of it.
-@MainActor
-func snapshot(into dir: String, envelopePath: String?, foldersOnly: Bool = false, castOnly: Bool = false, feedbackOnly: Bool = false, motionOnly: Bool = false, signalsOnly: Bool = false, mergeOnly: Bool = false) {
-    _ = NSApplication.shared
-    let store = Store(mascot: AppDelegate.loadMascotForSnapshot())
-    store.history = CleanupHistory()
-    store.prLifecycle = PRLifecycle()
-    let gb = 1024 * 1024
-    for (i, total) in [24, 28, 42].enumerated() {
-        store.history.measure(roots: ["/demo/projects"], totalKb: total * gb, rebuildableKb: 18 * gb,
-                              at: Date().addingTimeInterval(Double(i - 2) * 86400))
-    }
-    store.history.reward(id: UUID(), done: true, completed: 2, freedKb: 5 * gb)
-    if let p = envelopePath, let data = FileManager.default.contents(atPath: p),
-       let env = try? JSONDecoder().decode(Envelope.self, from: data) {
-        store.load(env)
-    }
-    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-
-    /// Draws a view the way the window would: hosted in an offscreen NSWindow
-    /// and rasterised with cacheDisplay. `ImageRenderer` cannot draw the
-    /// AppKit-backed views SwiftUI uses on macOS - ScrollView, TextField, Menu
-    /// - and paints a placeholder where each would be, which is exactly the
-    /// part of the window worth looking at.
-    func draw<V: View>(_ view: V, size: CGSize, appearance: NSAppearance.Name, to file: String) {
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: appearance)
-        window.isReleasedWhenClosed = false
-        // AppKit's window appearance alone is not propagated into a new
-        // offscreen SwiftUI host on every macOS version. Pin the SwiftUI
-        // environment too, or both named snapshots can silently be dark.
-        let scheme: ColorScheme = appearance == .darkAqua ? .dark : .light
-        let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme))
-        host.sizingOptions = []
-        host.frame = NSRect(origin: .zero, size: size)
-        window.contentView = host
-        // Two passes of the run loop: SwiftUI lays out on the next turn, and
-        // lazy stacks fill on the one after.
-        for _ in 0..<3 {
-            host.layoutSubtreeIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        }
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        if let png = rep.representation(using: NSBitmapImageRep.FileType.png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
-        }
-        window.close()
-    }
-
-    if foldersOnly {
-        let rows = store.envelope?.worktrees ?? []
-        let linked = rows.filter { !$0.primary && !$0.isBase }
-        let parents = Set(linked.map { ($0.path as NSString).deletingLastPathComponent }).count
-        let height = CGFloat(220 + parents * 92 + linked.count * 47)
-        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            draw(FoldersView(store: store, scrolls: false).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 820, height: height), appearance: appearance, to: "\(name)-folders.png")
-            // Two safe folders and one with unsaved work ticked, for the bar.
-            let pick = Set(store.folderRows.filter { $0.folder?.verdict == "safe" }.prefix(2).map(\.path)
-                           + store.folderRows.filter { $0.folder?.verdict == "unsaved" }.prefix(1).map(\.path))
-            draw(FoldersView(store: store, scrolls: false, selected: pick).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 820, height: height + 60), appearance: appearance, to: "\(name)-folders-selected.png")
-            store.verdictFilter = "unsaved"
-            draw(FoldersView(store: store, scrolls: false).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 820, height: height), appearance: appearance, to: "\(name)-folders-unsaved.png")
-            store.verdictFilter = nil
-        }
-        return
-    }
-
-    // The default and the minimum. A layout that only looks right at its
-    // comfortable width is not done.
-    let lim = AppDelegate.limits(for: NSScreen.main, contentNeeds: 620)
-    let sizes = [("", lim.ideal), ("-min", lim.min)]
-    for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
-        NSApp.appearance = NSAppearance(named: appearance)
-        if mergeOnly {
-            let json = #"{"id":"demo/pr/42","number":42,"repo":"demo project","paths":["/demo/feature"],"occupiedKb":1258291,"blocked":false}"#
-            if let nudge = try? JSONDecoder().decode(MergeNudge.self, from: Data(json.utf8)) {
-                draw(VStack(spacing: 20) {
-                    MergeSpeechBanner(store: store, nudge: nudge)
-                    Text("Floating mascot message").font(.system(size: 12, weight: .medium))
-                    MergeSpeechBanner(store: store, nudge: nudge, compact: true)
-                        .frame(width: 320, height: 180)
-                }.padding(.vertical, 16).background(Color(nsColor: .windowBackgroundColor)),
-                size: CGSize(width: 630, height: 600), appearance: appearance,
-                to: "\(name)-merge.png")
-            }
-            continue
-        }
-        if signalsOnly {
-            draw(SignalSheet(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 770, height: 650), appearance: appearance,
-                 to: "\(name)-signals.png")
-            continue
-        }
-        if motionOnly {
-            draw(MotionSheet(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 730, height: 760), appearance: appearance,
-                 to: "\(name)-motion.png")
-            continue
-        }
-        if castOnly {
-            draw(CastSheet(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: CGFloat((store.mascot?.figures.count ?? 7) * 128 + 36), height: 180), appearance: appearance,
-                 to: "\(name)-cast.png")
-            continue
-        }
-        NSApp.appearance = NSAppearance(named: appearance)
-        if feedbackOnly {
-            draw(PixelCelebration(previewElapsed: 0.9).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 500, height: 300), appearance: appearance, to: "\(name)-celebration.png")
-            store.updates.loadSnapshotRelease(Data(#"{"tag_name":"v0.4.0","html_url":"https://github.com/samiesmilz/wt-manager/releases/tag/v0.4.0","draft":false,"prerelease":false}"#.utf8))
-            store.updates.showStatus = true
-            draw(UpdateBanner(store: store, updates: store.updates).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 640, height: 100), appearance: appearance, to: "\(name)-update.png")
-            continue
-        }
-        for (suffix, size) in sizes {
-            draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: size, appearance: appearance, to: "\(name)-folders\(suffix).png")
-            store.page = .locations
-            draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: size, appearance: appearance, to: "\(name)-locations\(suffix).png")
-            store.page = .mascots
-            draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: size, appearance: appearance, to: "\(name)-mascots\(suffix).png")
-            draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: size.width, height: 1500), appearance: appearance,
-                 to: "\(name)-mascots-tall\(suffix).png")
-            store.page = .folders
-            // One place picked in the sidebar: the page must show its folders.
-            if let place = store.locations.first(where: { $0.id != Store.elsewhere && $0.count == 2 }) {
-                store.locationFilter = place.id
-                draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                     size: size, appearance: appearance, to: "\(name)-location\(suffix).png")
-                store.verdictFilter = "unsaved"
-                draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                     size: size, appearance: appearance, to: "\(name)-location-unsaved\(suffix).png")
-                store.verdictFilter = nil
-                store.locationFilter = nil
-            }
-        }
-        draw(PixelCelebration(previewElapsed: 0.9).background(Color(nsColor: .windowBackgroundColor)),
-             size: CGSize(width: 500, height: 300), appearance: appearance, to: "\(name)-celebration.png")
-        draw(SettingsSheet(store: store).background(Color(nsColor: .windowBackgroundColor)),
-             size: CGSize(width: 525, height: 610), appearance: appearance,
-             to: "\(name)-settings.png")
-        // One row open, because the detail is most of what a row is for and
-        // the commit subjects in it are the whole point of the risk work.
-        if let risky = store.envelope?.worktrees
-            .filter({ $0.atRisk > 0 && !$0.soloLog.isEmpty && $0.status != "trunk" })
-            .max(by: { $0.atRisk < $1.atRisk }) {
-            // Filtered to it, so the open row is the first one rather than
-            // the ninth — a snapshot of a scroll view shows the top of it.
-            store.query = risky.branch ?? risky.repo
-            defer { store.query = "" }
-            draw(RootView(store: store, openRow: risky.path)
-                    .background(Color(nsColor: .windowBackgroundColor)),
-                 size: lim.ideal, appearance: appearance, to: "\(name)-risk.png")
-        }
-
-        // The first run, which is the one screen a new person is guaranteed to
-        // see and the one nobody who has used the tool ever sees again.
-        if let first = firstRunFixture() {
-            let blank = Store(mascot: AppDelegate.loadMascotForSnapshot())
-            blank.load(first)
-            for (suffix, size) in sizes {
-                draw(RootView(store: blank).background(Color(nsColor: .windowBackgroundColor)),
-                     size: size, appearance: appearance, to: "\(name)-first-run\(suffix).png")
-            }
-        }
-
-        // The cast, at the two sizes anything draws it: the header's 44pt and
-        // the menu bar's 22. A character that reads at one and smudges at the
-        // other is not a character this app can ship, and the only way that
-        // was ever checked before was by picking each one and looking.
-        draw(CastSheet(store: store).background(Color(nsColor: .windowBackgroundColor)),
-             size: CGSize(width: CGFloat((store.mascot?.figures.count ?? 7) * 128 + 36), height: 180), appearance: appearance,
-             to: "\(name)-cast.png")
-
-        // Every stage of the sheet, at the height that stage asks for. The
-        // sheet is where the only irreversible decisions in this app get
-        // made, so "I have never seen this state rendered" is not acceptable
-        // for any of them.
-        var failed = Store.samplePlan(.failed)
-        failed?.error = "Could not archive .env.local: permission denied. The worktree was kept. Check the backup folder permissions before reviewing again."
-        var changed = Store.samplePlan(.changed)
-        changed?.result = Store.decodePlanForSnapshot(#"{"kind":"reap","text":"The reviewed set changed. No worktrees were removed. Review the current files again.","paths":[],"plan":"changed","rc":3}"#)
-        var partial = Store.samplePlan(.done)
-        partial?.result = Store.decodePlanForSnapshot(#"{"kind":"reap","text":"removed web/feat-campaign-cards\nfailed mobile/fix-badge-bob: backup permission denied; checkout kept\n1 removed, 1 failed","paths":[],"plan":"partial","done":true,"removed":1,"failed":1,"rc":1,"freed_kb":1200000,"completed_paths":["/Users/me/worktrees/web/feat-campaign-cards"]}"#)
-        var refused = Store.samplePlan()
-        refused?.preview = Store.decodePlanForSnapshot(#"{"kind":"reap","text":"Kept in place: local changes","paths":[],"plan":"blocked","skipped":[{"path":"/Users/me/worktrees/web/feat-campaign-cards","repo":"web","name":"feat/campaign-cards","why":"Contains local changes that exist only in this checkout. Commit or preserve that work before removing it.","override":"--force"}]}"#)
-        var discard = Store.Plan(action: Store.Action(kind: .reap, paths: ["/Users/me/worktrees/mobile/fix-check-in"], discardChanges: true))
-        discard.stage = .reviewing
-        discard.preview = Store.decodePlanForSnapshot(#"{"kind":"reap","text":"saving 2 uncommitted changes before discarding","paths":["/Users/me/worktrees/mobile/fix-check-in"],"plan":"discard","count":1,"kb":44040192,"changes":{"/Users/me/worktrees/mobile/fix-check-in":["docs/decisions/deep-link-spec.md","docs/specs/navigation-header-spec.md"]},"changes_kept_in":"/Users/me/.local/share/wt-manager/kept","unknown":{"/Users/me/worktrees/mobile/fix-check-in":[".claude/review.local.md","generated/"]},"keeps_unknown":true,"kept_in":""}"#)
-        var anyway = Store.Plan(action: Store.Action(kind: .reap, paths: ["/Users/me/worktrees/web/feat-old-idea", "/Users/me/worktrees/web/spike"], folders: true, discardWork: true))
-        anyway.stage = .reviewing
-        anyway.preview = Store.decodePlanForSnapshot(#"{"kind":"reap","text":"","paths":["/Users/me/worktrees/web/feat-old-idea","/Users/me/worktrees/web/spike"],"plan":"anyway","count":2,"kb":1040000,"changes":{"/Users/me/worktrees/web/feat-old-idea":["src/app/page.tsx","notes.md"]},"commits":{"/Users/me/worktrees/web/feat-old-idea":"2 commits stay on branch feat/old-idea","/Users/me/worktrees/web/spike":"3 commits saved as a bundle"},"changes_kept_in":"/Users/me/.local/share/wt-manager/kept","dropped_unknown":{"/Users/me/worktrees/web/spike":["work/","recordings/"]}}"#)
-        var clean = Store.Plan(action: Store.Action(kind: .clean, paths: ["/Users/me/worktrees/web/feat-campaign-cards"]))
-        clean.stage = .done
-        clean.result = Store.decodePlanForSnapshot(#"{"kind":"clean","text":"Cleaned build output. The checkout and protected files were kept.","paths":[],"plan":"clean","done":true,"freed_kb":1200000,"completed_paths":["/Users/me/worktrees/web/feat-campaign-cards"]}"#)
-        let stages: [(String, Store.Plan?)] = [
-            ("sheet", Store.samplePlan()),
-            ("sheet-working", Store.samplePlan(.committing, progress: Engine.Progress(
-                line: "wt-progress 4 13 4 4 preserving web/feat-campaign-cards: 20 of 168 paths"[...]))),
-            ("sheet-safety", Store.samplePlan(.previewing, progress: Engine.Progress(
-                line: "wt-progress 4 13 3 3 checking safety of web/feat-campaign-cards"[...]))),
-            ("sheet-scanning", Store.samplePlan(.previewing)),
-            ("sheet-done", Store.samplePlan(.done)),
-            ("sheet-partial", partial), ("sheet-failed", failed), ("sheet-changed", changed),
-            ("sheet-refused", refused), ("sheet-clean-done", clean), ("sheet-discard", discard), ("sheet-anyway", anyway),
-        ]
-        for (file, plan) in stages {
-            guard let plan else { continue }
-            store.plan = plan
-            draw(PlanSheet(store: store, plan: plan).background(Color(nsColor: .windowBackgroundColor)),
-                 size: CGSize(width: 740, height: 680), appearance: appearance, to: "\(name)-\(file).png")
-            store.plan = nil
-        }
-        for (file, result) in [("completion", Store.samplePlan(.done)), ("completion-partial", partial)] {
-            store.completion = result
-            draw(RootView(store: store).background(Color(nsColor: .windowBackgroundColor)),
-                 size: lim.min, appearance: appearance, to: "\(name)-\(file)-min.png")
-        }
-        store.completion = nil
-
-    }
-    print("snapshots in \(dir)")
-}
-
-/// `--check-delete DIR PATH`: the app's own delete, end to end, on one real
-/// worktree, without a person at the window. It loads the envelope, previews
-/// the delete the Folders page would make, confirms it, and then checks what
-/// a person would see: the folder off the page the moment the engine says it
-/// went, the banner saying so, and the refresh after it agreeing. The page is
-/// drawn before, just after, and once the refresh lands.
-@MainActor
-func checkDelete(into dir: String, path: String) -> Int32 {
-    _ = NSApplication.shared
-    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    let store = Store(mascot: AppDelegate.loadMascotForSnapshot())
-    func wait(_ what: String, _ seconds: Double = 600, until done: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !done() && Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
-        if !done() { print("FAIL timed out: \(what)") }
-        return done()
-    }
-    func draw(_ file: String) {
-        let host = NSHostingView(rootView: FoldersView(store: store, scrolls: false)
-            .background(Color(nsColor: .windowBackgroundColor)))
-        host.frame = NSRect(x: 0, y: 0, width: 820, height: 1400)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = host
-        for _ in 0..<3 { host.layoutSubtreeIfNeeded(); RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
-        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?
-                .write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
-        }
-    }
-    var ok = true
-    func check(_ cond: Bool, _ what: String) { print((cond ? "ok   " : "FAIL ") + what); ok = ok && cond }
-
-    store.refresh(measureDisk: false)
-    guard wait("first refresh", until: { store.envelope != nil && !store.busy }) else { return 1 }
-    guard let row = store.folderRows.first(where: { $0.path == path }), let folder = row.folder else {
-        print("FAIL \(path) is not on the Folders page"); return 1
-    }
-    check(true, "on the page before: \(folder.verdict), \(folder.reason)")
-    let before = store.folderRows.count
-    draw("1-before.png")
-
-    let lossless = folder.verdict == "safe" || folder.verdict == "busy"
-    store.preview(Store.Action(kind: .reap, paths: [path], discardChanges: row.removalDiscards,
-                               folders: true, discardWork: !lossless))
-    guard wait("preview", until: { store.plan.map { $0.stage != .previewing } ?? false }) else { return 1 }
-    check(store.plan?.preview?.paths == [path], "preview names exactly this folder")
-
-    store.commit()
-    guard wait("delete", until: { store.plan.map { $0.stage != .committing } ?? false }) else { return 1 }
-    check(store.plan?.stage == .done, "delete finished (\(store.plan?.stage == .done ? "done" : store.plan?.error ?? "failed"))")
-    // Straight after: the engine's answer applied, before any refresh lands.
-    check(!store.folderRows.contains { $0.path == path }, "gone from the page at once")
-    check(store.folderRows.count == before - 1, "page count \(before) → \(store.folderRows.count)")
-    check(store.completion?.result?.completedPaths == [path], "banner reports it: \(store.completion?.result?.removed ?? 0) deleted")
-    check(!FileManager.default.fileExists(atPath: path), "folder gone from disk")
-    draw("2-just-after.png")
-
-    _ = wait("refresh after the delete", until: { !store.busy })
-    check(!store.folderRows.contains { $0.path == path }, "still gone after the refresh")
-    check(store.folderRows.count == before - 1, "refresh agrees: \(store.folderRows.count) folders")
-    draw("3-after-refresh.png")
-    print(ok ? "PASS" : "FAILED")
-    return ok ? 0 : 1
-}
-
-/// `--snapshot-show DIR ENVELOPE PATH`: the window after another page asks to
-/// show one worktree, the way the Folders arrow and the at-risk rows do.
-@MainActor
-func snapshotShow(into dir: String, envelopePath: String, path: String) {
-    _ = NSApplication.shared
-    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    let store = Store(mascot: AppDelegate.loadMascotForSnapshot())
-    guard let data = FileManager.default.contents(atPath: envelopePath),
-          let env = try? JSONDecoder().decode(Envelope.self, from: data),
-          let w = env.worktrees.first(where: { $0.path == path }) else { print("no such worktree"); return }
-    store.load(env)
-    store.show(w)
-    let size = CGSize(width: 1100, height: 760)
-    let host = NSHostingView(rootView: RootView(store: store).environment(\.colorScheme, .light))
-    host.sizingOptions = []
-    host.frame = NSRect(origin: .zero, size: size)
-    let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    window.appearance = NSAppearance(named: .aqua)
-    window.contentView = host
-    for _ in 0..<6 { host.layoutSubtreeIfNeeded(); RunLoop.current.run(until: Date().addingTimeInterval(0.08)) }
-    if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-        host.cacheDisplay(in: host.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?
-            .write(to: URL(fileURLWithPath: dir).appendingPathComponent("show.png"))
-    }
-    print("query=\(store.query) focus=\(store.focusPath ?? "-")")
-}
-
 // Top-level code already runs on the main thread; Swift 6 just needs telling.
-MainActor.assumeIsolated {
-    let args = CommandLine.arguments
-    if let i = args.firstIndex(of: "--snapshot-feedback"), i + 1 < args.count {
-        snapshot(into: args[i + 1], envelopePath: nil, feedbackOnly: true)
-        exit(0)
-    }
-    if let i = args.firstIndex(of: "--snapshot-merge"), i + 1 < args.count {
-        snapshot(into: args[i + 1], envelopePath: i + 2 < args.count ? args[i + 2] : nil, mergeOnly: true)
-        exit(0)
-    }
-    if let i = args.firstIndex(of: "--snapshot-signals"), i + 1 < args.count {
-        snapshot(into: args[i + 1], envelopePath: nil, signalsOnly: true)
-        return
-    }
-    if let i = args.firstIndex(of: "--snapshot-motion"), i + 1 < args.count {
-        snapshot(into: args[i + 1], envelopePath: nil, motionOnly: true)
-        return
-    }
-    if let i = args.firstIndex(of: "--snapshot-balloon"), i + 1 < args.count {
-        _ = NSApplication.shared
-        if let m = AppDelegate.loadMascotForSnapshot() { FloatingMascot.snapshotBalloons(mascot: m, into: args[i + 1]) }
-        exit(0)
-    }
-    if let i = args.firstIndex(of: "--snapshot-show"), i + 3 < args.count {
-        snapshotShow(into: args[i + 1], envelopePath: args[i + 2], path: args[i + 3])
-        exit(0)
-    }
-    if let i = args.firstIndex(of: "--check-delete"), i + 2 < args.count {
-        exit(checkDelete(into: args[i + 1], path: args[i + 2]))
-    }
-    if let i = args.firstIndex(of: "--snapshot-folders"), i + 2 < args.count {
-        snapshot(into: args[i + 1], envelopePath: args[i + 2], foldersOnly: true)
-        exit(0)
-    }
-    if let i = args.firstIndex(of: "--snapshot-cast"), i + 1 < args.count {
-        snapshot(into: args[i + 1], envelopePath: nil, castOnly: true)
-        exit(0)
-    }
-    if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
-        _ = NSApplication.shared
-        snapshot(into: args[i + 1], envelopePath: i + 2 < args.count ? args[i + 2] : nil)
-        exit(0)
-    }
-    start()
-}
-
-
-/// Every figure side by side, for the snapshot.
-/// The unconfigured envelope, as the engine emits it, so the first-run screen
-/// can be seen without wiping anybody's config to get there.
-private func firstRunFixture() -> Envelope? {
-    let home = NSHomeDirectory()
-    let json = """
-    {"counts":{},"reclaim_kb":0,"total_kb":0,"measured_disk":false,
-     "notices":[],"insights":[],"worktrees":[],"unconfigured":true,
-     "headline":"Tell me where your repos are",
-     "config_path":"~/.config/wt-manager/config.json",
-     "candidates":[{"root":"\(home)/dev","repos":27},
-                   {"root":"\(home)/Developer","repos":4}],
-     "face":{"mood":"calm","meaning":"nothing needs you","eyes":"open",
-             "tint":"#3fb27f","tint_name":"good","bob":[0,0,1,1],"gauge":0,"mark":""}}
-    """
-    do { return try JSONDecoder().decode(Envelope.self, from: Data(json.utf8)) }
-    catch { print("first-run fixture: \(error)"); return nil }
-}
-
-private struct CastSheet: View {
-    @ObservedObject var store: Store
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ForEach([CGFloat(64), CGFloat(22)], id: \.self) { size in
-                HStack(alignment: .bottom, spacing: 18) {
-                    // Shown when there is one, so the state exists in the
-                    // snapshot at all: every other way of seeing it involves
-                    // a file picker.
-                    if OwnFace.exists, let own = OwnFace.image(
-                        fitting: size,
-                        tint: store.face.flatMap { Ink.color($0.tint) } ?? .systemGreen) {
-                        VStack(spacing: 4) {
-                            Image(nsImage: own).interpolation(.none)
-                                .resizable().aspectRatio(contentMode: .fit)
-                                .frame(height: size)
-                            if size > 30 {
-                                Text("Yours").font(.system(size: 10))
-                                Text("outline").font(.system(size: 8.5))
-                                    .foregroundStyle(Palette.muted)
-                            }
-                        }
-                    }
-                    ForEach(store.mascot?.figures ?? []) { f in
-                        VStack(spacing: 4) {
-                            if let image = store.mascot?.image(
-                                figure: f.id, gauge: 2, eyes: "open", frame: 0,
-                                skin: Mascot.drawnCoats[f.id] ?? store.skin,
-                                tint: store.face?.tint ?? "#3fb27f",
-                                fitting: size, detailed: size > 30, showSignal: size > 30) {
-                                Image(nsImage: image).interpolation(.none)
-                            }
-                            if size > 30 {
-                                Text(f.name).font(.system(size: 10))
-                                Text(f.tell).font(.system(size: 8.5))
-                                    .foregroundStyle(Palette.muted)
-                            }
-                        }.frame(width: 110)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .padding(18)
-    }
-}
-
-
-/// All gesture frames side by side, so shape changes can be reviewed as art.
-private struct MotionSheet: View {
-    @ObservedObject var store: Store
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Individual idle gestures · 8 frames").font(.system(size: 14, weight: .semibold))
-            ForEach((store.mascot?.figures ?? []).filter { !["cat", "crab"].contains($0.id) }) { figure in
-                HStack(spacing: 14) {
-                    Text(figure.name).font(.system(size: 12, weight: .medium)).frame(width: 64, alignment: .leading)
-                    ForEach(0..<8, id: \.self) { frame in
-                        VStack(spacing: 5) {
-                            if let image = store.mascot?.image(figure: figure.id, gauge: 0, eyes: "open", frame: frame,
-                                skin: Mascot.drawnCoats[figure.id] ?? "acorn",
-                                tint: "#3fb27f", fitting: 69, mood: "proud", detailed: true) {
-                                Image(nsImage: image).interpolation(.none)
-                            }
-                            Text("\(frame + 1)").font(.system(size: 9)).foregroundStyle(.secondary)
-                        }.frame(width: 66)
-                    }
-                }
-            }
-        }.padding(18)
-    }
-}
-
-
-/// Real 22pt menu-bar images, across every character and state.
-private struct SignalSheet: View {
-    @ObservedObject var store: Store
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Menu-bar status · real 22pt size").font(.system(size: 15, weight: .semibold))
-            HStack(spacing: 10) {
-                Color.clear.frame(width: 72, height: 10)
-                ForEach(MascotSignal.moods, id: \.self) { mood in Text(mood).font(.system(size: 10)).frame(width: 70) }
-            }
-            ForEach(store.mascot?.figures ?? []) { figure in
-                HStack(spacing: 10) {
-                    Text(figure.name).font(.system(size: 12, weight: .medium)).frame(width: 72, alignment: .leading)
-                    ForEach(MascotSignal.moods, id: \.self) { mood in
-                        let eyes = ["lost": "squint", "working": "shut", "alarmed": "wide", "nudging": "glance", "burdened": "squint", "calm": "open", "proud": "open", "asleep": "shut"][mood] ?? "open"
-                        if let image = store.mascot?.image(figure: figure.id, gauge: 0, eyes: eyes, frame: 0,
-                            skin: Mascot.drawnCoats[figure.id] ?? "acorn",
-                            tint: MascotSignal.colors[mood] ?? "#8b93a1", fitting: 22, mood: mood) {
-                            Image(nsImage: image).interpolation(.none).frame(width: 70, height: 34)
-                        }
-                    }
-                }
-            }
-        }.padding(20)
-    }
-}
+MainActor.assumeIsolated { start() }

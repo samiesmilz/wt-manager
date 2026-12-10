@@ -16,8 +16,15 @@ final class Engine {
 
     private let queue = DispatchQueue(label: "wtmanager.engine", qos: .utility)
     private let child = EngineChild()
-    func shutdown() { child.shutdown() }
-    private(set) var lastReclaimKb: Int = 0
+    /// A second channel, used only for what is running right now. The first
+    /// is serial on purpose and can be held for two minutes by a disk pass;
+    /// "is my server up" asked behind that is answered about a different
+    /// minute. Nothing on this one is slow, and nothing on it deletes files.
+    private let liveQueue = DispatchQueue(label: "wtmanager.engine.live", qos: .userInitiated)
+    private let liveChild = EngineChild()
+    func shutdown() { child.shutdown(); liveChild.shutdown() }
+    /// Accessed exclusively on `queue`.
+    private var lastReclaimKb: Int = 0
 
     /// Login items have a small PATH. Pick an absolute interpreter shared by
     /// both the refresh and action paths, including Apple Silicon and Intel
@@ -29,12 +36,24 @@ final class Engine {
             .map { URL(fileURLWithPath: $0) }
     }
 
+    private static func processEnvironment(includeSbin: Bool = false) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+            + (includeSbin ? ["/usr/sbin"] : [])
+        let existing = (env["PATH"] ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
+        env["PATH"] = (extra + existing).joined(separator: ":")
+        return env
+    }
+
     /// Tell the engine what a delete just changed, so the next counts-only
     /// pass carries the new figure forward instead of the one from before it.
     /// Without this, freeing 65G leaves "250G rebuildable" on the header until
     /// the hourly measure, and the app looks like it did not do the thing it
     /// just reported doing.
-    func noteReclaim(_ kb: Int) { lastReclaimKb = max(kb, 0) }
+    func noteReclaim(_ kb: Int) {
+        let value = max(kb, 0)
+        queue.async { self.lastReclaimKb = value }
+    }
 
     var scriptURL: URL? {
         if let res = Bundle.main.resourceURL {
@@ -79,17 +98,17 @@ final class Engine {
         // A login-item process inherits a minimal PATH, and the engine shells
         // out to git and gh. Without this it reports an empty machine and looks
         // like nothing is in flight, which is the most misleading answer it has.
-        var env = ProcessInfo.processInfo.environment
-        let extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-        env["PATH"] = (extra + [env["PATH"] ?? ""]).joined(separator: ":")
-        task.environment = env
+        task.environment = Self.processEnvironment()
         let out = Pipe(), err = Pipe()
         task.standardOutput = out
         task.standardError = err
         do { try child.launch(task) } catch { return .failure(error) }
         defer { child.finished() }
-        let (data, errData) = Self.drain(out, err, progress: progress)
-        task.waitUntilExit()
+        let timeout: TimeInterval = measureDisk ? 900 : 180
+        let (data, errData, timedOut) = Self.drain(task, out, err, timeout: timeout, progress: progress)
+        if timedOut {
+            return .failure(Err("wt-manager timed out after \(Int(timeout))s"))
+        }
         guard task.terminationStatus == 0, !data.isEmpty else {
             let msg = String(data: errData, encoding: .utf8) ?? "no output"
             return .failure(Err("wt-manager exited \(task.terminationStatus): \(msg.prefix(200))"))
@@ -127,10 +146,7 @@ final class Engine {
             // lines of progress it never wanted.
             task.arguments = [script.path, "--color=never"]
                 + (progress == nil ? [] : ["--progress"]) + args
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = (["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-                + [env["PATH"] ?? ""]).joined(separator: ":")
-            task.environment = env
+            task.environment = Self.processEnvironment()
             let out = Pipe(), err = Pipe()
             task.standardOutput = out
             task.standardError = err
@@ -139,12 +155,13 @@ final class Engine {
                 return
             }
             defer { self.child.finished() }
-            let (data, errData) = Self.drain(out, err, progress: progress)
-            task.waitUntilExit()
+            let (data, errData, timedOut) = Self.drain(task, out, err, timeout: 600, progress: progress)
             let text = String(data: data, encoding: .utf8) ?? ""
             let errText = String(data: errData, encoding: .utf8) ?? ""
             DispatchQueue.main.async {
-                if task.terminationStatus == 0 {
+                if timedOut {
+                    completion(.failure(Err("The command timed out.")))
+                } else if task.terminationStatus == 0 {
                     completion(.success(text.isEmpty ? errText : text))
                 } else {
                     // Both streams: a refused plan prints its JSON to stdout
@@ -156,14 +173,59 @@ final class Engine {
         }
     }
 
+    /// Runs `ports` or `stop` and hands back what it printed, whatever it
+    /// exited with: a refusal is an answer, written as JSON with exit 1.
+    func live(_ args: [String], completion: @escaping (Result<Data, Error>) -> Void) {
+        liveQueue.async {
+            guard let script = self.scriptURL, let python = self.pythonURL else {
+                DispatchQueue.main.async { completion(.failure(Err("The engine or Python 3 could not be found."))) }
+                return
+            }
+            let task = Process()
+            task.executableURL = python
+            task.arguments = [script.path, "--color=never"] + args
+            task.environment = Self.processEnvironment(includeSbin: true)
+            let out = Pipe(), err = Pipe()
+            task.standardOutput = out
+            task.standardError = err
+            do { try self.liveChild.launch(task) } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            defer { self.liveChild.finished() }
+            let (data, errData, timedOut) = Self.drain(task, out, err, timeout: 25)
+            DispatchQueue.main.async {
+                if timedOut {
+                    completion(.failure(Err("Timed out checking running processes.")))
+                } else if data.isEmpty {
+                    let msg = String(data: errData, encoding: .utf8) ?? ""
+                    completion(.failure(Err(msg.isEmpty ? "exited \(task.terminationStatus)" : String(msg.suffix(300)))))
+                } else {
+                    completion(.success(data))
+                }
+            }
+        }
+    }
 
-    /// Drains both pipes at once. Reading stdout to its end and only then
-    /// stderr deadlocks the moment stderr fills its 64K buffer: the child blocks
-    /// writing stderr, we block reading stdout, and neither moves. A spinner
-    /// never gets that far, a traceback does.
-    private static func drain(_ out: Pipe, _ err: Pipe,
-                              progress: ((Progress) -> Void)? = nil) -> (Data, Data) {
+
+    /// Drains both pipes at once with a wall-clock timeout so a wedged child
+    /// can never hold the serial queue indefinitely. Reading stdout to its end
+    /// and only then stderr deadlocks the moment stderr fills its 64K buffer.
+    private static func drain(_ task: Process, _ out: Pipe, _ err: Pipe,
+                              timeout: TimeInterval,
+                              progress: ((Progress) -> Void)? = nil) -> (Data, Data, Bool) {
+        let lock = NSLock()
+        var timedOut = false
         var errData = Data()
+        let killer = DispatchWorkItem {
+            guard task.isRunning else { return }
+            lock.lock(); timedOut = true; lock.unlock()
+            task.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: killer)
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global(qos: .utility).async {
@@ -171,11 +233,12 @@ final class Engine {
             // while it is still progress. Everything still accumulates: a
             // traceback on this stream is the whole of the error message.
             let handle = err.fileHandleForReading
+            var collected = Data()
             var pending = Data()
             while true {
                 let chunk = handle.availableData
                 if chunk.isEmpty { break }
-                errData.append(chunk)
+                collected.append(chunk)
                 guard let progress else { continue }
                 pending.append(chunk)
                 while let nl = pending.firstIndex(of: 0x0a) {
@@ -186,11 +249,18 @@ final class Engine {
                     }
                 }
             }
+            lock.lock(); errData = collected; lock.unlock()
             group.leave()
         }
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         group.wait()
-        return (outData, errData)
+        task.waitUntilExit()
+        killer.cancel()
+        lock.lock()
+        let didTimeout = timedOut
+        let finalErr = errData
+        lock.unlock()
+        return (outData, finalErr, didTimeout)
     }
 
     struct Err: LocalizedError {

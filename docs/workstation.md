@@ -1,0 +1,297 @@
+# The workstation — vision
+
+Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
+(2026-12); M2 onward is not built. A clickable mockup of the Inbox and Task focus lives in
+[`design/workstation-mockup.html`](design/workstation-mockup.html).
+
+## The shift in one paragraph
+
+wt-manager today answers *"which of these folders can go?"* — it meets a worktree at the end of
+its life. The workstation meets it at the start and stays for the whole of it. The unit stops being
+a **folder** and becomes a **task**: one piece of work with a branch, a worktree, the processes
+running in it, the agents working in it, its pull request, its checks and its reviews. You start a
+task in one keystroke, watch every task at once, step into whichever needs you, and when it is
+done the safety engine you already have takes it apart without losing anything.
+
+The thing it replaces is not another app. It is the twelve terminal tabs, three browser tabs of
+GitHub, the `lsof -i :3000`, the "which worktree was that agent in?", and the Finder sweep at the
+start of every sprint.
+
+## Who it is for, and the day it has to survive
+
+A developer running **several streams of work in parallel**, a good share of them driven by coding
+agents (Claude Code, Codex), across a handful of repos, with colleagues' PRs to review in between.
+
+A day the workstation must make calm:
+
+1. 09:00 — four agents ran overnight. Two finished, one is waiting on a question, one died.
+   Three colleagues requested reviews. One of your PRs went red. A PR merged.
+2. You answer the agent's question without hunting for its terminal.
+3. You start a review of PR #812: a checkout appears, dependencies install, the env file is
+   linked, a dev server comes up on a port nobody else holds, the diff is open.
+4. You submit the review. The checkout is marked "review done" and offered for cleanup.
+5. You start a new feature from an issue, hand it to an agent with a brief, and leave.
+6. 17:00 — `⌘K → "what's running"`: eleven processes, two stale servers from yesterday, stopped.
+7. Friday — "Delete 9 safe", 40 GB back, nothing lost.
+
+Every step above is something you do today by hand, in four tools, with your memory as the index.
+
+## Principles
+
+These are the existing project's principles, carried forward. They are not up for change.
+
+1. **The engine owns the truth; every surface renders it.** One implementation of every rule
+   (verdict, mood, safety). The app, the CLI, the menu bar and any future web view are clients.
+2. **Nothing destructive without a reviewed plan.** Preview → plan hash → confirm, for deletes,
+   stops, resets and force-pushes alike. Agents get the same gate as humans.
+3. **Never "safe" without proof.** Missing data is *unknown*, and unknown is never safe. (This is
+   why the audit fixes come first — see the build order.)
+4. **Local-first, no account.** Your `gh` session, your git, your machine. No hosted service, no
+   telemetry. Network only through tools you already authenticated.
+5. **Process ownership outlives the window.** Closing the app must never kill an agent or a server.
+6. **Keyboard-first, CLI-complete.** Every action in the window has a command; every command is
+   scriptable with `--json`. The window is the fastest way to *see*; the CLI is the fastest way to
+   *do*, and agents use it too.
+7. **Calm by default.** One inbox, ranked. Notifications only for things that need *you*.
+
+## The model: a Task
+
+```
+Task
+├── id, title, kind: feature | review | fix | spike
+├── repo, base, branch, worktree path          ← exists today (Worktree)
+├── source: issue URL | PR URL | branch | blank
+├── processes[]   dev servers, watchers, tests ← partly exists (ports/stop)
+├── sessions[]    agent runs: tool, state, last message, started, cost
+├── pr            number, state, checks, reviews, review requests ← partly exists (PR)
+├── env           which env files linked/copied, port lease
+├── timeline[]    events: created, pushed, agent asked, CI failed, reviewed, merged
+└── verdict       the existing folder verdict, extended (review done, unknown)
+```
+
+A task is *derived* wherever it can be (a worktree you made by hand is still a task) and *recorded*
+only for what cannot be derived (its source, its sessions, its timeline). A task without a
+worktree is fine — a review you have not started yet lives in the inbox as a task-to-be.
+
+## Surfaces
+
+### 1. Inbox — "what needs me", ranked
+
+One list across every repo and every agent, highest first:
+
+| Rank | Item | Source |
+|---|---|---|
+| 1 | Agent waiting for input | agent hook |
+| 2 | Agent crashed / exited non-zero | supervisor |
+| 3 | Your PR: a check failing that is *yours* (`distinct_failing`), changes requested, conflict | `gh` + engine |
+| 4 | Review requested of you; "pushed since your review" and "re-requested" come back here | `gh` + engine `review_verdict` |
+| 5 | Agent finished — diff ready to look at | agent hook |
+| 6 | Can go: verdict `safe` (merged, reviewed, on GitHub) and leftovers (`residue`, `unlinked`) | engine verdict, `leftovers` |
+| 7 | Couldn't check: PR state unknown (rate limit, SAML, cap) — shown, never called safe | engine `pr_unknown` |
+| 8 | Stale: server up for 2 days, worktree untouched for 3 weeks | supervisor / engine |
+
+A check that also fails on the base branch (`endemic`) is shown on the task, greyed, and never
+puts the task in "Broken" — the engine already separates the two.
+
+Every item has one primary action (Answer, Open diff, Start review, Clean up) and `⌘↩` does it.
+The menu-bar mascot's count and mood become the inbox's count and top rank.
+
+### 2. Start — one keystroke from intent to a working checkout
+
+`⌘N` or `ws task new <issue|PR|branch|"title">`:
+
+1. Fetch, create branch (or check out the PR head, detached-safe), create the worktree in the
+   repo's configured location.
+2. **Bootstrap**: link or copy env files from the main checkout (names shown, values never read —
+   the existing env-presence check), run the repo's install step (`.wt/bootstrap` script, else
+   detected: `pnpm install`, `bun install`, `uv sync`, `swift package resolve`), lease a port.
+3. Optionally launch: a dev server, an agent with a brief, an editor.
+4. The task appears in the list, live.
+
+Per-repo recipes live in a small committed file (`.wt.toml`): bootstrap command, dev command,
+port range, which env files to link, which folders are rebuildable. Absent = detected defaults.
+
+### 3. Focus — the task view
+
+The main window becomes three panes:
+
+```
+┌──────────────┬─────────────────────────────────────────────────┬──────────────┐
+│ TASKS        │  feat/checkout-v2 · acme/web · PR #431 ● checks  │ INSPECTOR    │
+│              │ ┌Terminal┬Agent┬Diff┬Checks┬Servers┬Timeline┐    │              │
+│ ▸ Inbox (5)  │ │                                          │    │ branch       │
+│ ● checkout   │ │  live terminal / agent transcript /      │    │ base  main↓3 │
+│ ◐ review 812 │ │  diff vs base / CI log / server log      │    │ PR    #431   │
+│ ? onboarding │ │                                          │    │ ports :3001  │
+│ ✓ fix-login  │ │                                          │    │ env   ✓ .env │
+│              │ └──────────────────────────────────────────┘    │ disk  1.2 GB │
+│ Running (4)  │  ⌘K command · ⌘J switch task · ⌘. stop · ⌘⇧R    │ verdict      │
+│ Clean up (9) │                                                 │  in progress │
+└──────────────┴─────────────────────────────────────────────────┴──────────────┘
+```
+
+- **Terminal** — real terminals attached to the task's sessions (see Architecture). Many per task.
+- **Agent** — the agent's state (working / waiting / done / failed), its last message, a reply box
+  that goes straight to its stdin, elapsed time and cost when the tool reports it. Diff-so-far.
+- **Diff** — working tree and commits vs base, file tree, staged/unstaged, "open in editor".
+  Read-mostly; staging and committing stay one keystroke away in the terminal or editor.
+- **Checks** — CI runs for the head commit, failing job log tail, re-run.
+- **Servers** — today's Running page scoped to the task, with logs and a port. Design compare lives
+  here.
+- **Timeline** — everything that happened to the task, so "what did the agent do at 3am" has an
+  answer.
+
+The existing Folders, Locations, Kept files and Mascots pages stay, under **Clean up** and
+**Settings**. They are the end of a task's life, not the front door.
+
+### 4. Review — a lifecycle, not a checkout
+
+Start review → checkout at PR head (detached or tracking, matched by commit, not name) → bootstrap
+→ diff + server open → you submit on GitHub (or from the app via `gh pr review`) → the engine sees
+your review on the head commit → task reads **review done** → offered for cleanup. A new push or a
+re-request moves it back to the inbox with "pushed since your review". This shipped as M1: the
+engine's verdicts are `safe · you reviewed PR #N · nothing of yours here`, `busy · pushed since your
+review of PR #N` and `busy · re-requested on PR #N`. A review folder with stray local edits (a
+lockfile the dev server rewrote) is still `safe`, with "N edits saved first": they go to a rescue
+ref before the folder does. The workstation renders these strings; it does not re-derive them.
+
+### 5. Land — push to merged without leaving
+
+Push (existing confirm), open PR with title/body from the task (and a draft from the agent's
+summary), watch checks, see review state, merge when green if the repo allows. Then the merged-PR
+moment (already built) and the cleanup offer.
+
+### 6. Command palette and CLI
+
+`⌘K` everywhere: fuzzy over tasks, actions and repos ("stop 3001", "review 812", "clean safe").
+The CLI grows a `task` noun with the same verbs:
+
+```
+ws task new <issue|pr|branch|title> [--agent claude --brief "..."] [--serve]
+ws task ls [--json]            ws task open <id>        ws task log <id>
+ws inbox [--json]              ws run <id> -- <cmd>     ws attach <id> [session]
+ws review <pr>                 ws land <id>             ws done <id>   # → reap --folders --path <it>
+```
+
+`ws done` names its folder on purpose: the engine refuses `reap --folders` without `--path`,
+because a folder sweep reaches unfinished work. "Clean up 9 safe" in the window is nine named
+paths in one reviewed plan, not a sweep.
+
+Agents get the CLI too: an agent can `ws run` a server and read its port instead of guessing 3000.
+
+## What the engine already gives the workstation
+
+Read from the code on `review-aware-verdicts` (2026-12-10). The workstation is mostly a new way to
+*see* these, plus the start/supervise/land verbs the engine does not have yet.
+
+| Engine today | Where it shows up in the workstation |
+|---|---|
+| Five folder verdicts: `agent`, `unsaved`, `kept`, `busy`, `safe`, each with a one-line reason (`_folder_verdict`) | The inspector's Verdict card and every "Can go" row use these words and reasons verbatim |
+| Review lifecycle: `review_done`, `viewer_review_state`, pushed-since, re-requested; PRs matched by head commit and upstream | Review tasks, "Back to you" inbox rows, the cleanup offer after a review |
+| `pr_unknown`: failed, rate-limited or capped PR data is `busy` with its reason | Inbox group "Couldn't check" — honest, never folded into "safe" |
+| `distinct_failing` vs `endemic` checks | "Broken" counts only yours; base-branch failures are shown greyed on the task |
+| `ports` / `stop` with pid + start-time + command identity, restart chains, agents refused | Servers tab, Running, `⌘.` stop |
+| `leftovers`: `unlinked` checkouts, `residue` (build output only), checked again by `prune --residue` | Sidebar "Leftovers", a "Can go" row |
+| Post-removal disk check: what a dev server wrote back is finished off, anything else is named | The cleanup result says what is really gone |
+| `generated` files (husky `_`, generator headers, `.tsbuildinfo`) are not kept; env files compared setting by setting across every live checkout | Fewer, truer "kept files"; Start can link env files knowing which differ |
+| `disk`: simulators, Xcode, build and app caches outside worktrees, each with how its own tool cleans it; deletes nothing | Sidebar "Disk · outside worktrees" page with "Copy command", never a delete button |
+| `in_use`, `created`, `head_moved`, agent locks | Task freshness, "Agent running", why a fresh task is never offered for cleanup |
+
+What it does not have yet, and the workstation adds: a task record (source, sessions, timeline),
+agent session state from hooks, process supervision that outlives the app, port leases,
+bootstrap recipes, and the land verbs.
+
+## Architecture
+
+```
+            ┌───────── clients ─────────┐
+  SwiftUI window · menu bar · CLI · (later) web/mobile view
+            └────────────┬──────────────┘
+                 JSON-RPC + event stream over a Unix socket
+                         │
+   ┌─────────────── wt daemon (launchd agent) ───────────────┐
+   │ task store (SQLite)   event bus   scheduler / refresh    │
+   │ engine (today's wtmanager.py rules: verdicts, safety)    │
+   │ supervisor: tmux server per user — sessions own procs    │
+   │ sources: git · gh · agent hooks · lsof/ps · fs watch     │
+   └──────────────────────────────────────────────────────────┘
+```
+
+Decisions this proposes, each with its reason:
+
+- **A daemon, not a CLI-per-refresh.** Today the app shells out to the engine and polls. A
+  workstation has state that must persist and events that must arrive in seconds (an agent asking a
+  question). A launchd agent owns the store and pushes events; the CLI still works standalone when
+  the daemon is down (read-only, degraded), so nothing regresses.
+- **SQLite for what cannot be derived** (sources, sessions, timeline, port leases, seen-events).
+  Stdlib `sqlite3`, one file under `~/.local/share/wt-manager/`. Git stays the source of truth for
+  everything git knows.
+- **tmux as the process substrate.** Every terminal, agent and server a task runs lives in a tmux
+  session named for the task. That gives principle 5 for free: quit the app, reboot the UI, attach
+  from iTerm or SSH — the work is still there. The app's terminal pane is a terminal emulator view
+  attached to that session. (Alternative: the daemon owns PTYs directly. More code, no external
+  dependency, and nothing survives a daemon crash. tmux wins on robustness.)
+- **Agent state from hooks, never from scraping.** Claude Code's `Notification`/`Stop` hooks and
+  Codex's `notify` call `ws hook <event>`, which posts to the socket with the session id and cwd.
+  That is a precise "waiting for input" signal. Terminal-output heuristics are the fallback only.
+- **Engine stays Python, stays stdlib.** The rules already live there with 237 tests. The daemon is
+  that engine with a socket loop. The app stays SwiftUI. One new Swift dependency is likely
+  (a terminal emulator view such as SwiftTerm); that is an explicit decision below.
+- **Envelope discipline continues.** Every field decodes with a default; an older app beside a newer
+  daemon shows less, never fails.
+
+## Safety model, extended
+
+| Action | Gate |
+|---|---|
+| Delete worktree / folder | existing preview → plan hash → confirm, unchanged |
+| Stop process | existing identity re-check (pid + start + command); agent sessions refused unless asked by name |
+| Kill agent session | confirm naming the session and its uncommitted work |
+| Discard changes / force push | preview the lost commits/files, then confirm |
+| Agent-initiated destructive verb via CLI | same plan/confirm; the confirm goes to *your* inbox, never auto-approved |
+| Anything with unknown inputs (PR state failed to load, base unresolved) | treated as busy/blocked, said so — already true in the engine (`pr_unknown`, unresolved base) |
+| Leftover build output | `prune --residue` re-checks before deleting; only unmistakable output (node_modules, .next, cache tags), never `dist` or `output` |
+| Machine caches outside worktrees | shown with their own tool's clean command; the workstation never deletes them |
+
+Tokens stay in memory (today's rule). Env files: names only, never values, never copied anywhere
+except the worktree that needs them.
+
+## Build order
+
+Each milestone ships on its own and is useful on its own.
+
+| # | Milestone | Why this order | Done when |
+|---|---|---|---|
+| M0 | **Truthful verdicts** — handoff Part A (8 "safe without proof" fixes) | The workstation creates and destroys far more worktrees; the base must not lie | each fix has a failing-then-passing test; `make check` + `python3 -m unittest` green |
+| M1 | **Review lifecycle** — handoff Part B (match by upstream/commit, review-done verdict, nudge) | First task-shaped feature, entirely on existing plumbing | acceptance in the handoff |
+| M2 | **Daemon + task store + events** | Everything after needs live state | app gets events over the socket; CLI works with the daemon off |
+| M3 | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
+| M4 | **Supervisor + terminals** (tmux, terminal pane, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
+| M5 | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
+| M6 | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
+| M7 | **The three-pane window + ⌘K** | Built last on stable data, not first on guesses | daily use for a week without opening GitHub for routine checks |
+
+M0 and M1 are done: commit `956e51e` ("Safety fixes, review-aware verdicts…") and the follow-up
+accuracy pass merged as samiesmilz/wt-manager#1.
+
+## Open decisions
+
+1. **Name — chosen 2026-12-10: _work-station_, short name `ws`** (briefly _w-station_ earlier
+   the same day). The wordmark follows the app's "wt-manager" mark: 15pt bold monospace, `work-`
+   in rust, `station` in ink, top of the sidebar. `ws` is the CLI and the menu-bar title. The
+   rename lands now, as its own commit before M2 code. Still open: whether `wt-manager` stays as
+   an alias for existing installs.
+2. **tmux as a dependency** (recommended) vs the daemon owning PTYs.
+3. **A terminal emulator dependency in the app** (e.g. SwiftTerm), or "Open in Ghostty/iTerm"
+   only for M4 and embed later.
+4. **Inbox sources beyond GitHub** (issue trackers like Asana/Linear): now, later, or never. The
+   architecture treats them as pluggable sources; none is needed for M0–M6.
+5. **Scope of agent control**: observe + reply only (recommended for v1), or also launch with
+   briefs, queue, and cap concurrent agents/cost.
+
+## Not doing
+
+- A code editor. The editor you use stays your editor; the workstation opens it at the right place.
+- A hosted backend, team features or sync. Local-first; a teammate's view is GitHub.
+- Replacing git porcelain. Commit, rebase and stage stay in the terminal and editor.
+- Auto-deleting anything, ever. Merged and reviewed checkouts are *offered*.

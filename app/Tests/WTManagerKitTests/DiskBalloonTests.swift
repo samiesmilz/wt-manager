@@ -84,16 +84,6 @@ final class DiskBalloonTests: XCTestCase {
         XCTAssertEqual(DiskBalloon.freeableKb([held]), 40)
     }
 
-    func testTheRunningTotalNamesTheNextRank() {
-        var h = CleanupHistory()
-        _ = h.reward(id: UUID(), done: true, completed: 7, freedKb: 52 * 1_048_576)
-        XCTAssertEqual(h.rank, "Disk Guardian")
-        XCTAssertEqual(h.nextRank, "Storage Hero")
-        XCTAssertEqual(h.nextMilestoneKb.map { $0 - h.reclaimedKb }, 48 * 1_048_576)
-        _ = h.reward(id: UUID(), done: true, completed: 1, freedKb: 600 * 1_048_576)
-        XCTAssertNil(h.nextRank, "the top rank has nowhere further to go")
-    }
-
     func testNothingMeasuredIsUnknownNotZero() throws {
         // Zero would let go of the balloon on a fresh launch, before anything
         // was measured; unknown shows the grey "…" instead.

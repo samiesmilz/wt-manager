@@ -51,7 +51,7 @@ struct Hairline: View {
     var inset: CGFloat = 0
     var body: some View {
         Rectangle()
-            .fill(.primary.opacity(0.07))
+            .fill(Palette.line)
             .frame(height: 1)
             .padding(.leading, inset)
     }
@@ -79,14 +79,17 @@ struct FirstRun: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 3) {
+                WityView(store: store, height: 56).frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(found.isEmpty ? "Where do you keep your repositories?"
-                                       : "Found your repositories.")
-                        .font(.system(size: 15, weight: .semibold))
+                                       : "Found your repositories")
+                        .font(.system(size: 20, weight: .semibold))
                     Text(found.isEmpty
                          ? "Nothing turned up in the usual folders, so point me at yours."
-                         : "Scanned the usual folders. Pick the ones to watch.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                         : "These are the usual places code lives on this Mac. Untick any you don’t want watched.")
+                        .font(.system(size: 13)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if !found.isEmpty {
@@ -96,9 +99,9 @@ struct FirstRun: View {
                             row(c)
                         }
                     }
-                    .background(RoundedRectangle(cornerRadius: 9).fill(.primary.opacity(0.04)))
-                    .overlay(RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Palette.line, lineWidth: 1))
                 }
 
                 HStack(spacing: 10) {
@@ -107,11 +110,13 @@ struct FirstRun: View {
                             store.adopt(roots: found.map(\.root).filter(chosen.contains))
                         }
                         .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.wt(.primary))
                         .disabled(chosen.isEmpty || store.adopting)
                     }
                     Button(found.isEmpty ? "Choose a folder…" : "Choose another…") {
                         store.chooseRoot()
                     }
+                    .buttonStyle(.wt(found.isEmpty ? .primary : .secondary))
                     .disabled(store.adopting)
                     if store.adopting { ProgressView().controlSize(.small) }
                     Spacer(minLength: 0)
@@ -142,10 +147,10 @@ struct FirstRun: View {
             if chosen.contains(c.root) { chosen.remove(c.root) } else { chosen.insert(c.root) }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: chosen.contains(c.root) ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(chosen.contains(c.root) ? Color.accentColor : Palette.muted)
-                Text(c.display).font(.system(size: 12.5))
+                Image(systemName: chosen.contains(c.root) ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 14))
+                    .foregroundStyle(chosen.contains(c.root) ? Palette.action : Palette.muted)
+                Text(c.display).font(.system(size: 12, design: .monospaced))
                 Spacer(minLength: 8)
                 Text("\(c.repos) repo\(c.repos == 1 ? "" : "s")")
                     .font(.system(size: 11, design: .rounded)).foregroundStyle(Palette.muted)
@@ -157,6 +162,20 @@ struct FirstRun: View {
     }
 }
 
+
+/// One shape for everything the window tells you between pages: a cleanup's
+/// result, a merged pull request, an update. A tinted card, never a strip.
+struct BannerCard: ViewModifier {
+    var tint: Color
+    var outer: CGFloat = 20
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Palette.wash(tint))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.edge(tint), lineWidth: 1)))
+            .padding(.horizontal, outer).padding(.vertical, 8)
+    }
+}
 
 /// A settled result stays visible after its modal closes.
 struct CompletionBanner: View {
@@ -179,38 +198,38 @@ struct CompletionBanner: View {
         let dir = !p.changesKeptIn.isEmpty ? p.changesKeptIn : p.keptIn
         return dir.isEmpty ? nil : dir
     }
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: issues ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 19)).foregroundStyle(Palette.ink(tint))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 12, weight: .semibold))
-                Text(issues ? "Some work could not finish. Review the result for details."
-                     : (plan.result?.freedKb ?? 0) > 0 ? "\(Store.human(plan.result?.freedKb ?? 0)) freed" : "Operation confirmed · review the details")
-                    .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                if (plan.result?.freedKb ?? 0) > 0 && !(plan.result?.completedPaths.isEmpty ?? true) {
-                    // The running total, worded apart from this cleanup's own
-                    // figure above it: two "reclaimed" numbers side by side
-                    // read as one contradicting the other.
-                    Text("✦ \(store.history.rank) · \(Store.human(store.history.reclaimedKb)) freed in all"
-                         + (store.history.nextMilestoneKb.map { next in
-                             " · \(Store.human(next - store.history.reclaimedKb)) to \(store.history.nextRank ?? "")" } ?? ""))
-                        .font(.system(size: 10.5, weight: .medium)).foregroundStyle(Palette.inkReclaim)
-                }
-            }
-            Spacer(minLength: 4)
-            if let savedIn, !(plan.result?.completedPaths.isEmpty ?? true) {
-                Button("Show saved work") { NSWorkspace.shared.open(URL(fileURLWithPath: savedIn)) }
-                    .controlSize(.small)
-                    .help(savedIn)
-            }
-            Button("View result") { store.plan = plan }.controlSize(.small)
-            Button { store.completion = nil } label: { Image(systemName: "xmark") }
-                .buttonStyle(.plain).accessibilityLabel("Dismiss operation result")
+    private var headline: String {
+        guard let r = plan.result else { return title }
+        if issues, !r.completedPaths.isEmpty, plan.action.kind == .reap {
+            return "Deleted \(r.completedPaths.count) of \(r.completedPaths.count + r.failed) folders"
         }
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .background(tint.opacity(0.09))
-        .accessibilityElement(children: .contain)
+        if !issues, r.freedKb > 0 { return "Freed " + Store.human(r.freedKb) }
+        return title
+    }
+    private var detail: String {
+        guard let r = plan.result else { return "" }
+        if issues {
+            return (r.failed == 1 ? "One folder was" : "\(r.failed) folders were") + " left in place. Nothing was lost."
+        }
+        var parts: [String] = []
+        if plan.action.kind == .reap {
+            parts.append(Store.count(max(r.removed, r.completedPaths.count), "folder") + " deleted")
+        } else {
+            parts.append("Build output only; the folders are still there")
+        }
+        if store.history.reclaimedKb > 0 { parts.append(Store.human(store.history.reclaimedKb) + " freed so far") }
+        return parts.joined(separator: " · ")
+    }
+    var body: some View {
+        Banner(tone: issues ? .warning : .success,
+               symbol: issues ? "exclamationmark.triangle" : "checkmark",
+               title: headline, detail: detail,
+               onDismiss: { store.completion = nil }) {
+            if savedIn != nil, !(plan.result?.completedPaths.isEmpty ?? true), plan.action.kind == .reap {
+                Button("See what was kept") { store.page = .kept; store.completion = nil }
+            }
+            Button(issues ? "Details" : "View result") { store.plan = plan }
+        }
     }
 }
 
@@ -220,32 +239,352 @@ struct MergeSpeechBanner: View {
     var compact = false
     var onReview: (() -> Void)? = nil
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if !compact { WityView(store: store, height: 32).accessibilityHidden(true) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: "PR #\(nudge.number) merged!").font(.system(size: 12, weight: .bold, design: .monospaced))
-                Text(message).font(.system(size: 11)).lineLimit(compact ? 3 : nil).help(message).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Review checkout") { store.preview(Store.Action(kind: .reap, paths: nudge.paths)); onReview?() }
-                        .controlSize(.small).disabled(store.busy || store.plan != nil)
-                    if let row = LinkedPRSummary.groups(store.envelope?.worktrees ?? []).first(where: { $0.id == nudge.id }),
-                       let url = row.webURL {
-                        Link("Open PR", destination: url).controlSize(.small)
-                    }
-                    Button("Dismiss") { store.dismissMerge(nudge.id) }.controlSize(.small)
+        if compact {
+            compactBody
+        } else {
+            Banner(tone: .info, symbol: "arrow.triangle.merge",
+                   title: "PR #\(nudge.number) merged", detail: message,
+                   onDismiss: { store.dismissMerge(nudge.id) }) {
+                Button("Review") { store.preview(Store.Action(kind: .reap, paths: nudge.paths)); onReview?() }
+                    .disabled(store.busy || store.plan != nil)
+            }
+        }
+    }
+    /// The mascot's speech bubble on the desktop: a white card with a tail
+    /// toward the character, the folder named, one clear action.
+    private var compactBody: some View {
+        let folder: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
+        let size: String = nudge.occupiedKb.map { $0 > 0 ? " · " + Store.human($0) : "" } ?? ""
+        let pr: URL? = LinkedPRSummary.groups(store.envelope?.worktrees ?? []).first(where: { $0.id == nudge.id })?.webURL
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "arrow.triangle.merge").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.agentInk).frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "PR #\(nudge.number) merged").font(.system(size: 13, weight: .semibold))
+                    Text(folder + size).font(.system(size: 12, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle).help(folder)
+                    Text(nudge.repo + (nudge.blocked ? " · has local work, so review it first"
+                                                     : " · its folder can go now"))
+                        .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button { store.dismissMerge(nudge.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.muted).frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss").help("Dismiss")
+            }
+            HStack(spacing: 8) {
+                Button("Review") { store.preview(Store.Action(kind: .reap, paths: nudge.paths)); onReview?() }
+                    .buttonStyle(.wt(.primary, compact: true)).disabled(store.busy || store.plan != nil)
+                if let pr {
+                    Button("Open PR") { NSWorkspace.shared.open(pr) }.buttonStyle(.wt(.quiet))
                 }
             }
-            Spacer(minLength: 0)
+            .padding(.leading, 28)
         }
-        .padding(12).background(Color.green.opacity(0.09))
-        .overlay(Rectangle().stroke(Color.green.opacity(0.4), lineWidth: 2))
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 12)
+        .frame(width: 288, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.line, lineWidth: 1))
+        // The tail, on the side the character stands.
+        .overlay(alignment: .bottomLeading) {
+            BubbleTail().fill(Palette.cardFill)
+                .overlay(BubbleTail(open: true).stroke(Palette.line, lineWidth: 1))
+                .frame(width: 9, height: 16)
+                .offset(x: -8, y: -18)
+        }
+        .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 16)
+        .shadow(color: Color.black.opacity(0.16), radius: 9, y: 4)
         .accessibilityElement(children: .contain)
     }
     private var message: String {
         if compact { return "\(nudge.repo) — let’s review this local checkout before removing anything." }
         let space = nudge.occupiedKb.map { $0 == 0 ? " This checkout uses 0 B." : " About \(Store.human($0)) is still on disk." } ?? " Space has not been measured yet."
-        return "\(nudge.repo) — let’s review the local checkout." + space
+        return "\(nudge.repo): the local checkout can be reviewed." + space
             + (nudge.blocked ? " Local work or another blocker needs attention." : " Removal is checked again before anything changes.")
+    }
+}
+
+struct ReviewSpeechBanner: View {
+    @ObservedObject var store: Store
+    let nudge: ReviewNudge
+    var compact = false
+    var onReview: (() -> Void)? = nil
+    var body: some View {
+        if compact {
+            compactBody
+        } else {
+            Banner(tone: .info, symbol: "checkmark.bubble",
+                   title: "Reviewed PR #\(nudge.number)", detail: message,
+                   onDismiss: { store.dismissReview(nudge.id) }) {
+                Button("Review") { previewDelete(); onReview?() }
+                    .disabled(store.busy || store.plan != nil)
+            }
+        }
+    }
+
+    private func previewDelete() {
+        store.preview(Store.Action(kind: .reap, paths: nudge.paths, discardChanges: true, folders: true))
+    }
+
+    private var compactBody: some View {
+        let folder: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
+        let size: String = nudge.occupiedKb.map { $0 > 0 ? " · " + Store.human($0) : "" } ?? ""
+        let pr: URL? = LinkedPRSummary.groups(store.envelope?.worktrees ?? []).first(where: { $0.id == nudge.id })?.webURL
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "checkmark.bubble").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.safeInk).frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "Reviewed PR #\(nudge.number)").font(.system(size: 13, weight: .semibold))
+                    Text(folder + size).font(.system(size: 12, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle).help(folder)
+                    Text("\(nudge.repo) · nothing of yours here, folder can go")
+                        .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button { store.dismissReview(nudge.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.muted).frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss").help("Dismiss")
+            }
+            HStack(spacing: 8) {
+                Button("Review") { previewDelete(); onReview?() }
+                    .buttonStyle(.wt(.primary, compact: true)).disabled(store.busy || store.plan != nil)
+                if let pr {
+                    Button("Open PR") { NSWorkspace.shared.open(pr) }.buttonStyle(.wt(.quiet))
+                }
+            }
+            .padding(.leading, 28)
+        }
+        .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 12)
+        .frame(width: 288, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.line, lineWidth: 1))
+        .overlay(alignment: .bottomLeading) {
+            BubbleTail().fill(Palette.cardFill)
+                .overlay(BubbleTail(open: true).stroke(Palette.line, lineWidth: 1))
+                .frame(width: 9, height: 16)
+                .offset(x: -8, y: -18)
+        }
+        .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10).padding(.bottom, 16)
+        .shadow(color: Color.black.opacity(0.16), radius: 9, y: 4)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var message: String {
+        let space = nudge.occupiedKb.map { $0 == 0 ? "" : " About \(Store.human($0)) can be freed." } ?? ""
+        return "\(nudge.repo): you reviewed this PR and nothing of yours is in the folder.\(space)"
+    }
+}
+
+// MARK: the design's banner
+
+enum BannerTone { case success, info, warning, error }
+
+/// One pattern for everything the window says between pages: a mark, a bold
+/// line, one muted line under it, its action on the right, and a close box.
+/// White for news; the warm ground for what needs attention.
+struct Banner<Actions: View>: View {
+    let tone: BannerTone
+    let symbol: String
+    let title: String
+    let detail: String
+    var outer: CGFloat = 28
+    var onDismiss: (() -> Void)? = nil
+    @ViewBuilder var actions: () -> Actions
+
+    private var ink: Color {
+        switch tone {
+        case .success: return Palette.safeInk
+        case .info: return Palette.agentInk
+        case .warning: return Palette.riskInk
+        case .error: return Palette.danger
+        }
+    }
+    private var warm: Bool { tone == .warning || tone == .error }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(ink).frame(width: 20).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) { actions() }.buttonStyle(.wt(.quiet))
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.muted).frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(warm ? Palette.warnFill : Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .strokeBorder(warm ? Palette.warnLine : Palette.line, lineWidth: 1))
+        .padding(.horizontal, outer).padding(.top, outer > 0 ? 14 : 0)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The sidebar, folded into a strip of chips for a narrow window.
+struct ChipBar: View {
+    @ObservedObject var store: Store
+
+    private struct Chip {
+        let title: String
+        let dot: Color?
+        let on: Bool
+        let run: () -> Void
+    }
+
+    private var chips: [Chip] {
+        var out: [Chip] = []
+        let rows: [Worktree] = store.folderRows
+        let plain: Bool = store.page == .folders && store.verdictFilter == nil
+        out.append(Chip(title: "All \(rows.count)", dot: nil, on: plain) {
+            store.page = .folders; store.verdictFilter = nil
+        })
+        for v in FoldersView.Verdict.allCases {
+            let n: Int = rows.filter { $0.folder?.verdict == v.rawValue }.count
+            if n == 0 { continue }
+            let on: Bool = store.page == .folders && store.verdictFilter == v.rawValue
+            let short: String = ["safe": "Safe", "busy": "In progress", "agent": "Agent",
+                                 "unsaved": "Unsaved", "kept": "Kept"][v.rawValue] ?? v.label
+            out.append(Chip(title: short + " \(n)", dot: v.tint, on: on) {
+                store.page = .folders
+                store.verdictFilter = on ? nil : v.rawValue
+            })
+        }
+        let live: Int = store.runningCount
+        out.append(Chip(title: live > 0 ? "Running \(live)" : "Running", dot: live > 0 ? Palette.reclaim : nil,
+                        on: store.page == .running) { store.page = .running })
+        out.append(Chip(title: "Kept files", dot: nil, on: store.page == .kept) { store.page = .kept })
+        out.append(Chip(title: "Mascots", dot: nil, on: store.page == .mascots) { store.page = .mascots })
+        out.append(Chip(title: "Settings", dot: nil, on: false) { store.showingSettings = true })
+        return out
+    }
+
+    private func row(_ items: [Chip]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, chip in
+                Button(action: chip.run) {
+                    HStack(spacing: 6) {
+                        if let dot = chip.dot { Circle().fill(dot).frame(width: 8, height: 8) }
+                        Text(chip.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+                    }
+                    .foregroundStyle(chip.on ? Palette.onAction : Color.primary)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(chip.on ? Palette.action : Palette.cardFill))
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(chip.on ? Palette.action : Palette.line, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(chip.on ? .isSelected : [])
+            }
+        }
+    }
+
+    var body: some View {
+        let all: [Chip] = chips
+        let half: Int = (all.count + 1) / 2
+        return ViewThatFits(in: .horizontal) {
+            row(all)
+            VStack(alignment: .leading, spacing: 8) {
+                row(Array(all.prefix(max(half, 5))))
+                row(Array(all.dropFirst(max(half, 5))))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(Palette.rail)
+    }
+}
+
+/// The menu-bar menu's summary, as the design draws it: what could be freed,
+/// then each verdict with folders in it.
+struct MenuSummary: View {
+    let free: String?
+    let rows: [(String, Color, Int, Bool)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let free {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(free).font(.system(size: 20, weight: .bold)).foregroundStyle(Palette.safeInk)
+                    Text("you could free").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                }
+                .padding(.bottom, rows.isEmpty ? 0 : 10)
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                HStack(spacing: 9) {
+                    Circle().fill(r.1).frame(width: 8, height: 8)
+                    Text(r.0).font(.system(size: 13, weight: r.3 ? .semibold : .regular))
+                    Spacer(minLength: 16)
+                    Text("\(r.2)").font(.system(size: 13)).monospacedDigit().foregroundStyle(Palette.muted)
+                }
+                .padding(.vertical, 5)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .frame(width: 280, alignment: .leading)
+    }
+}
+
+/// The bubble's tail: a small wedge pointing left. `open` leaves the side that
+/// meets the card unstroked, so the border runs round bubble and tail as one.
+struct BubbleTail: Shape {
+    var open = false
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.maxX + 1, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.midY))
+        p.addLine(to: CGPoint(x: r.maxX + 1, y: r.maxY))
+        if !open { p.closeSubpath() }
+        return p
+    }
+}
+
+struct UpdateBanner: View {
+    @ObservedObject var store: Store
+    @ObservedObject var updates: UpdateChecker
+    var body: some View {
+        if let url = updates.availableURL, let release = updates.release,
+           (release.tagName != store.dismissedUpdate || updates.showStatus) {
+            Banner(tone: .info, symbol: "arrow.up",
+                   title: "wt-manager \(release.tagName) is available",
+                   detail: "Updates are announced, never installed for you",
+                   onDismiss: { store.dismissedUpdate = release.tagName; updates.showStatus = false }) {
+                Button("Release notes") { NSWorkspace.shared.open(url) }
+            }
+        } else if updates.showStatus {
+            HStack(spacing: 10) {
+                if updates.checking { ProgressView().controlSize(.small) }
+                Text(updates.status).font(.system(size: 11))
+                Spacer(minLength: 4)
+                Button { updates.showStatus = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss update check status")
+            }.padding(.horizontal, 20).padding(.vertical, 10)
+        }
     }
 }

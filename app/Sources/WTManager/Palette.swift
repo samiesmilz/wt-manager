@@ -89,6 +89,23 @@ enum Palette {
     static let selection = dynamic(light: Color.accentColor.opacity(0.14),
                                    dark: Color.accentColor.opacity(0.24))
 
+    /// The design's solid grounds: a white page, a warm rail beside it, and
+    /// one hairline colour, each with its dark counterpart.
+    static let ground = dynamic(light: Color(red: 1, green: 1, blue: 1),
+                                dark: Color(red: 0.110, green: 0.106, blue: 0.098))
+    static let rail = dynamic(light: Color(red: 0.961, green: 0.953, blue: 0.937),
+                              dark: Color(red: 0.090, green: 0.086, blue: 0.078))
+    static let line = dynamic(light: Color(red: 0.906, green: 0.890, blue: 0.863),
+                              dark: Color(red: 0.227, green: 0.216, blue: 0.200))
+    static let cardFill = dynamic(light: Color(red: 1, green: 1, blue: 1),
+                                  dark: Color(red: 0.149, green: 0.141, blue: 0.133))
+    /// The filled button: dark ink on light ground, light ink on dark ground
+    /// so `Palette.onAction` (`#FFFFFF` / `#1C1B19`) always holds high contrast.
+    static let action = dynamic(light: Color(red: 0.122, green: 0.114, blue: 0.102),
+                                dark: Color(red: 0.925, green: 0.910, blue: 0.882))
+    static let rust = dynamic(light: Color(red: 0.659, green: 0.310, blue: 0.133),
+                              dark: Color(red: 0.878, green: 0.576, blue: 0.373))
+
     /// Quiet material for information cards. Colour identifies the topic on
     /// the small mark; the reading surface stays consistent across topics.
     static let surface = dynamic(light: Color.white.opacity(0.72),
@@ -139,12 +156,29 @@ enum Palette {
     }
 }
 
+/// The type scale. Five sizes; a sixth is a sign the hierarchy is being asked
+/// to do a layout's job. Body copy never goes below `caption`, which is the
+/// system's own small-text size.
+enum TypeScale {
+    static let caption: CGFloat = 11
+    static let secondary: CGFloat = 12
+    static let body: CGFloat = 13
+    static let section: CGFloat = 15
+    static let title: CGFloat = 20
+}
+
+/// Two radii: controls and rows, then cards and sheets.
+enum Radius {
+    static let control: CGFloat = 8
+    static let card: CGFloat = 12
+}
+
 /// Hover and press for a row or a list entry. A plain button gives neither, and
 /// a row that does not answer the pointer reads as a label; one that does not
 /// answer a press reads as broken for the fraction of a second it takes to act.
 struct RowButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var radius: CGFloat = 7
+    var radius: CGFloat = 8
     var inset: CGFloat = 0
     @State private var hover = false
 
@@ -152,7 +186,7 @@ struct RowButtonStyle: ButtonStyle {
         configuration.label
             .background(
                 RoundedRectangle(cornerRadius: radius)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.11 : (hover ? 0.055 : 0)))
+                    .fill(configuration.isPressed ? Palette.pressFill : (hover ? Palette.hoverFill : Color.clear))
                     .padding(.horizontal, inset)
             )
             .contentShape(Rectangle())
@@ -175,4 +209,149 @@ struct PrimaryActionStyle: ButtonStyle {
             .contentShape(Rectangle())
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
+}
+
+// MARK: the design's controls
+
+extension Palette {
+    private static func hex(_ v: UInt32) -> Color {
+        Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+    }
+    /// Text on a filled primary button.
+    static let onAction = dynamic(light: hex(0xFFFFFF), dark: hex(0x1C1B19))
+    static let danger = dynamic(light: hex(0xB93A26), dark: hex(0xC4452F))
+    /// The border of an outlined control: a step darker than a card's hairline.
+    static let controlLine = dynamic(light: hex(0xCFC9BF), dark: hex(0x5A554E))
+    static let quiet = dynamic(light: hex(0xF5F3EF), dark: hex(0x2E2B28))
+    static let warnFill = dynamic(light: hex(0xFBF4EA), dark: hex(0x33291C))
+    static let warnLine = dynamic(light: hex(0xEBD9BF), dark: hex(0x5A4526))
+    static let safeInk = dynamic(light: hex(0x23694A), dark: hex(0x7FD1A6))
+    static let agentInk = dynamic(light: hex(0x1F5FA8), dark: hex(0x8DBBF0))
+    static let riskInk = dynamic(light: hex(0x9A4B00), dark: hex(0xF0B26B))
+    /// What a row, an entry or a quiet button turns under the pointer, and
+    /// one step further when pressed: the rail's warm tone, not a grey veil.
+    static let hoverFill = dynamic(light: hex(0xF3F0EA), dark: hex(0x2C2926))
+    static let pressFill = dynamic(light: hex(0xE9E5DD), dark: hex(0x37332F))
+    static let field = dynamic(light: hex(0xFAF9F7), dark: hex(0x262422))
+}
+
+/// The four buttons the design draws. Drawn here rather than left to the
+/// system's bordered styles, so a button looks the same in every window,
+/// sheet and offscreen render, in both appearances.
+struct WTButtonStyle: ButtonStyle {
+    enum Kind { case primary, secondary, quiet, danger }
+    var kind: Kind = .secondary
+    /// The quiet button's size on any kind, for tight places like a bubble.
+    var compact = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let small: Bool = kind == .quiet || compact
+        let pressed: Bool = configuration.isPressed
+        let filled: Bool = kind == .primary || kind == .danger
+        return configuration.label
+            .font(.system(size: small ? 12 : 13, weight: .semibold))
+            .lineLimit(1).fixedSize()
+            .foregroundStyle(ink)
+            .padding(.horizontal, small ? 11 : 16).padding(.vertical, small ? 6 : 9)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(filled ? fill : (pressed ? Palette.pressFill : (hover && enabled ? hoverTone : fill))))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(stroke, lineWidth: 1))
+            // A filled button lifts under the pointer and settles when pressed.
+            .brightness(filled && enabled ? (pressed ? -0.06 : (hover ? 0.07 : 0)) : 0)
+            .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
+            .opacity(enabled ? 1 : 0.45)
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
+    }
+
+    private var hoverTone: Color { kind == .quiet ? Palette.pressFill : Palette.hoverFill }
+
+    private var ink: Color {
+        switch kind {
+        case .primary: return Palette.onAction
+        case .danger: return .white
+        case .secondary, .quiet: return Color.primary
+        }
+    }
+    private var fill: Color {
+        switch kind {
+        case .primary: return Palette.action
+        case .danger: return Palette.danger
+        case .secondary: return Palette.cardFill
+        case .quiet: return Palette.quiet
+        }
+    }
+    private var stroke: Color {
+        switch kind {
+        case .primary: return Palette.action
+        case .danger: return Palette.danger
+        case .secondary: return Palette.controlLine
+        case .quiet: return Palette.line
+        }
+    }
+}
+
+extension ButtonStyle where Self == WTButtonStyle {
+    static func wt(_ kind: WTButtonStyle.Kind, compact: Bool = false) -> WTButtonStyle {
+        WTButtonStyle(kind: kind, compact: compact)
+    }
+}
+
+/// An uppercase group label, as above every card in the design.
+struct GroupLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 11, weight: .semibold)).tracking(0.5)
+            .foregroundStyle(Palette.muted)
+    }
+}
+
+/// The design's card: white, 12pt corners, a warm hairline.
+struct CardBox<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line, lineWidth: 1))
+    }
+}
+
+/// The trash button: neutral at rest, red under the pointer, so what it does
+/// is plain before the click.
+struct TrashButtonStyle: ButtonStyle {
+    var side: CGFloat = 32
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(hover ? Palette.danger : Color.primary)
+            .frame(width: side, height: side)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(hover ? Palette.danger.opacity(configuration.isPressed ? 0.18 : 0.10) : Palette.cardFill))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(hover ? Palette.danger.opacity(0.55) : Palette.line, lineWidth: 1))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// A size that counts up to where it lands.
+struct CountUp: View, Animatable {
+    var kb: Double
+    var animatableData: Double {
+        get { kb }
+        set { kb = newValue }
+    }
+    var body: some View { Text(Store.human(Int(kb))) }
 }

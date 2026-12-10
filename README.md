@@ -64,7 +64,7 @@ The app and CLI share the engine inside the installed bundle, so they use the sa
 4. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
 5. **Confirm deliberately.** Only confirmed completions earn reclaimed-space credit. Results remain available after the modal closes.
 
-The sidebar holds the filters: **Show** narrows the list to one verdict. **Locations** lists every place your worktree folders live, biggest first, with its size, verdicts and caches; open one to see only its folders. Empty locations left behind count as safe to delete. Search by folder, branch or repo name, click a row to open its details (the commits that exist only here, its base and pull request), and hand work off to Terminal or Finder. **Mascots** shows the whole cast, large and animated, with the coat, your own picture and the desktop companion's settings; clicking the character in the header opens it too.
+The sidebar holds the filters: **Show** narrows the list to one verdict, and **Made by** to the tool that created the folder (Claude Code, Codex, or by hand). A folder a coding agent has locked reads **Agent running** and is left alone until the session ends. **Kept files** lists what was set aside before deletions, with restore, reveal and an optional expiry. **Locations** lists every place your worktree folders live, biggest first, with its size, verdicts and caches; open one to see only its folders. Empty locations left behind count as safe to delete. Search by folder, branch or repo name, click a row to open its details (the commits that exist only here, its base and pull request), and hand work off to Terminal or Finder. **Mascots** shows the whole cast, large and animated, with the coat, your own picture and the desktop companion's settings; clicking the character in the header opens it too.
 
 Folders answers what can go. It replaced the old status lists (All worktrees, Needs you, In flight, With others, Forgotten, Finished), which sorted the same worktrees by branch history and left "is it safe to delete?" to you.
 
@@ -99,7 +99,7 @@ The first scan quietly establishes a baseline. Messages and dismissals persist l
 
 ## Meet the pixel crew
 
-Detailed companions have separate **32×32 drawings**, shown at **64×64pt** on the desktop. Their menu-bar versions use separate 22px portraits with larger facial features and no framed badge. Wity retains its original front portrait when resting. Cooper has a slim neck, longer legs and alternating toe lifts; Pip has a softer face and simpler muzzle. Detailed art adds shading, accessories and individual part animations without enlarging the floating window. Pip’s default coat is warm chestnut; saved coats remain available.
+Detailed companions have **32×32 drawings**, shown at **64×64pt** on the desktop. The menu bar shows the same character: each 22px icon is computed from the desktop drawing, so the two cannot differ. Wity and Nipper are already 22px wide and are used as they are.
 
 You can also let the floating companion take slow, short screen strolls from **Mascots → Let it wander now and then**. This is off by default. Moving companions use separate side profiles, facing their direction of travel, then turn back to their front portraits when resting. Their gaits suit their shapes: the rabbit hops with a planted back foot, the crab scuttles, Bork trots on diagonal pairs, Chomp stomps on thick legs with its head landing a beat late, and the little machines lift each foot ahead before landing. Mallow rolls. Walking keeps each character’s portrait scale and foot baseline, with a brief blend when turning into or out of its profile. Coco stays rooted: a gust sways its fronds and trunk while its base and sand never move. The companion pauses between mostly horizontal walks, then returns to the position you chose at the same gentle pace. Clicking or dragging stops it at once. The first stroll starts a few seconds after enabling wandering, whether the wt-manager window is open or closed. Wandering pauses during cleanup and while macOS Reduce Motion is enabled. Unread PR messages stay still and readable without stopping the mascot. The body advances with each alternating walking pose and hides its status arrow while walking. The pose clock runs only during travel.
 
@@ -109,11 +109,11 @@ You can also let the floating companion take slow, short screen strolls from **M
 
 | Companion | Personality |
 |---|---|
-| **Wity** | The original cat, with a plume and status collar |
+| **Wity** | The original cat, with a plume and status collar; walks on all fours |
 | **Nipper** | A crab with snapping claws and tiny legs |
 | **Byte** | An original slate robot with a visor, scanning signal lights, and a small smile |
-| **Cooper** | A rooster with a plum comb, warm beak, and a double peck |
-| **Pip** | A chestnut rabbit with a cream muzzle, folding ear and little paws |
+| **Cooper** | A cock in profile: red comb and wattles, a dark sickle tail, sturdy yellow legs |
+| **Pip** | A fluffy bunny with tall ears, round cheeks, a white chest and a cotton tail |
 | **Flurry** | A snowman with a top hat, waving twig hand, carrot nose, and fluttering scarf |
 | **Coco** | A palm tree with swaying fronds and coconuts |
 | **Mallow** | A limbless pearl orb with slanted eyes and a rolling highlight |
@@ -159,6 +159,32 @@ Updates are **announced, not silently installed**. To update a downloaded app, q
 
 Turn automatic checks off in **Appearance → Check updates automatically**. Checks contact GitHub's public release API without an authentication token or repository data. GitHub receives ordinary network metadata such as your IP address and the installed app version. Offline or failed checks are shown honestly when requested manually; they do not erase a previously discovered update.
 
+## What is running
+
+**Running** lists every dev server listening on this Mac, under the worktree it was started in: its port, its command, and the folder inside the worktree (`apps/web`) it runs from. **Open** opens `http://localhost:<port>`; **Stop** names every process it will signal and asks first. Each worktree also shows how far behind its base it is, as of the last fetch (the app does not fetch to find out), and which app folders have their env files. A file the main checkout has and the worktree lacks is marked **missing**, which is the usual reason a fresh worktree's server starts and then fails every request.
+
+Stop is deliberate about what it touches:
+
+- It sends SIGTERM to the listener and to the runners that would restart it (`pnpm`, `npm`, a one-command `sh -c`), walking up only while each parent sits inside the same worktree. The shell you are typing into, your editor and a coding agent are never signalled.
+- A process id is not trusted on its own. The engine re-reads the process and refuses unless its command and start time are the ones the page showed, and its working directory is inside a worktree.
+- One that ignores the request is reported as still running. **Force stop** (SIGKILL) is a second, separate confirmation.
+- A coding agent's own port is listed and has no Stop. Listeners outside every worktree (apps, system services, databases) are listed under **Not in a worktree** so a port clash can be explained, and cannot be stopped from here.
+
+The page checks every few seconds while it is on screen and not otherwise, on its own channel, so it never waits behind a scan or a disk measurement.
+
+## Design compare
+
+**Design compare** puts a design image beside the page your dev server is really serving. Pick a running server and a path, pick a width (390, 600, 900 or 1440), and **Capture**: the page is loaded from `localhost` in a hidden web view at that width and photographed top to bottom. Drop, paste or choose the design image. Then look at the two **side by side**, drag a **slider** across them, lay the design over the page as an **overlay** with adjustable opacity, or see the **difference** (black where they agree).
+
+Both images are scaled to the same width before they are compared; when their proportions differ, the page says by how much instead of stretching either one. Each pair is kept per worktree, path and width, so coming back to a page shows its last design and capture.
+
+- Capture needs no Screen Recording permission: it is the app's own web view, not a picture of your screen.
+- A page behind a login is captured as whoever is signed in. **Sign in…** opens the same page in a window so you can do that yourself; the capture never fills in a form.
+- Only local images are used as designs. There is no design-tool integration and no network call.
+- A capture is at most 12,000pt tall, and a page shorter than 900pt is captured at 900pt, the height of the view it was loaded in.
+
+**Simulator or device** compares a design with a phone screen instead: pick a booted iOS simulator or a connected Android device, name the screen it is showing (`checkout`, `settings`) so each screen keeps its own design, and Capture. The screen comes from `xcrun simctl io … screenshot` or `adb exec-out screencap`, so this needs no Screen Recording permission either. An Android device has to be authorised for debugging; one that is `unauthorized` or `offline` is not listed.
+
 ## The same tool in your terminal
 
 For a source installation, the CLI is linked automatically. For a downloaded app, optionally link its embedded engine:
@@ -179,6 +205,7 @@ wt-manager doctor              # explain base resolution and forge access
 wt-manager --json              # machine-readable inventory
 wt-manager clean               # preview rebuildable-output cleanup
 wt-manager reap                # preview eligible worktree removal
+wt-manager ports               # dev servers listening now, by worktree
 ```
 
 Explicitly act on a checkout after reviewing it:
@@ -186,6 +213,13 @@ Explicitly act on a checkout after reviewing it:
 ```sh
 wt-manager clean --path /path/to/worktree --yes
 wt-manager reap --path /path/to/worktree --yes
+```
+
+Stop one server that `ports` listed. The start time and command are part of the request, so a pid that has since been reused is refused:
+
+```sh
+wt-manager ports --json
+wt-manager stop --pid 4101 --started "Fri Nov 20 09:14:02 2026" --command node
 ```
 
 For scripts, bind confirmation to the preview hash with `--json` and `--plan HASH`. Read `wt-manager --help`, `wt-manager clean --help`, and `wt-manager reap --help` for the complete options, including advanced overrides. The app uses the conservative defaults.
@@ -200,9 +234,13 @@ wt-manager config --clear-cache
 
 ## What is read, stored, and sent
 
-- **Git repositories:** local refs, status, worktree metadata, and directory sizes. wt-manager never performs `git fetch` or changes a branch's history.
+- **Git repositories:** local refs, status, worktree metadata, and directory sizes. wt-manager performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
 - **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works.
 - **Update checks:** the public release endpoint for this project. No scanned paths, branch names, disk measurements, reward data, or PR data are included in update requests.
+- **Running processes:** the Running page reads which of your processes are listening on a TCP port, their working directories, start times and parent processes, with `lsof` and `ps`. It reads the *names* of env files (`.env`, `.env.local`, `.env.development*`) to say whether they are present, and never opens one. Nothing is signalled until you confirm a Stop.
+- **Local pages:** Design compare loads `http://localhost:<port>` pages in a web view inside the app, hidden for a capture and visible for **Sign in…**. It keeps that web view's cookies so a sign-in lasts, and loads nothing you did not point it at.
+- **Simulators and devices:** in Design compare's device mode, `xcrun simctl` and `adb` are asked which simulators are booted and which devices are connected, and for one screenshot when you press Capture.
+- **Design images and captures:** copied into Application Support (`wt-manager/compare/`) and never sent anywhere.
 - **Local settings:** watched folders/base pins under `~/.config/wt-manager/`; caches under `~/.cache/wt-manager/`; preserved files under `~/.local/share/wt-manager/kept/`; native appearance, rewards, and measurements in app preferences. Custom images live in Application Support.
 
 Counts refresh about every five minutes, disk measurements about hourly. Opening the window catches up on stale counts. Cached sizes can lag changes outside the app; Refresh requests a full measurement. Duplicate/shared repository content means summed checkout estimates are not an exact measure of unique physical bytes.
@@ -213,7 +251,7 @@ Counts refresh about every five minutes, disk measurements about hourly. Opening
 |---|---|
 | `⌘R` | Refresh and measure disk |
 | `⌘F` | Find a checkout |
-| `⌘,` | Watched folders |
+| `⌘,` | Settings |
 
 From a source checkout:
 
@@ -234,6 +272,14 @@ python3 -m unittest -q test_wtmanager
 swift test --package-path app
 make bundle
 make snapshots
+```
+
+`make snapshots` draws Running and Design compare from `docs/running-envelope.json` and two fixture images, never from this machine's ports or a live page. Two checks cover what that cannot, against a server you start yourself inside a worktree:
+
+```sh
+app/.build/debug/WTManager --check-stop 8765                         # read it, stop it, see it gone
+app/.build/debug/WTManager --check-capture /tmp/out http://localhost:8765/   # capture at all four widths
+app/.build/debug/WTManager --check-devices /tmp/out                          # photograph each booted simulator or device
 ```
 
 The native render harness covers light/dark appearance, normal/minimum window sizes, setup, every section, safety/refusal states, progress, success, and partial failures. Documentation screenshots use fictional projects. Accessibility support includes named controls, keyboard shortcuts, persistent text results, and Reduce Motion; a complete VoiceOver certification has not been performed.

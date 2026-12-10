@@ -37,10 +37,21 @@ final class FloatingMascot {
     private let openWindow: () -> Void
     private let mainWindowIsVisible: () -> Bool
     private let positionKey = "wtmanager.floatingPosition.v1"
-    /// Wider and taller than the character, for the balloon it holds. The
-    /// character keeps its old 10-point inset from the bottom-left corner, so
-    /// a position saved for the 84-point window still puts it on the same spot.
-    private let size = NSSize(width: 112, height: 184)
+    /// Panel size scales with the user's chosen desktop companion size while
+    /// preserving the bottom-left 10pt inset so saved positions stay anchored.
+    private var currentScaleKey = "medium"
+    private var size: NSSize = NSSize(width: 112, height: 184)
+    private var forcedStroll = false
+    private var petStartedAt: TimeInterval?
+    private var settleStartedAt: TimeInterval?
+
+    private static func layoutMetrics(for scale: String) -> (panel: NSSize, drawSide: CGFloat, fetchHeight: CGFloat) {
+        switch scale {
+        case "small":  return (NSSize(width: 96, height: 168), 48, 64)
+        case "large":  return (NSSize(width: 144, height: 216), 96, 96)
+        default:       return (NSSize(width: 112, height: 184), 64, 69)
+        }
+    }
 
     // The disk balloon. See `DiskBalloon` and `BalloonSwing`.
     private enum Content: Equatable { case none, measuring, unknown, value(Int) }
@@ -49,6 +60,9 @@ final class FloatingMascot {
     private var swing = BalloonSwing(seed: UInt64(Date().timeIntervalSince1970))
     private var mirrored = false
     private var balloonTimer: Timer?
+    private var screenAsleep = false
+    private var sessionAway = false
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var lastTick: TimeInterval = 0
     private var lastOrigin: NSPoint?
     private var lastSpeed: CGFloat = 0
@@ -64,6 +78,9 @@ final class FloatingMascot {
         self.openWindow = openWindow
         self.mainWindowIsVisible = mainWindowIsVisible
         self.store = store
+        currentScaleKey = store.mascotScale
+        let metrics = Self.layoutMetrics(for: currentScaleKey)
+        size = metrics.panel
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "wt-manager floating mascot"
@@ -75,17 +92,24 @@ final class FloatingMascot {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         view = FloatingMascotView(frame: NSRect(origin: .zero, size: size))
+        view.drawSide = metrics.drawSide
         panel.contentView = view
         view.makeMenu = menu
         view.openWindow = openWindow
-        view.didMove = { [weak self] in self?.keepReachableAndSave(userInitiated: true) }
+        view.didMove = { [weak self] in
+            self?.keepReachableAndSave(userInitiated: true)
+            self?.triggerLandingSettle()
+        }
         view.interactionBegan = { [weak self] point, local in
             self?.interruptForUser(globalPoint: point, localPoint: local)
         }
         view.interactionEnded = { [weak self] in self?.userInteracting = false }
         view.balloonClicked = { [weak self] in
+            self?.store.showFreeable()
             self?.openWindow()
         }
+        view.onPet = { [weak self] in self?.pet() }
+        view.onHoverChanged = { [weak self] in self?.sync() }
         // Only the character and its balloon catch the mouse; see
         // `updateClickThrough`.
         view.setAccessibilityElement(true)
@@ -100,33 +124,76 @@ final class FloatingMascot {
                     self?.keepReachableAndSave(userInitiated: false)
                 }
             }
+        let ws = NSWorkspace.shared.notificationCenter
+        func watch(_ name: Notification.Name, _ update: @escaping (FloatingMascot) -> Void) {
+            workspaceObservers.append(ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    update(self)
+                    self.updateBalloonTimer()
+                }
+            })
+        }
+        watch(NSWorkspace.screensDidSleepNotification) { $0.screenAsleep = true }
+        watch(NSWorkspace.screensDidWakeNotification) { $0.screenAsleep = false }
+        watch(NSWorkspace.sessionDidResignActiveNotification) { $0.sessionAway = true }
+        watch(NSWorkspace.sessionDidBecomeActiveNotification) { $0.sessionAway = false }
     }
 
     deinit {
+        balloonTimer?.invalidate()
+        wanderWork?.cancel()
+        gaitWork?.cancel()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        let ws = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers { ws.removeObserver(obs) }
     }
 
     func sync() {
-        guard store.floatingMascot else { stopWander(at: nil); panel.orderOut(nil); speech?.orderOut(nil); return }
+        guard store.floatingMascot else {
+            stopWander(at: nil)
+            balloonTimer?.invalidate()
+            balloonTimer = nil
+            panel.orderOut(nil)
+            speech?.orderOut(nil)
+            return
+        }
+        if currentScaleKey != store.mascotScale {
+            currentScaleKey = store.mascotScale
+            let metrics = Self.layoutMetrics(for: currentScaleKey)
+            size = metrics.panel
+            view.drawSide = metrics.drawSide
+            let origin = panel.frame.origin
+            let frame = FloatingPlacement.frame(origin: origin, size: size,
+                                                screens: NSScreen.screens.map(\.visibleFrame))
+            panel.setFrame(frame, display: true)
+            view.frame = NSRect(origin: .zero, size: size)
+            drawn = nil
+        }
         if let movingFigure, movingFigure != store.figure { stopWander(at: nil); firstWander = true }
         let pulse = Pulse.shared
         syncWander()
         let frame = walking ? walkFrame : pulse.wag
-        // It looks up when the balloon drifts almost over its head.
-        let glancing = !walking && view.balloon?.hand != nil && swing.angle < -15 && !reduceMotion
-        let key = "\(store.figure)/\(store.skin)/\(store.face?.gauge ?? 0)/\(store.face?.eyes ?? "shut")/\(store.face?.tint ?? "")/\(store.face?.mood ?? "working")/\(frame)/\(pulse.blinking)/\(glancing)/\(walking)/\(facesLeft)"
+        let petting = petStartedAt != nil
+        // Looks up when the balloon drifts over its head, or perks up when hovered.
+        let glancing = !walking && !petting && !reduceMotion
+            && ((view.balloon?.hand != nil && swing.angle < -15) || view.isHovered)
+        let metrics = Self.layoutMetrics(for: currentScaleKey)
+        let key = "\(store.figure)/\(store.skin)/\(currentScaleKey)/\(store.face?.gauge ?? 0)/\(store.face?.eyes ?? "shut")/\(store.face?.tint ?? "")/\(store.face?.mood ?? "working")/\(frame)/\(pulse.blinking)/\(glancing)/\(petting)/\(walking)/\(facesLeft)"
         if key != drawn {
             drawn = key
             let transition = renderedWalking != walking && !userInteracting
                 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             // The balloon replaces the status badge here; the menu bar and the
             // window still carry the mood.
-            view.setImage(store.image(height: 69, frame: frame, blinking: pulse.blinking, glancing: glancing,
+            view.setImage(store.image(height: metrics.fetchHeight, frame: frame,
+                blinking: !petting && pulse.blinking, glancing: glancing,
                 detailed: true, showSignal: false, walking: walking, facesLeft: facesLeft),
                 transitioning: transition)
             renderedWalking = walking
             view.needsDisplay = true
         }
+        view.isSleepy = (store.face?.mood == "asleep") && !walking && !reduceMotion
         pose = (frame, walking, facesLeft)
         syncBalloon()
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -190,15 +257,54 @@ final class FloatingMascot {
         if shouldMirror != mirrored { swing.mirror(); mirrored = shouldMirror }
         if reduceMotion { swing.settle() }
         setBalloon(scene(now: now))
-        let animating = (view.balloon != nil || release != nil) && !reduceMotion && store.floatingMascot
+        updateBalloonTimer(now: now)
+    }
+
+    private func updateBalloonTimer(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let reactive = petStartedAt != nil || settleStartedAt != nil || view.isSleepy
+        let animating = (view.balloon != nil || release != nil || reactive) && !reduceMotion
+            && store.floatingMascot && !screenAsleep && !sessionAway
         if animating, balloonTimer == nil {
             lastTick = now
-            balloonTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+            let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tickBalloon() }
             }
+            t.tolerance = 0.02
+            balloonTimer = t
         } else if !animating, let t = balloonTimer {
             t.invalidate(); balloonTimer = nil
         }
+    }
+
+    /// Happy hop + pixel hearts reaction when petted or poked.
+    func pet() {
+        guard store.floatingMascot else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        petStartedAt = now
+        if !reduceMotion {
+            // Give the balloon a playful little tug too.
+            swing.step(dt: 0.06, accel: 120, drift: 0, limits: swingLimits())
+        }
+        sync()
+        updateBalloonTimer(now: now)
+    }
+
+    /// Trigger an immediate stroll (or gust sway for Coco), even if autonomous wandering is off.
+    func strollNow() {
+        guard store.floatingMascot, !reduceMotion, store.plan?.stage != .committing else { return }
+        stopWander(at: nil)
+        forcedStroll = true
+        legsLeft = 1
+        returningHome = false
+        firstWander = false
+        startNextLeg()
+    }
+
+    private func triggerLandingSettle() {
+        guard !reduceMotion else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        settleStartedAt = now
+        updateBalloonTimer(now: now)
     }
 
     /// One step of the swing, driven by the breeze and by how the window moved.
@@ -210,6 +316,38 @@ final class FloatingMascot {
         let speed = lastOrigin.map { (origin.x - $0.x) / CGFloat(dt) } ?? 0
         let accel = (speed - lastSpeed) / CGFloat(dt)
         lastOrigin = origin; lastSpeed = speed
+        // Update hop / hearts / landing settle / sleepy z's.
+        var effectsChanged = false
+        if let start = petStartedAt {
+            let t = now - start
+            if t >= 1.15 {
+                petStartedAt = nil
+                view.hopOffset = 0
+                view.petProgress = nil
+                drawn = nil
+                effectsChanged = true
+            } else {
+                let hopT = min(1, t / 0.52)
+                view.hopOffset = CGFloat(sin(hopT * .pi) * 12)
+                view.petProgress = CGFloat(t / 1.15)
+                effectsChanged = true
+            }
+        } else if let start = settleStartedAt {
+            let t = now - start
+            if t >= 0.24 {
+                settleStartedAt = nil
+                view.hopOffset = 0
+                effectsChanged = true
+            } else {
+                view.hopOffset = CGFloat(sin((t / 0.24) * .pi) * 4)
+                effectsChanged = true
+            }
+        }
+        if view.isSleepy {
+            view.sleepPhase = now
+            effectsChanged = true
+        }
+        if effectsChanged { view.needsDisplay = true }
         if case .value = content {
             let limits = swingLimits()
             swing.step(dt: dt, accel: Double(mirrored ? -accel : accel), drift: pose.walking ? -14 : 0,
@@ -221,7 +359,9 @@ final class FloatingMascot {
         if let r = release, now - r.start > 2.6 { release = nil }
         setBalloon(scene(now: now))
         updateClickThrough()
-        if view.balloon == nil && release == nil { balloonTimer?.invalidate(); balloonTimer = nil }
+        if view.balloon == nil && release == nil && petStartedAt == nil && settleStartedAt == nil && !view.isSleepy {
+            balloonTimer?.invalidate(); balloonTimer = nil
+        }
     }
 
     /// Setting a tooltip rebuilds its tracking, so only when the text changes.
@@ -315,31 +455,49 @@ final class FloatingMascot {
     }
 
     private func syncSpeech() {
-        guard store.mergeNudges, !mainWindowIsVisible(), store.plan?.stage != .committing,
-              let nudge = store.prLifecycle.pending.first else { speech?.orderOut(nil); return }
+        guard store.mergeNudges, !mainWindowIsVisible(), store.plan?.stage != .committing else {
+            speech?.orderOut(nil); return
+        }
+        let mergeNudge = store.prLifecycle.pending.first
+        let reviewNudge = mergeNudge == nil ? store.prLifecycle.pendingReviews.first : nil
+        guard mergeNudge != nil || reviewNudge != nil else { speech?.orderOut(nil); return }
         if speech == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.title = "wt-manager merge message"
-            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+            p.title = "wt-manager speech"
+            // The bubble draws its own shadow; a window shadow would square it off.
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
             p.level = .floating; p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             speech = p
         }
         guard let speech else { return }
-        let speechKey = "\(nudge.id)/\(nudge.paths)/\(nudge.occupiedKb ?? -1)/\(nudge.blocked)"
+        let speechKey: String
+        let rootView: AnyView
+        if let nudge = mergeNudge {
+            speechKey = "merge/\(nudge.id)/\(nudge.paths)/\(nudge.occupiedKb ?? -1)/\(nudge.blocked)"
+            rootView = AnyView(MergeSpeechBanner(store: store, nudge: nudge, compact: true, onReview: openWindow))
+        } else if let nudge = reviewNudge {
+            speechKey = "review/\(nudge.id)/\(nudge.paths)/\(nudge.occupiedKb ?? -1)"
+            rootView = AnyView(ReviewSpeechBanner(store: store, nudge: nudge, compact: true, onReview: openWindow))
+        } else {
+            return
+        }
         if spoken != speechKey {
             spoken = speechKey
             speechOrigin = nil
-            let host = NSHostingView(rootView: MergeSpeechBanner(store: store, nudge: nudge,
-                compact: true, onReview: openWindow).background(Color(nsColor: .windowBackgroundColor)))
+            let host = NSHostingView(rootView: rootView)
+            // The panel is the bubble's size, no more: a fixed box left a
+            // blank rectangle around it.
+            let fit: NSSize = host.fittingSize
             host.sizingOptions = []
-            host.frame = NSRect(origin: .zero, size: speech.frame.size)
+            speech.setContentSize(fit)
+            host.frame = NSRect(origin: .zero, size: fit)
             host.autoresizingMask = [.width, .height]
             speech.contentView = host
         }
         // Keep an unread banner still and readable while the mascot explores.
-        if speechOrigin == nil { speechOrigin = NSPoint(x: panel.frame.maxX + 8, y: panel.frame.minY) }
+        if speechOrigin == nil { speechOrigin = NSPoint(x: panel.frame.maxX - 2, y: panel.frame.minY + 4) }
         let origin = speechOrigin!
         speech.setFrame(FloatingPlacement.frame(origin: origin, size: speech.frame.size,
                         screens: NSScreen.screens.map(\.visibleFrame)), display: true)
@@ -372,7 +530,7 @@ final class FloatingMascot {
     }
 
     private var mayWander: Bool {
-        return MascotWander.isEnabled(wandering: store.mascotWanders, floating: store.floatingMascot,
+        return MascotWander.isEnabled(wandering: store.mascotWanders || forcedStroll, floating: store.floatingMascot,
             committing: store.plan?.stage == .committing,
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             interacting: userInteracting)
@@ -458,13 +616,15 @@ final class FloatingMascot {
         facesLeft = false
         gaitWork = nil
         drawn = nil
-        if legGoingHome { legsLeft = 0; returningHome = false }
+        if legGoingHome { legsLeft = 0; returningHome = false; forcedStroll = false }
         else {
             legsLeft -= 1
             if legsLeft == 0 { returningHome = true }
         }
-        scheduleWander(after: legGoingHome
-            ? wanderPlanner.restAfterTrip() : wanderPlanner.pauseAtWaypoint())
+        if mayWander {
+            scheduleWander(after: legGoingHome
+                ? wanderPlanner.restAfterTrip() : wanderPlanner.pauseAtWaypoint())
+        }
         sync()
     }
 
@@ -479,9 +639,13 @@ final class FloatingMascot {
                     if self.traceMovement { NSLog("wt-manager wander: rooted recovery at %@", NSStringFromPoint(self.panel.frame.origin)) }
                     self.walking = false
                     self.rootedStartedAt = nil
+                    self.forcedStroll = false
                     self.gaitWork = nil
                     self.drawn = nil
-                    self.scheduleWander(after: self.wanderPlanner.restAfterTrip())
+                    if self.mayWander {
+                        self.scheduleWander(after: self.wanderPlanner.restAfterTrip())
+                    }
+                    self.sync()
                     return
                 }
             }
@@ -522,6 +686,7 @@ final class FloatingMascot {
         view.cancelTransition()
         view.needsDisplay = true
         returningHome = false
+        forcedStroll = false
         legsLeft = 0
         drawn = nil
     }
@@ -576,7 +741,20 @@ private final class FloatingMascotView: NSView {
     var interactionBegan: ((NSPoint, NSPoint) -> Void)?
     var interactionEnded: (() -> Void)?
     var balloonClicked: (() -> Void)?
+    var onPet: (() -> Void)?
+    var onHoverChanged: (() -> Void)?
     var balloon: BalloonScene?
+    var drawSide: CGFloat = 64
+    var hopOffset: CGFloat = 0
+    var petProgress: CGFloat?
+    var isSleepy = false
+    var sleepPhase: TimeInterval = 0
+    private(set) var isHovered = false
+    private var trackingArea: NSTrackingArea?
+    private var rubLastX: CGFloat?
+    private var rubLastDir: Int = 0
+    private var rubReversals = 0
+    private var rubWindowStart: TimeInterval = 0
     private var pressPoint: NSPoint?
     private var pressOrigin: NSPoint?
     private var pressedBalloon = false
@@ -584,13 +762,63 @@ private final class FloatingMascotView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds,
+                                  options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let over = mascotRect.insetBy(dx: -4, dy: -4).contains(p)
+        if over != isHovered { isHovered = over; onHoverChanged?() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        rubLastX = nil; rubLastDir = 0; rubReversals = 0
+        if isHovered { isHovered = false; onHoverChanged?() }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let over = mascotRect.insetBy(dx: -4, dy: -4).contains(p)
+        if over != isHovered { isHovered = over; onHoverChanged?() }
+        guard over, pressPoint == nil else { rubLastX = nil; rubReversals = 0; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - rubWindowStart > 1.2 { rubWindowStart = now; rubReversals = 0; rubLastDir = 0 }
+        if let prevX = rubLastX {
+            let dx = p.x - prevX
+            if abs(dx) >= 5 {
+                let dir = dx > 0 ? 1 : -1
+                if rubLastDir != 0 && dir != rubLastDir {
+                    rubReversals += 1
+                    if rubReversals >= 3 {
+                        rubReversals = 0; rubLastDir = 0; rubLastX = nil
+                        onPet?()
+                        return
+                    }
+                }
+                rubLastDir = dir
+                rubLastX = p.x
+            }
+        } else {
+            rubLastX = p.x
+        }
+    }
+
     /// The character's 10-point inset, where it sat in the old 84-point window.
     static let inset = NSPoint(x: 10, y: 10)
     private func rect(for image: NSImage) -> NSRect {
-        NSRect(origin: Self.inset, size: image.size)
+        let h = drawSide
+        let w = image.size.height > 0 ? (image.size.width / image.size.height) * h : h
+        return NSRect(x: Self.inset.x, y: Self.inset.y + hopOffset, width: w, height: h)
     }
     var mascotRect: NSRect {
-        image.map(rect(for:)) ?? NSRect(origin: Self.inset, size: NSSize(width: 64, height: 64))
+        image.map(rect(for:)) ?? NSRect(x: Self.inset.x, y: Self.inset.y + hopOffset, width: drawSide, height: drawSide)
     }
 
     /// Whether this point should take the mouse: the character or its balloon.
@@ -606,6 +834,16 @@ private final class FloatingMascotView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.current?.imageInterpolation = .none
+        // Grounded pixel contact shadow beneath the mascot's feet (shrinks slightly as it hops).
+        let baseRect = mascotRect
+        let liftFactor = max(0.55, 1.0 - hopOffset / 28.0)
+        let shadowW = (baseRect.width * 0.62 * liftFactor / 2).rounded() * 2
+        let shadowH: CGFloat = 6
+        let shadowRect = NSRect(x: ((baseRect.midX - shadowW / 2) / 2).rounded() * 2,
+                                y: Self.inset.y - 3, width: shadowW, height: shadowH)
+        NSColor.black.withAlphaComponent(0.18 * liftFactor).setFill()
+        NSBezierPath(ovalIn: shadowRect).fill()
+
         // Balloon behind, character over it, string in front of both: the
         // string has to stay visible from the hand to the knot, or a balloon
         // drifting over the head looks like it floats on its own.
@@ -627,6 +865,50 @@ private final class FloatingMascotView: NSView {
                                           bow: 4, alpha: b.alpha)
             }
             if let t = b.tag { BalloonPainter.drawTag(t.text, colour: t.colour, alpha: t.alpha, near: b, within: bounds) }
+        }
+        if let p = petProgress { drawPixelHearts(progress: p, above: baseRect) }
+        if isSleepy { drawSleepyZs(phase: sleepPhase, above: baseRect) }
+    }
+
+    /// Tiny crisp 2pt-grid pixel hearts floating up when the mascot is petted.
+    private func drawPixelHearts(progress: CGFloat, above r: NSRect) {
+        let heart = ["01010", "11111", "11111", "01110", "00100"]
+        let specs: [(dx: CGFloat, delay: CGFloat, rise: CGFloat, sway: CGFloat)] = [
+            (-14, 0.00, 26, -4),
+            (  4, 0.14, 34,  5),
+            ( 16, 0.28, 22,  3),
+        ]
+        let colour = NSColor(srgbRed: 0.91, green: 0.35, blue: 0.45, alpha: 1)
+        for s in specs {
+            let local = (progress - s.delay) / max(0.01, 1 - s.delay)
+            guard local > 0, local < 1 else { continue }
+            let alpha = min(1, local * 4) * min(1, (1 - local) * 2.5)
+            let bx = ((r.midX + s.dx + sin(local * .pi * 2) * s.sway) / 2).rounded() * 2
+            let by = ((r.maxY - 2 + local * s.rise) / 2).rounded() * 2
+            colour.withAlphaComponent(alpha).setFill()
+            for (rowIdx, line) in heart.enumerated() {
+                for (colIdx, ch) in line.enumerated() where ch == "1" {
+                    NSRect(x: bx + CGFloat(colIdx) * 2, y: by + CGFloat(4 - rowIdx) * 2, width: 2, height: 2).fill()
+                }
+            }
+        }
+    }
+
+    /// Tiny crisp pixel `z`s drifting up when the mascot is asleep.
+    private func drawSleepyZs(phase: TimeInterval, above r: NSRect) {
+        let glyph = ["1111", "0010", "0100", "1111"]
+        let ink = NSColor(srgbRed: 0.48, green: 0.56, blue: 0.68, alpha: 1)
+        for i in 0..<2 {
+            let t = CGFloat((phase * 0.42 + Double(i) * 0.5).truncatingRemainder(dividingBy: 1.0))
+            let alpha = sin(t * .pi) * 0.85
+            let bx = ((r.maxX - 10 + CGFloat(i) * 4 + sin(t * .pi * 2) * 3) / 2).rounded() * 2
+            let by = ((r.maxY - 4 + t * 24) / 2).rounded() * 2
+            ink.withAlphaComponent(alpha).setFill()
+            for (rowIdx, line) in glyph.enumerated() {
+                for (colIdx, ch) in line.enumerated() where ch == "1" {
+                    NSRect(x: bx + CGFloat(colIdx) * 2, y: by + CGFloat(3 - rowIdx) * 2, width: 2, height: 2).fill()
+                }
+            }
         }
     }
 
@@ -670,70 +952,5 @@ private final class FloatingMascotView: NSView {
     private func showMenu(_ event: NSEvent) {
         guard let menu = makeMenu?() else { return }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
-    }
-}
-
-extension FloatingMascot {
-    /// The real floating view, offscreen, in each state the balloon can be in:
-    /// `--snapshot-balloon DIR`. The balloon is judged on the art it is drawn
-    /// with, at the size it is drawn at, on both kinds of desktop.
-    static func snapshotBalloons(mascot: Mascot, into dir: String) {
-        typealias Case = (figure: String, number: String, unit: String, colour: DiskBalloon.Colour,
-                          size: DiskBalloon.Size, angle: Double, walking: Bool, tag: String?)
-        let cases: [Case] = [
-            ("rex", "…", "", .grey, .small, 6, false, nil),
-            ("rex", "860", "MB", .green, .small, 6, false, nil),
-            ("rex", "8.5", "GB", .yellow, .medium, -4, false, "+0.6 GB"),
-            ("rex", "26", "GB", .orange, .large, 8, false, nil),
-            ("rex", "?", "", .grey, .small, -24, false, nil),
-            ("rex", "2.1", "GB", .green, .small, -14, true, nil),
-            ("robot", "8.5", "GB", .yellow, .medium, 6, false, nil),
-            ("pup", "860", "MB", .green, .small, 8, false, nil),
-            ("orb", "26", "GB", .orange, .large, 4, false, nil),
-            ("cat", "3.2", "GB", .green, .small, 6, false, nil),
-            ("crab", "12", "GB", .yellow, .medium, 2, false, nil),
-            ("palm", "6", "GB", .orange, .medium, 6, false, nil),
-        ]
-        let cell = NSSize(width: 112, height: 184), gap: CGFloat = 12
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        for (name, bg) in [("light", NSColor(srgbRed: 0.894, green: 0.878, blue: 0.847, alpha: 1)),
-                           ("dark", NSColor(srgbRed: 0.122, green: 0.145, blue: 0.192, alpha: 1))] {
-            let size = NSSize(width: gap + CGFloat(cases.count) * (cell.width + gap), height: cell.height + 2 * gap)
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
-                                  backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            let root = NSView(frame: NSRect(origin: .zero, size: size))
-            root.wantsLayer = true
-            root.layer?.backgroundColor = bg.cgColor
-            for (i, c) in cases.enumerated() {
-                let v = FloatingMascotView(frame: NSRect(x: gap + CGFloat(i) * (cell.width + gap), y: gap,
-                                                         width: cell.width, height: cell.height))
-                let coat = Mascot.drawnCoats[c.figure] ?? mascot.defaultSkin
-                let image = mascot.image(figure: c.figure, gauge: 0, eyes: "open", frame: 0, skin: coat,
-                                         tint: "#3fb27f", fitting: 69, detailed: true, showSignal: false,
-                                         walking: c.walking, facesLeft: false)
-                v.setImage(image, transitioning: false)
-                let r = v.mascotRect
-                let p = mascot.hand(figure: c.figure, frame: 0, walking: c.walking, facesLeft: false,
-                                    imageSize: r.size) ?? NSPoint(x: r.width - 4, y: r.height * 0.4)
-                let hand = NSPoint(x: r.minX + p.x, y: r.minY + p.y)
-                let rad = CGFloat(c.angle * .pi / 180), L = BalloonPainter.stringLength
-                var s = BalloonScene(center: NSPoint(x: hand.x + L * sin(rad), y: hand.y + L * cos(rad)),
-                                     angle: c.angle, pixels: c.size.pixels, colour: c.colour,
-                                     number: c.number, unit: c.unit, hand: hand)
-                if let t = c.tag { s.tag = (t, c.colour, 1) }
-                v.balloon = s
-                root.addSubview(v)
-            }
-            window.contentView = root
-            root.layoutSubtreeIfNeeded()
-            guard let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { continue }
-            root.cacheDisplay(in: root.bounds, to: rep)
-            if let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name)-balloon.png"))
-            }
-            window.close()
-        }
-        print("snapshots in \(dir)")
     }
 }

@@ -19,7 +19,7 @@ AGENT    := $(HOME)/Library/LaunchAgents/$(BUNDLE).plist
 BINDIR   := $(HOME)/.local/bin
 LSREG    := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: help build bundle install uninstall run cli check clean snapshots stop start login-on login-off
+.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off
 
 help:
 	@echo "make bundle     build wt-manager.app"
@@ -33,7 +33,6 @@ help:
 	@echo "make uninstall  remove all of it"
 	@echo "make run        run the app from the checkout"
 	@echo "make check      exercise the engine without installing"
-	@echo "make snapshots  render the window in both appearances to app/.build/snapshots"
 
 build:
 	@swift build -c release --package-path app
@@ -47,9 +46,9 @@ bundle:
 # the code in front of you is broken. That is exactly how a missing method
 # shipped.
 check:
-	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','mascot.py')]" \
+	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
 		&& echo "  parses"
-	@python3 -m unittest -q test_wtmanager
+	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art
 	@swift test --package-path app
 	@python3 mascot.py - > /dev/null && echo "  character exports"
 	@python3 wtmanager.py --here --json > /dev/null && echo "  default view"
@@ -154,17 +153,6 @@ uninstall:
 
 run: bundle
 	@$(APP)/Contents/MacOS/wt-manager
-
-# The window, rendered offscreen in light and dark, every section and the
-# confirm sheet, from the engine's own envelope for the current repo. Needs no
-# screen and no Screen Recording permission. The palette was once written
-# without ever being seen rendered; this is how it gets seen.
-snapshots:
-	@swift build --package-path app
-	@mkdir -p app/Resources && python3 mascot.py app/Resources/mascot.json > /dev/null
-	@python3 wtmanager.py --here agent > app/.build/envelope.json
-	@app/.build/debug/WTManager --snapshot app/.build/snapshots app/.build/envelope.json 2>/dev/null
-	@ls app/.build/snapshots
 
 clean:
 	@swift package clean --package-path app 2>/dev/null || true

@@ -8,7 +8,7 @@ import Foundation
 // the executable, could not be tested, and was wrong — the list emptied while
 // the number beside it went on claiming the rows were there.
 
-public struct PRInfo: Decodable {
+public struct PRInfo: Decodable, Sendable {
     public let number: Int
     public let title: String?
     public let state: String
@@ -20,22 +20,49 @@ public struct PRInfo: Decodable {
     public let url: String
     public let mergedAt: String
     public let author: String
+    public let reviewDone: Bool
     public enum CodingKeys: String, CodingKey {
         case number, title, state, draft, checks, review, url, author
         case mergedAt = "merged_at"
         case distinctFailing = "distinct_failing"
         case endemic
+        case reviewDone = "review_done"
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        number = try c.decode(Int.self, forKey: .number)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "OPEN"
+        draft = try c.decodeIfPresent(Bool.self, forKey: .draft) ?? false
+        checks = try c.decodeIfPresent(String.self, forKey: .checks) ?? "none"
+        review = try c.decodeIfPresent(String.self, forKey: .review) ?? "none"
+        distinctFailing = try c.decodeIfPresent([String].self, forKey: .distinctFailing) ?? []
+        endemic = try c.decodeIfPresent([String].self, forKey: .endemic) ?? []
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        mergedAt = try c.decodeIfPresent(String.self, forKey: .mergedAt) ?? ""
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        reviewDone = try c.decodeIfPresent(Bool.self, forKey: .reviewDone) ?? false
     }
 }
 
-public struct RemovalInfo: Decodable {
+public struct RemovalInfo: Decodable, Sendable {
     public let state: String
     public let reason: String
+    public init(state: String, reason: String) {
+        self.state = state
+        self.reason = reason
+    }
+    enum CodingKeys: String, CodingKey { case state, reason }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "blocked"
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+    }
 }
 
 /// Whether a worktree's folder can be deleted, as the engine judges it with
 /// the same check `reap --folders` applies: `safe`, `busy`, `unsaved` or `kept`.
-public struct FolderInfo: Decodable, Equatable {
+public struct FolderInfo: Decodable, Equatable, Sendable {
     public let verdict: String
     public let reason: String
     /// For `unsaved` and `kept`: whether "delete anyway" can act on it, which
@@ -45,6 +72,22 @@ public struct FolderInfo: Decodable, Equatable {
     /// scans them, so a quick refresh cannot see a folder of unrecognised
     /// files and would call it safe.
     public var checked: Bool? = nil
+
+    public init(verdict: String, reason: String, anyway: Bool? = nil, checked: Bool? = nil) {
+        self.verdict = verdict
+        self.reason = reason
+        self.anyway = anyway
+        self.checked = checked
+    }
+
+    enum CodingKeys: String, CodingKey { case verdict, reason, anyway, checked }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        verdict = try c.decodeIfPresent(String.self, forKey: .verdict) ?? "kept"
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        anyway = try c.decodeIfPresent(Bool.self, forKey: .anyway)
+        checked = try c.decodeIfPresent(Bool.self, forKey: .checked)
+    }
 
     /// The verdict to show after a refresh. An unchecked "safe" or "in
     /// progress" cannot overrule a checked "kept": it never looked at what
@@ -58,7 +101,7 @@ public struct FolderInfo: Decodable, Equatable {
     }
 }
 
-public struct Worktree: Decodable {
+public struct Worktree: Decodable, Sendable {
     public let repo: String
     /// Stable repository identity. Two unrelated repos may share a folder name.
     public let repoId: String?
@@ -121,6 +164,34 @@ public struct Worktree: Decodable {
         case baseSource = "base_source"
         case unpushedMine = "unpushed_mine"
     }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
+        repoId = try c.decodeIfPresent(String.self, forKey: .repoId)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "?"
+        meaning = try c.decodeIfPresent(String.self, forKey: .meaning) ?? ""
+        path = try c.decode(String.self, forKey: .path)
+        ahead = try c.decodeIfPresent(Int.self, forKey: .ahead) ?? 0
+        behind = try c.decodeIfPresent(Int.self, forKey: .behind) ?? 0
+        dirty = try c.decodeIfPresent(Int.self, forKey: .dirty) ?? 0
+        deleted = try c.decodeIfPresent(Int.self, forKey: .deleted)
+        unpushed = try c.decodeIfPresent(Int.self, forKey: .unpushed) ?? 0
+        unpushedMine = try c.decodeIfPresent(Int.self, forKey: .unpushedMine)
+        ageDays = try c.decodeIfPresent(Int.self, forKey: .ageDays) ?? 0
+        sizeKb = try c.decodeIfPresent(Int.self, forKey: .sizeKb) ?? -1
+        reclaimKb = try c.decodeIfPresent(Int.self, forKey: .reclaimKb) ?? -1
+        lastCommit = try c.decodeIfPresent(Int.self, forKey: .lastCommit) ?? 0
+        base = try c.decodeIfPresent(String.self, forKey: .base) ?? "(none)"
+        baseSource = try c.decodeIfPresent(String.self, forKey: .baseSource) ?? "unresolved"
+        primary = try c.decodeIfPresent(Bool.self, forKey: .primary) ?? false
+        removal = try c.decodeIfPresent(RemovalInfo.self, forKey: .removal)
+        isBase = try c.decodeIfPresent(Bool.self, forKey: .isBase) ?? false
+        pr = try c.decodeIfPresent(PRInfo.self, forKey: .pr)
+        prActivity = try c.decodeIfPresent(PRInfo.self, forKey: .prActivity)
+        soloLog = try c.decodeIfPresent([String].self, forKey: .soloLog) ?? []
+        folder = try c.decodeIfPresent(FolderInfo.self, forKey: .folder)
+    }
     public var name: String { branch ?? "Detached · " + URL(fileURLWithPath: path).lastPathComponent }
     public var removalReady: Bool { removal?.state == "ready" }
     public var removalBlocked: Bool { removal?.state == "blocked" }
@@ -132,7 +203,7 @@ public struct Worktree: Decodable {
     }
 }
 
-public struct Face: Decodable {
+public struct Face: Decodable, Sendable {
     public let mood: String
     public let meaning: String
     public let eyes: String
@@ -145,6 +216,17 @@ public struct Face: Decodable {
         self.tint = tint; self.bob = bob; self.gauge = gauge
     }
 
+    enum CodingKeys: String, CodingKey { case mood, meaning, eyes, tint, bob, gauge }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        mood = try c.decodeIfPresent(String.self, forKey: .mood) ?? "calm"
+        meaning = try c.decodeIfPresent(String.self, forKey: .meaning) ?? ""
+        eyes = try c.decodeIfPresent(String.self, forKey: .eyes) ?? "open"
+        tint = try c.decodeIfPresent(String.self, forKey: .tint) ?? "#3fb27f"
+        bob = try c.decodeIfPresent([Int].self, forKey: .bob) ?? [0, 0, 1, 1]
+        gauge = try c.decodeIfPresent(Int.self, forKey: .gauge) ?? 0
+    }
+
     /// The engine's own proud face (mascot.py MOODS), worn for a moment after
     /// a cleanup the person just confirmed. Every other face is the engine's
     /// verdict on the disk; this one answers what they did.
@@ -154,7 +236,7 @@ public struct Face: Decodable {
     }
 }
 
-public struct Envelope: Decodable {
+public struct Envelope: Decodable, Sendable {
     /// Mutable so a locally applied outcome can keep it consistent with
     /// `worktrees`. Grouping rows by status is arithmetic, not judgement —
     /// unlike the headline and the mood, which stay exactly as the engine
@@ -187,6 +269,8 @@ public struct Envelope: Decodable {
     public var roots: [String] = []
     /// Folders that held worktrees and now hold nothing but `.DS_Store`.
     public var emptyLocations: [String] = []
+    /// Where git's worktree list and the folders on disk disagree.
+    public var leftovers: [Leftover] = []
     public var configPath: String = ""
     /// Set only by a partial pass: the worktrees whose sizes are new. Every
     /// other size in it is unmeasured, not zero.
@@ -195,6 +279,7 @@ public struct Envelope: Decodable {
         case counts, notices, face, worktrees, headline, insights
         case unconfigured, candidates, roots
         case emptyLocations = "empty_locations"
+        case leftovers
         case configPath = "config_path"
         case measuredPaths = "measured_paths"
         case reclaimKb = "reclaim_kb"
@@ -216,13 +301,39 @@ public struct Envelope: Decodable {
         candidates = try c.decodeIfPresent([RootCandidate].self, forKey: .candidates) ?? []
         roots = try c.decodeIfPresent([String].self, forKey: .roots) ?? []
         emptyLocations = try c.decodeIfPresent([String].self, forKey: .emptyLocations) ?? []
+        leftovers = try c.decodeIfPresent([Leftover].self, forKey: .leftovers) ?? []
         configPath = try c.decodeIfPresent(String.self, forKey: .configPath) ?? ""
         measuredPaths = try c.decodeIfPresent([String].self, forKey: .measuredPaths)
     }
 }
 
+/// What git and the disk disagree about: a worktree git lists with no folder
+/// (`prunable`), a checkout whose registration git pruned (`unlinked`), a
+/// folder holding only rebuildable output a removal left (`residue`), or
+/// a folder where an agent keeps worktrees that git has no worktree for
+/// (`orphan`).
+public struct Leftover: Codable, Hashable, Identifiable, Sendable {
+    public let kind: String
+    public let repo: String
+    public let path: String
+    public let kb: Int
+    public let main: String
+    public let reason: String
+    public var id: String { kind + ":" + path }
+    enum CodingKeys: String, CodingKey { case kind, repo, path, kb, main, reason }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "orphan"
+        repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
+        path = try c.decode(String.self, forKey: .path)
+        kb = try c.decodeIfPresent(Int.self, forKey: .kb) ?? 0
+        main = try c.decodeIfPresent(String.self, forKey: .main) ?? ""
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+    }
+}
+
 /// A folder the engine found repositories in, and how many.
-public struct RootCandidate: Decodable, Identifiable, Equatable {
+public struct RootCandidate: Decodable, Identifiable, Equatable, Sendable {
     public let root: String
     public let repos: Int
     public var id: String { root }
@@ -234,7 +345,7 @@ public struct RootCandidate: Decodable, Identifiable, Equatable {
     }
 }
 
-public struct Insight: Decodable, Identifiable {
+public struct Insight: Decodable, Identifiable, Sendable {
     public let id: String
     public let label: String
     public let tint: String

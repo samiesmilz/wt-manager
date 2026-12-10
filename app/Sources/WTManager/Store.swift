@@ -1,6 +1,13 @@
 import SwiftUI
 import WTManagerKit
 
+/// Keys read both by the store and by the plain structs that build engine
+/// arguments, so they live outside the main-actor class.
+enum SettingKey {
+    static let fetch = "wtmanager.fetchBeforeReview"
+    static let branch = "wtmanager.deleteFinishedBranch"
+}
+
 /// Everything the UI reads, in one place.
 ///
 /// Both surfaces — the window and the menu bar item — observe this object, so
@@ -35,7 +42,6 @@ final class Store: ObservableObject {
     @Published var completion: Plan?
     @Published private(set) var scanProgress: Engine.Progress?
     @Published var history = CleanupHistory()
-    @Published var celebration: UUID?
     @Published var prLifecycle = PRLifecycle()
     @AppStorage("wtmanager.mergeNudges") var mergeNudges = true
     private let prLifecycleKey = "wtmanager.prLifecycle.v1"
@@ -43,9 +49,9 @@ final class Store: ObservableObject {
         if let data = try? JSONEncoder().encode(prLifecycle) { UserDefaults.standard.set(data, forKey: prLifecycleKey) }
     }
     func dismissMerge(_ id: String) { prLifecycle.dismiss(id); savePRLifecycle() }
+    func dismissReview(_ id: String) { prLifecycle.dismissReview(id); savePRLifecycle() }
     let updates = UpdateChecker()
     @AppStorage("wtmanager.automaticUpdates") var automaticUpdates = false
-    @AppStorage("wtmanager.celebrations") var celebrationsEnabled = true
     @AppStorage("wtmanager.dismissedUpdate") var dismissedUpdate = ""
     private let historyKey = "wtmanager.cleanupHistory.v1"
     func saveHistory() {
@@ -64,11 +70,35 @@ final class Store: ObservableObject {
 
     @AppStorage("wtmanager.floatingMascot") var floatingMascot = true
     @AppStorage("wtmanager.mascotWanders") var mascotWanders = false
+    /// Desktop companion size: "small" | "medium" | "large".
+    @AppStorage("wtmanager.mascotScale") var mascotScale: String = "medium"
 
     @AppStorage("wtmanager.skin") var skin: String = "acorn"
     /// Which character, or `Store.ownFigure` for a picture the person chose.
     @AppStorage("wtmanager.figure") var figure: String = "cat"
+    /// Callbacks wired by AppDelegate for live desktop-companion triggers from MascotsView.
+    var onPetMascot: (() -> Void)?
+    var onStrollNow: (() -> Void)?
+    var onResetMascotPosition: (() -> Void)?
+    private let figureCoatsKey = "wtmanager.figureCoats.v1"
     @AppStorage("wtmanager.theme") var theme: String = "system"     // system | light | dark
+    /// Bundle identifiers. An empty editor means "the first one installed".
+    /// The last line a one-sentence engine command printed, and whether one
+    /// is running. Stored here: an extension cannot hold them.
+    @Published var commandNote: String?
+    @Published var commandRunning = false
+    /// The sheet put away while its work carries on. The plan itself stays:
+    /// it is what the result lands in, and what keeps Quit off.
+    @Published var planHidden = false
+    @AppStorage("wtmanager.diskNotifications") var diskNotifications = true
+    /// Opt-in: a banner in Notification Center when a pull request merges
+    /// while the window is not in front.
+    @AppStorage("wtmanager.systemNotifications") var systemNotifications = false
+    /// Two choices about a delete review, read where its arguments are built.
+    @AppStorage(SettingKey.fetch) var fetchBeforeReview = false
+    @AppStorage(SettingKey.branch) var deleteFinishedBranch = false
+    @AppStorage("wtmanager.terminal") var terminalApp: String = "com.apple.Terminal"
+    @AppStorage("wtmanager.editor") var editorApp: String = ""
     /// Free text, applied to the rows. Kept out of the engine on purpose:
     /// filtering is a question about what you want to look at, not about what
     /// is true, and the counts and the mood must not move when you narrow it.
@@ -85,55 +115,23 @@ final class Store: ObservableObject {
     /// ⌘F. The filter lives on the folder list, so asking for it there.
     func focusTheFilter() { page = .folders; focusFilter += 1 }
 
-    enum Page { case folders, locations, mascots }
+    enum Page { case folders, running, kept, mascots }
+    /// The sidebar's third filter: who made the folder, nil for all.
+    @Published var madeByFilter: String?
+    static let makers: [String] = ["Claude Code", "Codex", "By hand"]
+    /// Whose convention put a folder where it is, read from its path.
+    static func madeBy(_ path: String) -> String {
+        if path.contains("/.claude/worktrees/") { return "Claude Code" }
+        if path.contains("/.codex/") { return "Codex" }
+        return "By hand"
+    }
+    var leftovers: [Leftover] { envelope?.leftovers ?? [] }
     @Published var page: Page = .folders
-    /// The sidebar's filters: one verdict (`safe`, `busy`, `unsaved`, `kept`)
-    /// and one location, each nil for all.
+    /// The sidebar's verdict filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
     @Published var verdictFilter: String?
-    @Published var locationFilter: String?
 
     /// Every worktree folder the engine judged, main checkouts excluded.
     var folderRows: [Worktree] { (envelope?.worktrees ?? []).filter { $0.folder != nil } }
-
-    static let elsewhere = "Elsewhere"
-
-    /// Where a folder sits, as the list groups it: its parent, home as `~`,
-    /// or "Elsewhere" for a folder alone in its parent, so a long tail of
-    /// one-folder places does not bury the full ones.
-    func location(of w: Worktree) -> String {
-        let parent = Self.parent(w)
-        return folderRows.filter { Self.parent($0) == parent }.count > 1 ? parent : Self.elsewhere
-    }
-
-    static func parent(_ w: Worktree) -> String {
-        let home = NSHomeDirectory()
-        let p = (w.path as NSString).deletingLastPathComponent
-        return p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p
-    }
-
-    /// The places folders live, fullest first, "Elsewhere" last.
-    var locations: [(id: String, count: Int)] {
-        var counts: [String: Int] = [:]
-        let byParent = Dictionary(grouping: folderRows, by: Self.parent)
-        for (parent, ws) in byParent { counts[ws.count > 1 ? parent : Self.elsewhere, default: 0] += ws.count }
-        return counts.map { (id: $0.key, count: $0.value) }
-            .sorted { a, b in
-                if (a.id == Self.elsewhere) != (b.id == Self.elsewhere) { return b.id == Self.elsewhere }
-                return a.count != b.count ? a.count > b.count : a.id < b.id
-            }
-    }
-
-    /// A location's short name: its folder, with as much of the way to it as
-    /// it takes to tell it apart from another of the same name.
-    func locationLabel(_ id: String) -> String {
-        guard id != Self.elsewhere else { return id }
-        let parts = id.split(separator: "/").map(String.init)
-        let others = locations.map(\.id).filter { $0 != id && $0 != Self.elsewhere }
-            .map { $0.split(separator: "/").map(String.init) }
-        var n = 1
-        while n < parts.count, others.contains(where: { Array($0.suffix(n)) == Array(parts.suffix(n)) }) { n += 1 }
-        return parts.suffix(n).joined(separator: "/")
-    }
 
     /// Folders that held worktrees and are empty now, as the last scan saw
     /// them, less any removed since.
@@ -155,14 +153,13 @@ final class Store: ObservableObject {
         envelope?.emptyLocations.removeAll { gone.contains($0) }
     }
 
-    /// Search and location: what a verdict count in the sidebar counts over.
-    func inScope(_ w: Worktree) -> Bool {
-        passes(w) && (locationFilter == nil || location(of: w) == locationFilter)
-    }
+    /// Search filter: what a verdict count in the sidebar counts over.
+    func inScope(_ w: Worktree) -> Bool { passes(w) }
 
     let mascot: Mascot?
     private let engine = Engine()
     private var timers: [Timer] = []
+    private var wakeObserver: NSObjectProtocol?
 
     init(mascot: Mascot?) {
         self.mascot = mascot
@@ -199,17 +196,28 @@ final class Store: ObservableObject {
         refresh(measureDisk: false) { [weak self] in
             self?.refresh(measureDisk: true)
         }
+        refreshRunning()
         Pulse.shared.start()
         if automaticUpdates { updates.check() }
-        timers.append(Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 self?.refresh(measureDisk: false)
                 if self?.automaticUpdates == true { self?.updates.check() }
             }
-        })
-        timers.append(Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh(measureDisk: true) }
-        })
+        }
+        fast.tolerance = 30
+        timers.append(fast)
+        let disk = Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh(measureDisk: true) }
+        }
+        disk.tolerance = 120
+        timers.append(disk)
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.catchUp() }
+                }
+        }
     }
 
     /// A refresh that waits its turn. `refresh` drops the request when one is
@@ -237,6 +245,7 @@ final class Store: ObservableObject {
     /// moment someone looks at the window is the moment that matters, and
     /// counts cost about eight seconds, so looking at it is the trigger.
     func catchUp(staleAfter: TimeInterval = 15) {
+        refreshRunning()
         guard Date().timeIntervalSince(countedAt) > staleAfter else { return }
         refreshWhenIdle(measureDisk: false)
     }
@@ -267,10 +276,6 @@ final class Store: ObservableObject {
                 }
                 if env.measuredDisk {
                     self.disk = (env.totalKb, env.reclaimKb)
-                    if env.notices.isEmpty {
-                        self.history.measure(roots: env.roots, totalKb: env.totalKb, rebuildableKb: env.reclaimKb)
-                        self.saveHistory()
-                    }
                     var sizes: [String: (size: Int, reclaim: Int)] = [:]
                     for w in env.worktrees { sizes[w.path] = (w.sizeKb, w.reclaimKb) }
                     self.lastSizes = sizes
@@ -300,6 +305,7 @@ final class Store: ObservableObject {
                 self.envelope = env
                 self.error = nil
                 self.countedAt = Date()
+                self.announceMerges(); self.announceReviews(); self.announceDisk()
             case .failure(let e):
                 self.error = e.localizedDescription
             }
@@ -321,47 +327,68 @@ final class Store: ObservableObject {
     }
 
 
-    /// Hand the store an envelope directly, for rendering without an engine.
-    func load(_ env: Envelope) {
-        envelope = env
-        if env.measuredDisk { disk = (env.totalKb, env.reclaimKb) }
+    // MARK: - running
+
+    /// What is listening right now. Read on its own channel, so it never
+    /// waits behind a counts or disk pass.
+    @Published private(set) var running: RunningEnvelope?
+    @Published private(set) var runningError: String?
+    /// Servers a stop has been sent for and not yet answered.
+    @Published private(set) var stopping: Set<String> = []
+    /// What the last stop did, and the server it could not end, if any.
+    @Published var stopOutcome: (result: StopResult, server: RunningServer)?
+    private var readingRunning = false
+
+    /// Dev servers in worktrees: the sidebar's count.
+    var runningCount: Int { running?.serverCount ?? 0 }
+
+    /// The full scan's figure for a worktree, which knows about its PR's
+    /// target; the Running read measures against the repo's usual base.
+    func behind(of path: String) -> Int? {
+        envelope?.worktrees.first { $0.path == path }?.behind
     }
 
-    /// A plan for the snapshot: two worktrees in, one .env set aside, one kept out.
-    static func samplePlan() -> Plan? {
-        // A raw literal: the JSON's own \n escapes must reach the decoder as
-        // escapes, and an ordinary multi-line literal turns them into newlines.
-        let json = #"""
-        {"kind":"reap","text":"skip web/feat/keys (2 unpushed — --force overrides)\n  web   feat/campaign-cards   merged 1.2G\n           keeping .env.local — set aside first\n  mobile   fix/badge-bob   empty 640M\n\n2 worktrees, 1.8G\ndry run — add --yes to remove them\n",
-         "paths":["/Users/me/worktrees/web/feat-campaign-cards","/Users/me/worktrees/mobile/fix-badge-bob"],
-         "plan":"abc123","count":2,"kb":1887436,
-         "skipped":[{"path":"/Users/me/worktrees/web/feat-keys","repo":"web","name":"feat/keys","why":"2 unpushed","override":"--force"}],
-         "precious":{"/Users/me/worktrees/web/feat-campaign-cards":[".env.local"]},
-         "kept_in":"/Users/me/.local/share/wt-manager/kept","keeps_unknown":true,
-         "unknown":{"/Users/me/worktrees/mobile/fix-badge-bob":[".wt-ports","notes.txt"]}}
-        """#
-        let r: PlanResult
-        do { r = try JSONDecoder().decode(PlanResult.self, from: Data(json.utf8)) }
-        catch { print("sample plan:", error); print(json); return nil }
-        var p = Plan(action: Action(kind: .reap))
-        p.preview = r
-        p.stage = .reviewing
-        return p
-    }
-
-    /// The same plan at another stage, so every state of the sheet can be
-    /// rendered offscreen. The working and finished states used to be visible
-    /// only by actually deleting something, which is why one of them was a
-    /// 500pt box with one line in it for as long as it was.
-    static func samplePlan(_ stage: Plan.Stage, progress: Engine.Progress? = nil) -> Plan? {
-        guard var p = samplePlan() else { return nil }
-        p.stage = stage
-        p.progress = progress
-        p.since = Date().addingTimeInterval(-48)
-        if stage == .done {
-            p.result = decodePlan(#"{"kind":"reap","text":"removed web/feat/campaign-cards\nremoved mobile/fix/badge-bob\n\n2 removed, 1.8G returned\n","paths":[],"plan":"abc123","done":true,"removed":2,"freed_kb":1887436,"completed_paths":["/demo/web/feat/campaign-cards","/demo/mobile/fix/badge-bob"]}"#)
+    func refreshRunning() {
+        guard !readingRunning else { return }
+        readingRunning = true
+        engine.live(["--json", "ports"]) { [weak self] result in
+            guard let self else { return }
+            self.readingRunning = false
+            switch result {
+            case .success(let data):
+                if let env = try? JSONDecoder().decode(RunningEnvelope.self, from: data) {
+                    if self.running != env { self.running = env }
+                    if self.runningError != env.error { self.runningError = env.error }
+                } else {
+                    self.runningError = "The list of running servers could not be read."
+                }
+            case .failure(let error):
+                self.runningError = error.localizedDescription
+            }
         }
-        return p
+    }
+
+    /// Ask the engine to stop one server. It checks again that the pid is
+    /// still the process shown here before it signals anything.
+    func stop(_ server: RunningServer, force: Bool = false) {
+        guard !stopping.contains(server.id) else { return }
+        stopping.insert(server.id)
+        stopOutcome = nil
+        engine.live(server.stopArguments(force: force)) { [weak self] result in
+            guard let self else { return }
+            self.stopping.remove(server.id)
+            switch result {
+            case .success(let data):
+                if let answer = try? JSONDecoder().decode(StopResult.self, from: data) {
+                    self.stopOutcome = (answer, server)
+                } else {
+                    self.runningError = "The engine's answer to the stop could not be read."
+                }
+            case .failure(let error):
+                self.runningError = error.localizedDescription
+            }
+            self.refreshRunning()
+        }
     }
 
     /// The id that means "not one of ours".
@@ -402,16 +429,65 @@ final class Store: ObservableObject {
     /// this window anybody discovers without being told, and a coat is the
     /// safest thing a stray click can change — it means nothing, it is
     /// visible immediately, and one more click undoes it.
+    /// Remembered coat per character, falling back to the coat the character was drawn in.
+    func savedCoat(for figureId: String) -> String {
+        let saved = UserDefaults.standard.dictionary(forKey: figureCoatsKey) as? [String: String]
+        if let coat = saved?[figureId], mascot?.skins[coat] != nil { return coat }
+        return Mascot.drawnCoats[figureId] ?? mascot?.defaultSkin ?? "acorn"
+    }
+
+    func selectFigure(_ id: String) {
+        figure = id
+        if id != Self.ownFigure {
+            skin = savedCoat(for: id)
+        }
+    }
+
+    func selectSkin(_ coat: String) {
+        skin = coat
+        guard figure != Self.ownFigure else { return }
+        var saved = (UserDefaults.standard.dictionary(forKey: figureCoatsKey) as? [String: String]) ?? [:]
+        saved[figure] = coat
+        UserDefaults.standard.set(saved, forKey: figureCoatsKey)
+    }
+
+    /// Pick a fresh character (different from the current one) and a fitting coat.
+    func surpriseMascot() {
+        guard let figures = mascot?.figures, figures.count > 1 else { return }
+        let choices = figures.filter { $0.id != figure }
+        guard let pick = choices.randomElement() else { return }
+        figure = pick.id
+        if Bool.random(), let coats = mascot?.skins.keys.sorted(), let coat = coats.randomElement() {
+            selectSkin(coat)
+        } else {
+            skin = savedCoat(for: pick.id)
+        }
+    }
+
+    var currentMascotName: String {
+        if usingOwnImage { return "Yours" }
+        return mascot?.figures.first(where: { $0.id == figure })?.name ?? "Wity"
+    }
+
+    /// Jump straight to freeable folders when clicking the disk balloon.
+    func showFreeable() {
+        query = ""
+        madeByFilter = nil
+        page = .folders
+        let hasSafe = folderRows.contains { $0.folder?.verdict == "safe" } || !emptyLocations.isEmpty
+        verdictFilter = hasSafe ? "safe" : nil
+    }
+
     func nextCharacter() {
         guard let figures = mascot?.figures, !figures.isEmpty else { return }
         let next = figures.firstIndex(where: { $0.id == figure }).map { ($0 + 1) % figures.count } ?? 0
-        figure = figures[next].id
+        selectFigure(figures[next].id)
     }
 
     func nextSkin() {
         guard let names = mascot?.skins.keys.sorted(), !names.isEmpty else { return }
         let i = names.firstIndex(of: skin).map { $0 + 1 } ?? 0
-        skin = names[i % names.count]
+        selectSkin(names[i % names.count])
     }
 
     /// Ask for a picture and adopt it. Returns false if the person cancelled
@@ -469,8 +545,12 @@ final class Store: ObservableObject {
             self.showingSettings = false
             // Counts first and disk behind them, exactly as at launch — the
             // first scan of a machine nobody has measured is the slow one.
-            self.refresh(measureDisk: false) { [weak self] in
-                self?.refresh(measureDisk: true)
+            if self.busy {
+                self.refreshWhenIdle(measureDisk: true)
+            } else {
+                self.refresh(measureDisk: false) { [weak self] in
+                    self?.refresh(measureDisk: true)
+                }
             }
         }
     }
@@ -493,12 +573,11 @@ final class Store: ObservableObject {
     func show(_ w: Worktree) {
         query = ""
         verdictFilter = nil
-        locationFilter = nil
         page = .folders
         focusPath = w.path
     }
 
-    var filtering: Bool { !query.isEmpty || verdictFilter != nil || locationFilter != nil }
+    var filtering: Bool { !query.isEmpty || verdictFilter != nil || madeByFilter != nil }
 
     /// The search field: one rule for the page and the status bar's "N shown".
     func passes(_ w: Worktree) -> Bool {
@@ -520,7 +599,13 @@ final class Store: ObservableObject {
     /// means. `MB` cannot be read as anything else, and costs one character.
     /// Kept in step with `human()` in the engine, which formats the same
     /// numbers for the table.
-    static func human(_ kb: Int) -> String { DiskSize.human(kb) }
+    /// "27 GB", with a space that cannot break: the number and its unit are
+    /// two words. The engine's own text keeps its compact form.
+    static func human(_ kb: Int) -> String {
+        let compact: String = DiskSize.human(kb)
+        guard let unit = compact.firstIndex(where: { $0.isLetter }), unit != compact.startIndex else { return compact }
+        return String(compact[..<unit]) + "\u{00A0}" + String(compact[unit...])
+    }
 }
 
 // MARK: - reclaim
@@ -612,7 +697,7 @@ extension Store {
                 return "You are done with this work, so it goes, but not without a copy. Edits are saved as a patch, commits stay on their branch or are saved as a bundle when they are on none, and only unrecognised files too large to set aside are deleted outright."
             }
             if folders {
-                return "Each folder is deleted through git, which keeps its branch. Nothing that exists only on this Mac goes: .env files and keys are set aside, and a merged PR's stray edits are saved first."
+                return "Each folder is deleted through git, which keeps its branch. Nothing that exists only on this Mac goes: .env files and keys are set aside, and stray edits on merged or review folders are saved first."
             }
             if discardChanges {
                 return "For pull requests that merged with every commit inside them. Uncommitted edits are saved as a patch and untracked files copied and verified, then the worktree is removed."
@@ -633,6 +718,12 @@ extension Store {
             if kind == .reap && discardChanges { a += ["--discard-changes"] }
             if kind == .reap && folders { a += ["--folders"] }
             if kind == .reap && discardWork { a += ["--discard-work"] }
+            // The preview asks the remote, so what you review is current. The
+            // commit does not ask again: it acts on exactly what was reviewed.
+            if kind == .reap && !paths.isEmpty && UserDefaults.standard.bool(forKey: SettingKey.fetch) {
+                a += ["--fetch"]
+            }
+            if kind == .reap && UserDefaults.standard.bool(forKey: SettingKey.branch) { a += ["--delete-branch"] }
             for p in paths { a += ["--path", p] }
             return a
         }
@@ -648,6 +739,10 @@ extension Store {
             if kind == .reap && discardChanges { a += ["--discard-changes"] }
             if kind == .reap && folders { a += ["--folders"] }
             if kind == .reap && discardWork { a += ["--discard-work"] }
+            // Whether branches go is part of the plan's hash. It is read from
+            // the reviewed plan, not the switch, so flipping the switch after
+            // a review cannot change what that review approved.
+            if kind == .reap && !preview.branches.isEmpty { a += ["--delete-branch"] }
             for p in preview.paths { a += ["--path", p] }
             return a + ["--plan", preview.plan, "--yes"]
         }
@@ -683,6 +778,10 @@ extension Store {
         var changesKeptIn: String = ""
         /// Commits on no remote, and where each set ends up.
         var commits: [String: String] = [:]
+        /// Finished branches that go with their folders, by folder path.
+        var branches: [String: String] = [:]
+        /// Protected files that are the main checkout's own copy: not set aside.
+        var duplicates: [String: [String]] = [:]
         /// Unrecognised files too large to set aside, deleted with the folder.
         var droppedUnknown: [String: [String]] = [:]
         var done: Bool = false
@@ -693,6 +792,7 @@ extension Store {
         var rc: Int = 0
         enum CodingKeys: String, CodingKey {
             case kind, text, paths, plan, count, kb, skipped, precious, unknown, entries, changes, commits
+            case branches, duplicates
             case done, removed, failed, rc
             case changesKeptIn = "changes_kept_in"
             case droppedUnknown = "dropped_unknown"
@@ -716,6 +816,8 @@ extension Store {
             unknown = try c.decodeIfPresent([String: [String]].self, forKey: .unknown) ?? [:]
             entries = try c.decodeIfPresent([String: [String]].self, forKey: .entries) ?? [:]
             changes = try c.decodeIfPresent([String: [String]].self, forKey: .changes) ?? [:]
+            branches = try c.decodeIfPresent([String: String].self, forKey: .branches) ?? [:]
+            duplicates = try c.decodeIfPresent([String: [String]].self, forKey: .duplicates) ?? [:]
             changesKeptIn = try c.decodeIfPresent(String.self, forKey: .changesKeptIn) ?? ""
             commits = try c.decodeIfPresent([String: String].self, forKey: .commits) ?? [:]
             droppedUnknown = try c.decodeIfPresent([String: [String]].self, forKey: .droppedUnknown) ?? [:]
@@ -767,9 +869,8 @@ extension Store {
                     p.preview = parsed
                     for skip in parsed.skipped {
                         if let i = self.envelope?.worktrees.firstIndex(where: { $0.path == skip.path }),
-                           let data = try? JSONSerialization.data(withJSONObject: ["state": "blocked", "reason": skip.why]),
-                           let info = try? JSONDecoder().decode(RemovalInfo.self, from: data), action.kind == .reap {
-                            self.envelope?.worktrees[i].removal = info
+                           action.kind == .reap {
+                            self.envelope?.worktrees[i].removal = RemovalInfo(state: "blocked", reason: skip.why)
                         }
                     }
                     p.stage = .reviewing
@@ -790,18 +891,20 @@ extension Store {
     func commit() {
         guard var p = plan, p.stage == .reviewing, let preview = p.preview,
               !preview.paths.isEmpty else { return }
+        let planID = p.id
         let action = p.action
         p.stage = .committing
         p.progress = nil
         p.since = Date()
+        planHidden = false
         plan = p
         var absorbed = false
         engine.run(["--json"] + action.commitArgs(for: preview), progress: { [weak self] pr in
-            guard let self, var plan = self.plan, plan.action == action else { return }
+            guard let self, var plan = self.plan, plan.id == planID else { return }
             plan.progress = pr
             self.plan = plan
         }) { [weak self] result in
-            guard let self, var p = self.plan, p.action == action else { return }
+            guard let self, var p = self.plan, p.id == planID else { return }
             switch result {
             case .success(let text):
                 p.result = Self.decodePlan(text)
@@ -825,20 +928,21 @@ extension Store {
             p.progress = nil
             p.since = Date()
             self.plan = p
+            // Hidden while it worked: a finished run reports through the
+            // banner, and anything that needs a decision brings the sheet back.
+            let wasHidden: Bool = self.planHidden
+            self.planHidden = false
+            if wasHidden, p.stage == .done, (p.result?.failed ?? 0) == 0 { self.plan = nil }
             if p.stage == .done, let r = p.result {
                 self.completion = p
                 if self.history.reward(id: p.id, done: r.done, completed: r.completedPaths.count, freedKb: r.freedKb) {
                     self.saveHistory()
-                    if self.celebrationsEnabled && r.failed == 0 {
-                        self.celebration = p.id
-                        let cheer = r.freedKb > 0 ? Face.cheer(freedKb: r.freedKb) : nil
+                    if r.failed == 0, r.freedKb > 0 {
+                        let cheer = Face.cheer(freedKb: r.freedKb)
                         self.cheer = cheer
-                        let rewardID = p.id
                         Task { @MainActor [weak self] in
-                            try? await Task.sleep(nanoseconds: 2_800_000_000)
-                            if self?.celebration == rewardID { self?.celebration = nil }
-                            try? await Task.sleep(nanoseconds: 5_200_000_000)
-                            if let cheer, self?.cheer?.meaning == cheer.meaning { self?.cheer = nil }
+                            try? await Task.sleep(nanoseconds: 6_000_000_000)
+                            if self?.cheer?.meaning == cheer.meaning { self?.cheer = nil }
                         }
                     }
                 }
@@ -927,8 +1031,6 @@ extension Store {
         return true
     }
 
-    static func decodePlanForSnapshot(_ text: String) -> PlanResult? { decodePlan(text) }
-
     private static func decodePlan(_ text: String) -> PlanResult? {
         // The engine emits one JSON line. Parse that line independently of
         // stderr; a warning mentioning {braces} must not hide a partial result.
@@ -945,9 +1047,90 @@ extension Store {
     }
 
     func openInTerminal(_ w: Worktree) {
-        NSWorkspace.shared.open([URL(fileURLWithPath: w.path)],
-            withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
-            configuration: NSWorkspace.OpenConfiguration())
+        if !OpenWith.open(w.path, with: terminalApp) {
+            OpenWith.open(w.path, with: "com.apple.Terminal")
+        }
+    }
+
+    /// The editor chosen in Settings, or the first one installed; nil if none.
+    var editorChoice: OpenWith.App? {
+        let found: [OpenWith.App] = OpenWith.installed(OpenWith.editors)
+        return found.first { $0.id == editorApp } ?? found.first
+    }
+
+    func openInEditor(_ w: Worktree) {
+        guard let editor = editorChoice else { NSSound.beep(); return }
+        OpenWith.open(w.path, with: editor.id)
+    }
+
+    /// Pick a Claude Code session back up where it left off. Claude resumes a
+    /// worktree session from the repo's main checkout, by the worktree's name,
+    /// so that is the command; Terminal runs it from a one-line script.
+    func resumeInClaude(_ w: Worktree) {
+        let folder = URL(fileURLWithPath: w.path)
+        let name = folder.lastPathComponent
+        let parent = folder.deletingLastPathComponent()
+        let grand = parent.deletingLastPathComponent()
+        guard parent.lastPathComponent == "worktrees", grand.lastPathComponent == ".claude" else {
+            openInTerminal(w)
+            return
+        }
+        // `<repo>/.claude/worktrees/<name>`: three steps up is the repo.
+        let repo = grand.deletingLastPathComponent().path
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let script = "#!/bin/zsh -l\nrm -f -- \"$0\"\ncd \(quoted(repo)) && exec claude --worktree \(quoted(name)) --resume\n"
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wt-manager-resume-\(UUID().uuidString).command")
+        do {
+            try script.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+            NSWorkspace.shared.open(file)
+        } catch {
+            NSSound.beep()
+        }
+    }
+
+    /// A one-sentence engine command: unlock, prune, push. Its last line is
+    /// shown as a note, and the list is read again so the result is on screen.
+    func runCommand(_ args: [String]) {
+        guard !commandRunning else { return }
+        commandRunning = true
+        engine.run(args) { [weak self] result in
+            guard let self else { return }
+            self.commandRunning = false
+            switch result {
+            case .success(let text): self.commandNote = Store.lastLine(text)
+            case .failure(let e): self.commandNote = Store.lastLine(e.localizedDescription)
+            }
+            self.refreshWhenIdle(measureDisk: false)
+        }
+    }
+
+    /// The other way to be rid of a folder: the whole thing to the Trash,
+    /// intact, then git told it is gone. Nothing is freed until the Trash is
+    /// emptied, and until then it can be put back and re-registered.
+    func moveToTrash(_ w: Worktree) {
+        guard !commandRunning else { return }
+        let main: String? = envelope?.worktrees.first { other in
+            other.primary && (w.repoId != nil ? other.repoId == w.repoId : other.repo == w.repo)
+        }?.path
+        do {
+            try FileManager.default.trashItem(at: URL(fileURLWithPath: w.path), resultingItemURL: nil)
+        } catch {
+            commandNote = "Could not move it to the Trash: " + error.localizedDescription
+            return
+        }
+        if let main {
+            runCommand(["prune", "--path", main, "--yes"])
+        } else {
+            commandNote = "Moved to the Trash. Its git entry is cleared on the next prune."
+            refreshWhenIdle(measureDisk: false)
+        }
+    }
+
+    static func lastLine(_ text: String) -> String {
+        let lines: [String] = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.last { !$0.isEmpty } ?? "Done"
     }
 
     func openPR(_ w: Worktree) {
@@ -959,12 +1142,24 @@ extension Store {
 // MARK: - formatting
 
 extension Store {
-    static func date(_ epoch: Int) -> String {
-        guard epoch > 0 else { return "—" }
+    private static let mediumDateTime: DateFormatter = {
         let f = DateFormatter()
         f.dateStyle = .medium
         f.timeStyle = .short
-        return f.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
+        return f
+    }()
+
+    private static let mediumDateOnly: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        return f
+    }()
+
+    private static let isoParser = ISO8601DateFormatter()
+
+    static func date(_ epoch: Int) -> String {
+        guard epoch > 0 else { return "—" }
+        return mediumDateTime.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
     }
 
     static func ago(_ days: Int) -> String {
@@ -980,11 +1175,7 @@ extension Store {
 
     /// ISO8601 from the forge, as something a person reads.
     static func stamp(_ iso: String) -> String? {
-        guard !iso.isEmpty else { return nil }
-        let parser = ISO8601DateFormatter()
-        guard let d = parser.date(from: iso) else { return nil }
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        return f.string(from: d)
+        guard !iso.isEmpty, let d = isoParser.date(from: iso) else { return nil }
+        return mediumDateOnly.string(from: d)
     }
 }

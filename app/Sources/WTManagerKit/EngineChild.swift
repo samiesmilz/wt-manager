@@ -19,8 +19,15 @@ public final class EngineChild {
         running = nil
     }
     public func shutdown() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         stopping = true
-        if running?.isRunning == true { running?.terminate() }
+        let child = running
+        lock.unlock()
+        guard let child, child.isRunning else { return }
+        child.terminate()
+        let pid = child.processIdentifier
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+            if child.isRunning, pid > 0 { kill(pid, SIGKILL) }
+        }
     }
 }
