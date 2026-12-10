@@ -1,7 +1,7 @@
 # The workstation — vision
 
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
-(2026-12); M2 (daemon, store, events) built 2026-12-10; M3 onward is not built. A clickable mockup of the Inbox and Task focus lives in
+(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 onward is not built. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).
 
 ## The shift in one paragraph
@@ -265,7 +265,7 @@ Each milestone ships on its own and is useful on its own.
 | M0 | **Truthful verdicts** — handoff Part A (8 "safe without proof" fixes) | The workstation creates and destroys far more worktrees; the base must not lie | each fix has a failing-then-passing test; `make check` + `python3 -m unittest` green |
 | M1 | **Review lifecycle** — handoff Part B (match by upstream/commit, review-done verdict, nudge) | First task-shaped feature, entirely on existing plumbing | acceptance in the handoff |
 | M2 ✅ | **Daemon + task store + events** | Everything after needs live state | app gets events over the socket; CLI works with the daemon off |
-| M3 | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
+| M3 ✅ | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
 | M4 | **Supervisor + terminals** (tmux, terminal pane, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
 | M5 | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
 | M6 | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
@@ -299,6 +299,60 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   once and its timers resume. App-initiated refreshes and every action still run the engine
   directly, so a long daemon disk pass never makes a click wait. Envelope gained `generated_at`
   (decoded with a default).
+
+### M3 as built (2026-12-10)
+
+- **`wstask.py`**, a sibling stdlib module bundled beside the engine; `ws task new|ls|done`. The
+  engine hands it its own module (`wstask.bind`) instead of being imported twice.
+- **Intent → source**, first that fits: an existing local branch; a remote branch (made local,
+  tracking); a number, `#N`, `owner/repo#N` or a PR/issue URL — PR first (`gh pr view`, else
+  `git fetch <remote> refs/pull/N/head`, so a PR is found without `gh`), then issue (`gh issue
+  view`); else a title. Titles make `feat/<slug>`, issues `fix/<n>-<slug>`. A PR whose own branch
+  is not here yet is checked out tracking it; a fork's, or one whose branch name is already taken
+  locally, is checked out detached at the head commit, so no existing branch is ever moved. A
+  number nobody can look up (offline, no forge) still starts, as `fix/<n>`, and the plan says so.
+- **Where:** the folder most of the repo's linked worktrees share (an agent tool's folders inside
+  the main checkout, like `.claude/worktrees`, do not vote); with none, `<repo>-wt/` beside the
+  main checkout.
+- **Recipe:** `.wt.toml` is read from the commit the task starts at (`git show <ref>:.wt.toml`), so
+  the plan shown is the plan run. Unknown keys and anything it cannot read are errors by line, never
+  a silent fall back to detection. **Decision (owner, 2026-12-10): a small built-in reader.**
+  The engine's floor stays Python 3.9, which has no `tomllib`. A strict reader handles the
+  subset `.wt.toml` uses (top-level `key = value`; strings, integers, booleans, arrays; comments;
+  no tables) and refuses anything else naming the file and line. It decides on every Python, so a
+  file is valid or not regardless of version; where `tomllib` exists (3.11+) it reads the file too
+  and the two must agree, or the file is refused. Tests run the reader directly (so 3.9 covers
+  it) and check agreement on the subset where `tomllib` exists. Install order: `bootstrap`, else `.wt/bootstrap`, else
+  lockfiles (`pnpm-lock.yaml`, `bun.lock[b]`, `package-lock.json` — one JS manager — `uv.lock`,
+  `Package.swift`). `dev` falls back to `package.json`'s `dev` script. `rebuildable` is read and
+  validated; wiring it into cleanup classification is left for a later milestone, since it would
+  change verdict rules.
+- **Env:** `.wt.toml` `env`, else every env file the engine's env-presence check finds in the main
+  checkout (root and `apps/*`, `packages/*`). Each is symlinked; none is opened.
+- **Port leases:** `port_leases(port PRIMARY KEY, task_id, leased_at)`. A lease is one `BEGIN
+  IMMEDIATE` transaction from reading what is held to the insert, so parallel `ws task new` runs
+  (separate connections) cannot share a port, and the primary key is the second wall. A candidate
+  is skipped if `lsof` sees a listener or a bind probe fails on `0.0.0.0`, `::` or `127.0.0.1`
+  (macOS answers differently per address, so all three are probed). Default range 3100–3199.
+- **`--serve`:** `/bin/sh -c "exec <dev>"` in its own session (it outlives `ws` and the app),
+  `PORT` and `WS_TASK` set, output to `~/.local/share/wt-manager/logs/<task>.log`. Pid, `ps` start
+  time and command are recorded once the shell has become the command — the identity `ws stop`
+  uses. `done` signals the process group only while all three still match; what does not exit is
+  reported, not SIGKILLed.
+- **Store v2** (append-only): task columns `state` (`bootstrapping`, `active`,
+  `bootstrap_failed`, `done`), `base`, `source_kind`, `agent`, `port`, `server_pid`,
+  `server_started`, `server_command`, `log_path`; table `port_leases`; `busy_timeout` 5 s so the
+  CLI and the daemon wait for each other. Timeline kinds: `task.created`, `env.linked`,
+  `port.leased`, `install.done|failed`, `server.started|failed`, `task.done`.
+- **Daemon:** the CLI writes the store directly (it must work with the daemon off), so the daemon
+  learns of a change by watching SQLite's `data_version` once a second and emits `task.changed`
+  with the row (or `{id, deleted: true}`). New read-only methods `tasks.get` and `leases`;
+  `tasks.list` takes `include_done`. Task creation stays in the CLI: it runs installs and git
+  writes, which the socket is not for.
+- **Upgrading:** the first `ws task` (or a daemon start) from a v2 build migrates `ws.db`. A v1
+  daemon still running refuses a v2 file on its next start, so install the build (which restarts
+  the daemon) before using `ws task` against real data.
+- `--agent claude|codex` is recorded on the task; nothing is launched until M5.
 
 ## Open decisions
 

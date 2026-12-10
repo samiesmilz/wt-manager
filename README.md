@@ -226,6 +226,27 @@ ws stop --pid 4101 --started "Fri Nov 20 09:14:02 2026" --command node
 
 For scripts, bind confirmation to the preview hash with `--json` and `--plan HASH`. Read `ws --help`, `ws clean --help`, and `ws reap --help` for the complete options, including advanced overrides. The app uses the conservative defaults.
 
+Start a task: one command from intent to a ready checkout. It shows the plan, then makes the branch and worktree (where the repo's worktrees already live), links the main checkout's env files by name, runs the install step, leases a port nothing else holds, and with `--serve` starts the dev server on it:
+
+```sh
+ws task new "Guest checkout keeps the address"     # a title: a new feat/ branch from the base
+ws task new '#388'                                  # an issue: fix/388-…; a PR number: its head
+ws task new feat/search-fuzzy --serve               # an existing branch, server on $PORT
+ws task new acme/web#812 --dry-run                  # the plan only
+ws task ls                                          # tasks, their ports and servers
+ws task done guest-checkout-keeps-the-address       # stop its server, free its port, show the delete review
+```
+
+`done` deletes nothing: it prints the engine's own review for that folder and the `ws reap --folders --path … --yes` that would remove it. A repo can commit a `.wt.toml` (every key optional; absent means detected from lockfiles and `package.json`):
+
+```toml
+bootstrap   = "pnpm install --frozen-lockfile"   # or a list; else .wt/bootstrap, else detected
+dev         = "pnpm dev"                          # what --serve runs, with $PORT set
+ports       = "3100-3199"                         # the range leases come from (default 3100-3199)
+env         = [".env.local", "apps/web/.env"]     # files to link; default: every env file the main checkout has
+rebuildable = ["node_modules", ".next"]           # folders that rebuild themselves
+```
+
 Optional live updates: a background service that refreshes on its own and pushes changes to the app. Nothing needs it; with it off the app and `ws` run the engine themselves.
 
 ```sh
@@ -250,6 +271,7 @@ ws config --clear-cache
 - **Local pages:** Design compare loads `http://localhost:<port>` pages in a web view inside the app, hidden for a capture and visible for **Sign in…**. It keeps that web view's cookies so a sign-in lasts, and loads nothing you did not point it at.
 - **Simulators and devices:** in Design compare's device mode, `xcrun simctl` and `adb` are asked which simulators are booted and which devices are connected, and for one screenshot when you press Capture.
 - **Design images and captures:** copied into Application Support (`wt-manager/compare/`) and never sent anywhere.
+- **Tasks:** `ws task new` runs `git fetch` for that one repo, creates a branch and a worktree, and runs the install command your `.wt.toml` names or your lockfile implies, in that worktree. Env files are *symlinked* from the main checkout by name; their contents are never read or copied. Tasks, their timeline and port leases are kept in `~/.local/share/wt-manager/ws.db`. With `gh`, an issue's or PR's title and head are looked up as for PR status.
 - **Local settings:** watched folders/base pins under `~/.config/wt-manager/`; caches under `~/.cache/wt-manager/`; preserved files under `~/.local/share/wt-manager/kept/`; native appearance, rewards, and measurements in app preferences. Custom images live in Application Support.
 
 Counts refresh about every five minutes, disk measurements about hourly. Opening the window catches up on stale counts. Cached sizes can lag changes outside the app; Refresh requests a full measurement. Duplicate/shared repository content means summed checkout estimates are not an exact measure of unique physical bytes.

@@ -53,21 +53,41 @@ class StoreMigrations(unittest.TestCase):
     def setUp(self):
         self.dir = short_tmp(self)
 
-    def test_empty_file_becomes_v1(self):
+    def test_empty_file_becomes_current(self):
         s = D.Store(self.dir / "ws.db")
         self.addCleanup(s.close)
         self.assertEqual(s.version, len(D.MIGRATIONS))
-        self.assertEqual(s.version, 1)
-        for t in ("schema_migrations", "tasks", "timeline", "seen_events"):
+        self.assertEqual(s.version, 2)
+        for t in ("schema_migrations", "tasks", "timeline", "seen_events", "port_leases"):
             self.assertIn(t, s.tables())
+
+    def test_a_v1_store_upgrades_and_keeps_its_rows(self):
+        """The owner's live ws.db is v1: its rows must survive the v2 columns."""
+        path = self.dir / "ws.db"
+        with sqlite3.connect(str(path)) as db:
+            db.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, "
+                       "applied_at REAL NOT NULL)")
+            for stmt in D.MIGRATIONS[0].split(";"):
+                if stmt.strip():
+                    db.execute(stmt)
+            db.execute("INSERT INTO schema_migrations VALUES (1, 0)")
+            db.execute("INSERT INTO tasks (id, title, created_at, updated_at) "
+                       "VALUES ('old', 'Made by hand', 1, 1)")
+            db.execute("INSERT INTO timeline (at, kind) VALUES (1, 'daemon.started')")
+        s = D.Store(path)
+        self.addCleanup(s.close)
+        self.assertEqual(s.version, 2)
+        t = s.task("old")
+        self.assertEqual((t["title"], t["state"], t["port"]), ("Made by hand", "active", None))
+        self.assertEqual(s.timeline()[0]["kind"], "daemon.started")
 
     def test_reopening_applies_nothing_twice(self):
         D.Store(self.dir / "ws.db").close()
         s = D.Store(self.dir / "ws.db")
         self.addCleanup(s.close)
-        self.assertEqual(s.migrate(), 1)
+        self.assertEqual(s.migrate(), 2)
         with sqlite3.connect(str(self.dir / "ws.db")) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 2)
 
     def test_data_survives_reopen(self):
         s = D.Store(self.dir / "ws.db")
@@ -161,7 +181,7 @@ class Running(unittest.TestCase):
         self.assertTrue(r["pong"])
         self.assertEqual(r["protocol"], D.PROTOCOL)
         st = self.call("status")
-        self.assertEqual(st["schema"], 1)
+        self.assertEqual(st["schema"], len(D.MIGRATIONS))
         self.assertEqual(st["socket"], str(self.sock))
 
     def test_socket_is_the_users_alone(self):

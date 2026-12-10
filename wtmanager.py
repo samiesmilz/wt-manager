@@ -5935,6 +5935,27 @@ def build_parser() -> argparse.ArgumentParser:
                          "lets a client that holds the other sizes see a new "
                          "worktree's size now instead of at the next full measure")
 
+    tk = sub.add_parser("task", parents=[after],
+                        help="start a task: branch, worktree, env, install, port, server")
+    tsub = tk.add_subparsers(dest="task_cmd", parser_class=argparse.ArgumentParser)
+    tn = tsub.add_parser("new", parents=[after],
+                         help="from an issue, a PR, a branch or a title to a ready checkout")
+    tn.add_argument("intent", metavar="ISSUE|PR|BRANCH|TITLE",
+                    help='"#388", "acme/web#388", a PR or issue URL, a branch name, '
+                         'or a title in quotes')
+    tn.add_argument("--serve", action="store_true",
+                    help="start the dev command (.wt.toml `dev`) on the leased $PORT")
+    tn.add_argument("--no-install", action="store_true", help="skip the install step")
+    tn.add_argument("--dry-run", action="store_true", help="show the plan and stop")
+    tn.add_argument("--kind", choices=["feature", "review", "fix", "spike"],
+                    help="what sort of work (default: from the source)")
+    tn.add_argument("--agent", choices=["claude", "codex"],
+                    help="recorded on the task; nothing is launched until M5")
+    tsub.add_parser("ls", parents=[after], help="tasks in the store (--all includes done ones)")
+    td = tsub.add_parser("done", parents=[after],
+                         help="stop its server, release its port, show the delete review")
+    td.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+
     dm = sub.add_parser("daemon", help="the optional background service the app can subscribe to")
     dm.add_argument("action", choices=["run", "status", "stop"],
                     help="run: serve in the foreground (launchd runs this); "
@@ -6199,6 +6220,20 @@ def cmd_daemon(args) -> int:
     return 0
 
 
+def cmd_task(args, cfg: dict) -> int:
+    """`ws task new|ls|done`, in the sibling module `wstask.py`.
+
+    It is handed this module rather than importing it: run as a script this
+    file is `__main__`, and a second import would be a second engine.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import wstask
+    wstask.bind(sys.modules[__name__])
+    if not getattr(args, "task_cmd", None):
+        args.task_cmd = "ls"
+    return wstask.run(args, cfg)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     C.setup({"always": True, "never": False}.get(args.color))
@@ -6221,6 +6256,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         cfg["stale_days"] = args.stale_days
     sweep_cache()
 
+    if args.cmd == "task":
+        return cmd_task(args, cfg)
     if args.cmd == "unlock":
         return cmd_unlock(args)
     if args.cmd == "prune":
