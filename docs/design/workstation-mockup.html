@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>w-station — mockup</title>
+<title>work-station — mockup</title>
 <!--
   Design mockup for docs/workstation.md. Fictional data only (acme/*, harbor/*).
   Colours and sizes follow app/Sources/WTManager/Palette.swift and TypeScale
@@ -396,7 +396,7 @@ textarea.note:focus { box-shadow:inset 0 0 0 1.5px var(--sel-line), 0 0 0 3px va
 <div class="window" id="win">
   <aside class="side">
     <div class="lights"><i></i><i></i><i></i></div>
-    <div class="brand" aria-label="w-station"><span class="pre">w-</span>station</div>
+    <div class="brand" aria-label="work-station"><span class="pre">work-</span>station</div>
     <div class="nav-scroll" id="nav"></div>
     <div class="side-foot"><span class="px"></span><span>Cooper is keeping watch<br><span style="color:var(--faint)">2 agents · 3 servers</span></span></div>
   </aside>
@@ -792,7 +792,7 @@ function renderDisk() {
         ${tag(k)}<div>${how&&k!=="keep"?`<button class="iconbtn" title="Copy command" onclick="toast('Copied: ${how.replace(/'/g,"")}')">${ic("copy")}</button>`:""}</div></div>`;
     h += `</div>`;
   }
-  h += `<div class="notice">${ic("q")}<span>w-station never deletes these. Each line says how its own tool cleans it. Same as <span class="mono">ws disk</span>.</span></div></div>`;
+  h += `<div class="notice">${ic("q")}<span>work-station never deletes these. Each line says how its own tool cleans it. Same as <span class="mono">ws disk</span>.</span></div></div>`;
   $("#content").className = "content";
   $("#content").innerHTML = h;
 }

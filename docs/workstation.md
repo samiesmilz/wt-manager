@@ -276,10 +276,11 @@ accuracy pass merged as samiesmilz/wt-manager#1.
 
 ## Open decisions
 
-1. **Name — chosen 2026-12-10: _w-station_, short name `ws`.** The wordmark follows the app's
-   "wt-manager" mark: 15pt bold monospace, `w-` in rust, `station` in ink, top of the sidebar.
-   `ws` is the CLI and the menu-bar title. Still open: when the rename lands (CLI, bundle id,
-   repo — cheaper before M2) and whether `wt-manager` stays as an alias for existing installs.
+1. **Name — chosen 2026-12-10: _work-station_, short name `ws`** (briefly _w-station_ earlier
+   the same day). The wordmark follows the app's "wt-manager" mark: 15pt bold monospace, `work-`
+   in rust, `station` in ink, top of the sidebar. `ws` is the CLI and the menu-bar title. The
+   rename lands now, as its own commit before M2 code. Still open: whether `wt-manager` stays as
+   an alias for existing installs.
 2. **tmux as a dependency** (recommended) vs the daemon owning PTYs.
 3. **A terminal emulator dependency in the app** (e.g. SwiftTerm), or "Open in Ghostty/iTerm"
    only for M4 and embed later.
