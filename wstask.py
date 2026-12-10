@@ -176,7 +176,7 @@ def read_toml_subset(text: str) -> Dict[str, Any]:
                     i += 1
                     return items
                 raise err("an array needs a comma or a closing ]")
-        m = re.compile(r"[+-]?\d[\d_]*|true|false").match(text, i)
+        m = re.compile(r"[+-]?(?:0|[1-9](?:_?\d)*)|true|false").match(text, i)
         if m:
             tok = m.group(0)
             end = m.end()
@@ -215,12 +215,22 @@ def read_toml_subset(text: str) -> Dict[str, Any]:
 
 
 def parse_toml(text: str) -> Dict[str, Any]:
+    """The subset reader decides what a `.wt.toml` may say, on every Python.
+
+    `tomllib` (3.11+) reads all of TOML, tables included, so letting it decide
+    would make the same file valid on one machine and an error on another.
+    Where it exists it reads the file too, as a check on this reader: if the
+    two ever disagree, that is a bug here, and it is refused, not guessed at.
+    """
+    data = read_toml_subset(text)
     if _tomllib is not None:
         try:
-            return _tomllib.loads(text)
+            check = _tomllib.loads(text)
         except _tomllib.TOMLDecodeError as e:
             raise RecipeError(f"{RECIPE_FILE}: {e}")
-    return read_toml_subset(text)
+        if check != data:
+            raise RecipeError(f"{RECIPE_FILE}: read two different ways; please report this file")
+    return data
 
 
 def _commands(v: Any, key: str) -> List[str]:

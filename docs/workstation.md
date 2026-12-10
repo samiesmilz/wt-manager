@@ -316,9 +316,13 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   main checkout.
 - **Recipe:** `.wt.toml` is read from the commit the task starts at (`git show <ref>:.wt.toml`), so
   the plan shown is the plan run. Unknown keys and anything it cannot read are errors by line, never
-  a silent fall back to detection. The engine's floor is Python 3.9, which has no `tomllib`: a small
-  reader handles the subset `.wt.toml` uses (top-level keys; strings, integers, booleans, arrays)
-  and `tomllib` is used where present. Install order: `bootstrap`, else `.wt/bootstrap`, else
+  a silent fall back to detection. **Decision (owner, 2026-12-10): a small built-in reader.**
+  The engine's floor stays Python 3.9, which has no `tomllib`. A strict reader handles the
+  subset `.wt.toml` uses (top-level `key = value`; strings, integers, booleans, arrays; comments;
+  no tables) and refuses anything else naming the file and line. It decides on every Python, so a
+  file is valid or not regardless of version; where `tomllib` exists (3.11+) it reads the file too
+  and the two must agree, or the file is refused. Tests run the reader directly (so 3.9 covers
+  it) and check agreement on the subset where `tomllib` exists. Install order: `bootstrap`, else `.wt/bootstrap`, else
   lockfiles (`pnpm-lock.yaml`, `bun.lock[b]`, `package-lock.json` — one JS manager — `uv.lock`,
   `Package.swift`). `dev` falls back to `package.json`'s `dev` script. `rebuildable` is read and
   validated; wiring it into cleanup classification is left for a later milestone, since it would

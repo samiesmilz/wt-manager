@@ -130,18 +130,43 @@ class TomlSubset(unittest.TestCase):
     def test_what_it_cannot_read_is_refused_by_line(self):
         for text, line in (('[tool]\nx = 1\n', 1), ('a = 1\nb = 1.5\n', 2),
                            ('a = "open\n', 1), ('a.b = 1\n', 1), ('a = 1\na = 2\n', 2),
-                           ('a = 1 b\n', 1), ('d = 2024-01-01\n', 1), ('a = [1 2]\n', 1)):
+                           ('a = 1 b\n', 1), ('d = 2024-01-01\n', 1), ('a = [1 2]\n', 1), ('n = 01\n', 1), ('n = 1__2\n', 1)):
             with self.assertRaises(T.RecipeError, msg=text) as cm:
                 T.read_toml_subset(text)
             self.assertIn(f"line {line}", str(cm.exception), text)
+
+    SUBSET_SAMPLES = (
+        'bootstrap = "pnpm install --frozen-lockfile"\n',
+        'bootstrap = ["a", \'b "quoted"\']\nports = [3100, 3199]\ndev = "x \\"y\\""\n',
+        '# only a comment\n\n',
+        'ports = "3100-3199"   # trailing comment\nn = 4_100\nneg = -1\nflag = false\n',
+        'env = [\n  ".env.local",   # one\n  "apps/web/.env",\n]\nrebuildable = []\n',
+        'esc = "tab\\tnl\\nback\\\\slash"\nlit = \'C:\\\\raw\'\n',
+        'nested = [["a"], [1, 2]]\nempty = ""\n',
+    )
 
     def test_agrees_with_tomllib_where_both_exist(self):
         try:
             import tomllib
         except ImportError:
             self.skipTest("tomllib needs Python 3.11")
-        text = 'bootstrap = ["a", \'b\']\nports = [3100, 3199]\ndev = "x \\"y\\""\n'
-        self.assertEqual(T.read_toml_subset(text), tomllib.loads(text))
+        for text in self.SUBSET_SAMPLES:
+            self.assertEqual(T.read_toml_subset(text), tomllib.loads(text), text)
+
+    def test_subset_samples_read_on_any_python(self):
+        """The same samples through the fallback alone, so 3.9 exercises them too."""
+        got = [T.read_toml_subset(t) for t in self.SUBSET_SAMPLES]
+        self.assertEqual(got[1]["bootstrap"], ["a", 'b "quoted"'])
+        self.assertEqual(got[2], {})
+        self.assertEqual((got[3]["n"], got[3]["neg"], got[3]["flag"]), (4100, -1, False))
+        self.assertEqual(got[5], {"esc": "tab\tnl\nback\\slash", "lit": "C:\\\\raw"})  # a literal string keeps both
+        self.assertEqual(got[6], {"nested": [["a"], [1, 2]], "empty": ""})
+
+    def test_errors_name_the_file_and_line(self):
+        with self.assertRaises(T.RecipeError) as cm:
+            T.parse_toml('dev = "ok"\n[tool]\n')
+        self.assertIn(".wt.toml", str(cm.exception))
+        self.assertIn("line 2", str(cm.exception))
 
 
 class Recipe(unittest.TestCase):
