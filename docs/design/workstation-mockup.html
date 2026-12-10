@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wt-manager workstation — mockup</title>
+<!--
+  Design mockup for docs/workstation.md. Fictional data only (acme/*, harbor).
+  Colours and sizes mirror app/Sources/WTManager/Palette.swift and TypeScale
+  (11/12/13/15/20, radii 8/12) so the mock reads as the same app.
+  Keys: j/k move · Enter primary action · ⌘K palette · ⌘N new task · g i inbox · t theme · Esc close
+-->
+<style>
+:root {
+  --ground:#fff; --rail:#f5f3ef; --line:#e7e3dc; --card:#fff; --field:#faf9f7;
+  --hover:#f3f0ea; --press:#e9e5dd; --quiet:#f5f3ef; --control-line:#cfc9bf;
+  --ink:#1f1d1a; --muted:rgba(31,29,26,.62); --faint:rgba(31,29,26,.32);
+  --action:#1f1d1a; --on-action:#fff; --danger:#b93a26; --rust:#a84f22;
+  --brand:#2964d1; --safe-ink:#23694a; --agent-ink:#1f5fa8; --risk-ink:#9a4b00;
+  --warn-fill:#fbf4ea; --warn-line:#ebd9bf; --sel:rgba(41,100,209,.12);
+  --red:#e05247; --amber:#e89e33; --green:#59b88c; --violet:#9475d1; --sky:#5ca8db; --grey:#8c94a8;
+  --claude:#c96442; --codex:#4b5563;
+  --term-bg:#1c1b19; --term-ink:#e8e4dc;
+}
+:root.dark {
+  --ground:#1c1b19; --rail:#171614; --line:#3a3733; --card:#262422; --field:#262422;
+  --hover:#2c2926; --press:#37332f; --quiet:#2e2b28; --control-line:#5a554e;
+  --ink:#ece8e1; --muted:rgba(236,232,225,.62); --faint:rgba(236,232,225,.32);
+  --action:#6b6660; --on-action:#1c1b19; --danger:#c4452f; --rust:#e0935f;
+  --safe-ink:#7fd1a6; --agent-ink:#8dbbf0; --risk-ink:#f0b26b;
+  --warn-fill:#33291c; --warn-line:#5a4526; --sel:rgba(90,150,240,.22);
+  --claude:#e0935f; --codex:#9ca3af; --term-bg:#121110;
+}
+:root.dark { --action:#ece8e1; }
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; }
+body { font:13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color:var(--ink); background:#8a857d; display:flex; align-items:center; justify-content:center; padding:24px; }
+:root.dark body { background:#0b0a09; }
+.mono { font-family:"SF Mono", ui-monospace, Menlo, monospace; font-size:12px; }
+button { font:inherit; color:inherit; }
+kbd { font:11px "SF Mono", ui-monospace, monospace; padding:1px 5px; border:1px solid var(--control-line);
+  border-bottom-width:2px; border-radius:4px; color:var(--muted); background:var(--field); }
+
+/* window */
+.window { width:min(1360px,100%); height:min(860px, calc(100vh - 48px)); background:var(--ground);
+  border-radius:12px; box-shadow:0 30px 80px rgba(0,0,0,.35), 0 0 0 .5px rgba(0,0,0,.4);
+  display:grid; grid-template-rows:44px 1fr; overflow:hidden; position:relative; }
+.titlebar { display:flex; align-items:center; gap:12px; padding:0 14px; border-bottom:1px solid var(--line); background:var(--rail); }
+.lights { display:flex; gap:8px; width:64px; }
+.lights i { width:12px; height:12px; border-radius:50%; display:block; }
+.lights i:nth-child(1){background:#ff5f57} .lights i:nth-child(2){background:#febc2e} .lights i:nth-child(3){background:#28c840}
+.search { flex:1; max-width:520px; margin:0 auto; height:28px; border-radius:8px; border:1px solid var(--line);
+  background:var(--field); display:flex; align-items:center; gap:8px; padding:0 10px; color:var(--faint); cursor:text; }
+.search span { flex:1; }
+.tb-right { display:flex; gap:8px; align-items:center; }
+.btn { height:28px; padding:0 12px; border-radius:8px; border:1px solid var(--control-line); background:transparent;
+  cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
+.btn:hover { background:var(--hover); }
+.btn.primary { background:var(--action); color:var(--on-action); border-color:var(--action); }
+.btn.primary:hover { filter:brightness(1.15); }
+.btn.quiet { border-color:transparent; }
+.btn.sm { height:24px; padding:0 9px; font-size:12px; }
+.btn.danger { color:var(--danger); }
+
+.body { display:grid; grid-template-columns:240px 1fr; min-height:0; }
+.body.with-inspector { grid-template-columns:240px 1fr 260px; }
+
+/* sidebar */
+.side { background:var(--rail); border-right:1px solid var(--line); overflow:auto; padding:10px 8px; display:flex; flex-direction:column; gap:2px; }
+.side h6 { font-size:11px; font-weight:600; color:var(--muted); margin:14px 8px 4px; text-transform:uppercase; letter-spacing:.04em; }
+.nav { display:flex; align-items:center; gap:8px; padding:5px 8px; border-radius:8px; cursor:pointer; min-height:28px; }
+.nav:hover { background:var(--hover); }
+.nav.on { background:var(--sel); }
+.nav .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nav .sub { font-size:11px; color:var(--muted); display:block; }
+.count { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.count.hot { color:#fff; background:var(--red); border-radius:9px; padding:0 6px; font-weight:600; }
+.spacer { flex:1; }
+.mascot { display:flex; align-items:center; gap:8px; padding:10px 8px; margin-top:8px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
+.mascot .px { width:28px; height:28px; border-radius:6px; background:
+  conic-gradient(from 0deg, var(--rust) 0 25%, #f0c9a8 0 50%, var(--rust) 0 75%, #f0c9a8 0); image-rendering:pixelated; }
+
+/* glyphs */
+.dot { width:8px; height:8px; border-radius:50%; flex:none; display:inline-block; }
+.agent { width:18px; height:18px; border-radius:5px; flex:none; display:inline-grid; place-items:center;
+  font:700 10px/1 -apple-system, sans-serif; color:#fff; position:relative; }
+.agent.claude { background:var(--claude); } .agent.codex { background:var(--codex); }
+.agent.none { background:transparent; border:1.5px solid var(--faint); }
+.agent .pip { position:absolute; right:-3px; bottom:-3px; width:9px; height:9px; border-radius:50%; border:2px solid var(--rail); }
+.pulse { animation:pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.35; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation:none; } }
+
+/* main */
+.main { overflow:auto; min-width:0; }
+.page { padding:24px 28px 40px; max-width:980px; }
+.hello { font-size:20px; font-weight:600; margin:0 0 4px; }
+.lede { color:var(--muted); margin:0 0 18px; }
+.chips { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:22px; }
+.chip { display:inline-flex; gap:6px; align-items:center; height:26px; padding:0 10px; border-radius:13px; border:1px solid var(--line); background:var(--card); font-size:12px; cursor:pointer; }
+.chip.on { border-color:var(--brand); color:var(--agent-ink); }
+.group { margin-bottom:22px; }
+.group h3 { font-size:12px; font-weight:600; color:var(--muted); margin:0 0 6px; display:flex; gap:8px; align-items:center; }
+.group h3 .why { font-weight:400; color:var(--faint); }
+.list { border:1px solid var(--line); border-radius:12px; background:var(--card); overflow:hidden; }
+.row { display:grid; grid-template-columns:28px 1fr auto auto; gap:12px; align-items:center; padding:10px 14px;
+  border-top:1px solid var(--line); cursor:pointer; position:relative; }
+.row:first-child { border-top:0; }
+.row:hover { background:var(--hover); }
+.row.sel { background:var(--sel); }
+.row.sel::before { content:""; position:absolute; left:0; top:6px; bottom:6px; width:3px; border-radius:2px; background:var(--brand); }
+.row .t { font-weight:500; }
+.row .m { font-size:12px; color:var(--muted); margin-top:1px; }
+.row .m b { font-weight:500; color:var(--ink); }
+.row .q { font-size:12px; margin-top:6px; padding:6px 10px; border-radius:8px; background:var(--field); border:1px solid var(--line); color:var(--ink); }
+.row .age { font-size:12px; color:var(--faint); font-variant-numeric:tabular-nums; }
+.row .acts { display:flex; gap:6px; align-items:center; }
+.row .acts kbd { visibility:hidden; }
+.row.sel .acts kbd { visibility:visible; }
+.ico { width:28px; height:28px; border-radius:8px; display:grid; place-items:center; font-size:14px; }
+.tag { font-size:11px; padding:1px 7px; border-radius:9px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
+.tag.red { color:var(--danger); border-color:color-mix(in srgb, var(--red) 40%, transparent); }
+.tag.green { color:var(--safe-ink); border-color:color-mix(in srgb, var(--green) 45%, transparent); }
+.tag.blue { color:var(--agent-ink); border-color:color-mix(in srgb, var(--sky) 45%, transparent); }
+.tag.amber { color:var(--risk-ink); border-color:var(--warn-line); }
+.foot { color:var(--faint); font-size:12px; display:flex; gap:16px; margin-top:8px; }
+
+/* task focus */
+.task-head { padding:18px 24px 0; border-bottom:1px solid var(--line); }
+.crumbs { font-size:12px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+.crumbs a { color:var(--muted); cursor:pointer; text-decoration:none; } .crumbs a:hover { color:var(--ink); }
+.task-title { display:flex; align-items:center; gap:10px; margin:6px 0 4px; }
+.task-title { flex-wrap:wrap; }
+.task-title h1 { font-size:20px; margin:0; font-weight:600; white-space:nowrap; }
+.task-meta { display:flex; gap:10px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:12px; }
+.task-actions { margin-left:auto; display:flex; gap:8px; }
+.tabs { display:flex; gap:2px; margin-top:14px; }
+.tab { padding:8px 12px; border-radius:8px 8px 0 0; cursor:pointer; color:var(--muted); border:1px solid transparent; border-bottom:0; display:flex; gap:6px; align-items:center; position:relative; top:1px; }
+.tab:hover { color:var(--ink); }
+.tab.on { color:var(--ink); background:var(--ground); border-color:var(--line); font-weight:500; }
+.tab .badge { font-size:10px; background:var(--red); color:#fff; border-radius:8px; padding:0 5px; font-weight:600; }
+.tabbody { padding:18px 24px 40px; }
+
+.session { border:1px solid var(--line); border-radius:12px; background:var(--card); margin-bottom:14px; overflow:hidden; }
+.session.waiting { border-color:color-mix(in srgb, var(--amber) 60%, var(--line)); }
+.s-head { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
+.s-head .who { white-space:nowrap; }
+.s-head .meta { flex:1 1 220px; }
+.s-head .who { font-weight:600; }
+.s-head .meta { color:var(--muted); font-size:12px; }
+.s-head .right { margin-left:auto; display:flex; gap:6px; align-items:center; }
+.transcript { padding:12px 14px; display:flex; flex-direction:column; gap:10px; max-height:300px; overflow:auto; }
+.msg { font-size:13px; }
+.msg .who { font-size:11px; color:var(--faint); margin-bottom:2px; }
+.msg.tool { font-family:"SF Mono", ui-monospace, monospace; font-size:12px; color:var(--muted); padding-left:10px; border-left:2px solid var(--line); }
+.msg.ask { background:var(--warn-fill); border:1px solid var(--warn-line); border-radius:8px; padding:10px 12px; }
+.choices { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+.reply { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); background:var(--field); }
+.reply input { flex:1; height:30px; border-radius:8px; border:1px solid var(--control-line); background:var(--ground); color:var(--ink); padding:0 10px; font:inherit; }
+.note { font-size:12px; color:var(--muted); background:var(--quiet); border-radius:8px; padding:8px 12px; margin:0 0 14px; display:flex; gap:8px; }
+
+.diff { display:grid; grid-template-columns:240px 1fr; border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--card); }
+.files { border-right:1px solid var(--line); padding:8px 0; }
+.file { padding:5px 12px; display:flex; gap:8px; font-size:12px; cursor:pointer; align-items:center; }
+.file:hover { background:var(--hover); } .file.on { background:var(--sel); }
+.file .n { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:"SF Mono", monospace; }
+.plus { color:var(--safe-ink); } .minus { color:var(--danger); }
+.hunk { font-family:"SF Mono", ui-monospace, monospace; font-size:12px; line-height:1.6; overflow:auto; }
+.hunk div { padding:0 12px; white-space:pre; }
+.hunk .h { background:var(--quiet); color:var(--muted); }
+.hunk .a { background:color-mix(in srgb, var(--green) 14%, transparent); }
+.hunk .d { background:color-mix(in srgb, var(--red) 12%, transparent); }
+
+.checks .row { grid-template-columns:20px 1fr auto auto; cursor:default; }
+.log { background:var(--term-bg); color:var(--term-ink); font:12px/1.55 "SF Mono", ui-monospace, monospace; padding:12px 14px; white-space:pre; overflow:auto; border-radius:0 0 12px 12px; }
+.log .err { color:#f08a7a; } .log .dim { color:#8b867e; } .log .ok { color:#7fd1a6; }
+.term { border-radius:12px; overflow:hidden; border:1px solid var(--line); }
+.term .bar { background:var(--quiet); padding:6px 12px; font-size:12px; color:var(--muted); display:flex; gap:12px; }
+.term .bar span.on { color:var(--ink); font-weight:500; }
+.term .log { border-radius:0; min-height:320px; }
+
+.tl { position:relative; padding-left:22px; }
+.tl::before { content:""; position:absolute; left:6px; top:4px; bottom:4px; width:2px; background:var(--line); }
+.ev { position:relative; padding:0 0 14px; }
+.ev::before { content:""; position:absolute; left:-20px; top:5px; width:10px; height:10px; border-radius:50%; background:var(--ground); border:2px solid var(--c, var(--grey)); }
+.ev .when { font-size:11px; color:var(--faint); }
+
+/* inspector */
+.insp { border-left:1px solid var(--line); background:var(--rail); overflow:auto; padding:16px; font-size:12px; }
+.insp h6 { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin:16px 0 6px; font-weight:600; }
+.insp h6:first-child { margin-top:0; }
+.kv { display:grid; grid-template-columns:70px 1fr; gap:4px 8px; }
+.kv dt { color:var(--muted); } .kv dd { margin:0; overflow:hidden; text-overflow:ellipsis; }
+.verdict { border-radius:8px; padding:10px 12px; background:var(--card); border:1px solid var(--line); }
+.verdict b { display:block; font-size:13px; margin-bottom:2px; }
+.bar2 { height:6px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:6px; } .bar2 i { display:block; height:100%; background:var(--green); }
+
+/* overlays */
+.scrim { position:absolute; inset:0; background:rgba(0,0,0,.28); display:none; align-items:flex-start; justify-content:center; padding-top:90px; z-index:10; }
+.scrim.on { display:flex; }
+.palette { width:600px; background:var(--card); border-radius:12px; border:1px solid var(--line); box-shadow:0 20px 60px rgba(0,0,0,.35); overflow:hidden; }
+.palette input { width:100%; border:0; border-bottom:1px solid var(--line); background:transparent; color:var(--ink); font:15px -apple-system, sans-serif; padding:14px 16px; outline:none; }
+.p-sec { font-size:11px; color:var(--faint); padding:8px 16px 2px; text-transform:uppercase; letter-spacing:.04em; }
+.p-item { display:flex; gap:10px; align-items:center; padding:7px 16px; cursor:pointer; }
+.p-item.on, .p-item:hover { background:var(--sel); }
+.p-item .n { flex:1; } .p-item .h { color:var(--faint); font-size:12px; }
+.sheet { width:620px; background:var(--card); border-radius:12px; border:1px solid var(--line); box-shadow:0 20px 60px rgba(0,0,0,.35); padding:20px 22px; }
+.sheet h2 { font-size:15px; margin:0 0 14px; }
+.field { margin-bottom:14px; }
+.field label { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; }
+.field input, .field textarea { width:100%; border:1px solid var(--control-line); border-radius:8px; background:var(--field); color:var(--ink); padding:7px 10px; font:inherit; }
+.field textarea { height:70px; resize:none; }
+.seg { display:flex; gap:6px; }
+.seg button { flex:1; height:34px; border-radius:8px; border:1px solid var(--control-line); background:transparent; cursor:pointer; display:flex; gap:8px; align-items:center; justify-content:center; }
+.seg button.on { border-color:var(--brand); background:var(--sel); }
+.steps { border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:var(--field); font-size:12px; }
+.steps div { display:flex; gap:8px; padding:3px 0; } .steps .k { color:var(--muted); width:90px; flex:none; }
+.sheet .acts { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; align-items:center; }
+.sheet .acts .hint { margin-right:auto; color:var(--faint); font-size:12px; }
+
+.legend { position:fixed; right:16px; bottom:12px; font-size:11px; color:rgba(255,255,255,.8); display:flex; gap:10px; }
+</style>
+</head>
+<body>
+<div class="window" id="win">
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="search" onclick="openPalette()"><span>⌕</span><span>Jump to a task, run an action…</span><kbd>⌘K</kbd></div>
+    <div class="tb-right">
+      <button class="btn quiet" onclick="toggleTheme()" title="Theme (t)">◐</button>
+      <button class="btn primary" onclick="openNew()">＋ New task <kbd style="background:transparent;color:inherit;border-color:rgba(255,255,255,.35)">⌘N</kbd></button>
+    </div>
+  </div>
+  <div class="body" id="body">
+    <aside class="side" id="side"></aside>
+    <main class="main" id="main"></main>
+    <aside class="insp" id="insp" style="display:none"></aside>
+  </div>
+
+  <div class="scrim" id="pal" onclick="if(event.target===this)closeAll()">
+    <div class="palette">
+      <input id="palin" placeholder="Type a task, a PR number, or an action" oninput="renderPalette()">
+      <div id="palres"></div>
+    </div>
+  </div>
+
+  <div class="scrim" id="new" onclick="if(event.target===this)closeAll()">
+    <div class="sheet">
+      <h2>New task</h2>
+      <div class="field"><label>Start from — an issue, a PR, a branch, or just a title</label>
+        <input value="https://github.com/acme/storefront/issues/388" id="src"></div>
+      <div class="field"><label>Hand it to</label>
+        <div class="seg" id="who">
+          <button class="on" data-a="claude"><span class="agent claude">C</span>Claude Code</button>
+          <button data-a="codex"><span class="agent codex">X</span>Codex</button>
+          <button data-a="none"><span class="agent none"></span>Just me</button>
+        </div></div>
+      <div class="field"><label>Brief (sent as the agent's first message)</label>
+        <textarea>Fix #388: guest checkout loses the shipping address after the payment step. Add a regression test. Don't touch the payment provider client.</textarea></div>
+      <div class="field"><label>What will happen — from acme/storefront's .wt.toml</label>
+        <div class="steps">
+          <div><span class="k">Branch</span><span class="mono">fix/388-guest-address</span> from <span class="mono">main</span> (fetched 2 min ago)</div>
+          <div><span class="k">Folder</span><span class="mono">~/dev/acme/storefront-wt/fix-388</span></div>
+          <div><span class="k">Env files</span>link <span class="mono">.env.local</span>, <span class="mono">apps/web/.env</span> from the main checkout · names only, never read</div>
+          <div><span class="k">Bootstrap</span><span class="mono">pnpm install --frozen-lockfile</span> · ~40 s from cache</div>
+          <div><span class="k">Port</span><span class="mono">:3104</span> leased · exported as <span class="mono">PORT</span></div>
+          <div><span class="k">Then</span>start <span class="mono">pnpm dev</span> after bootstrap · Claude Code in the folder with the brief</div>
+        </div></div>
+      <div class="acts"><span class="hint">Same as <span class="mono">wt task new acme/storefront#388 --agent claude --serve</span></span>
+        <button class="btn" onclick="closeAll()">Cancel</button><button class="btn primary" onclick="closeAll()">Start task ⌘↩</button></div>
+    </div>
+  </div>
+</div>
+<div class="legend"><span><kbd>j</kbd>/<kbd>k</kbd> move</span><span><kbd>↩</kbd> act</span><span><kbd>⌘K</kbd> palette</span><span><kbd>⌘N</kbd> new</span><span><kbd>t</kbd> theme</span></div>
+
+<script>
+// ---------- fictional data ----------
+const TASKS = {
+  checkout: { id:"checkout", title:"Checkout v2: saved cards", repo:"acme/storefront", branch:"feat/checkout-saved-cards", base:"main", behind:3,
+    pr:431, prState:"open", checks:"failing", agent:"claude", agentState:"waiting", kind:"feature", port:3101, disk:"1.4 GB", age:"2 d" },
+  review812: { id:"review812", title:"Review: rate limiter rewrite", repo:"acme/api", branch:"PR #812 head (detached)", base:"main", behind:0,
+    pr:812, prState:"open", checks:"passing", agent:"none", agentState:"", kind:"review", port:3102, disk:"610 MB", age:"1 h" },
+  search: { id:"search", title:"Search: typo tolerance", repo:"acme/storefront", branch:"feat/search-fuzzy", base:"main", behind:0,
+    pr:null, checks:"", agent:"codex", agentState:"turn-done", kind:"feature", port:null, disk:"980 MB", age:"5 h" },
+  onboarding: { id:"onboarding", title:"Onboarding copy pass", repo:"harbor/app", branch:"chore/onboarding-copy", base:"develop", behind:12,
+    pr:57, prState:"open", checks:"passing", agent:"claude", agentState:"failed", kind:"feature", port:null, disk:"2.1 GB", age:"1 d" },
+  migrate: { id:"migrate", title:"Orders table: add index", repo:"acme/api", branch:"fix/orders-index", base:"main", behind:0,
+    pr:806, prState:"open", checks:"passing", agent:"claude", agentState:"working", kind:"fix", port:null, disk:"590 MB", age:"40 m" },
+  login: { id:"login", title:"Fix SSO redirect loop", repo:"acme/storefront", branch:"fix/sso-loop", base:"main", behind:0,
+    pr:425, prState:"merged", checks:"passing", agent:"none", kind:"fix", port:null, disk:"1.2 GB", age:"6 d" },
+};
+const INBOX = [
+  { g:"Waiting on you", why:"an agent stopped to ask", items:[
+    { task:"checkout", icon:"agent-claude-wait", t:"Claude Code is asking which card vault to use",
+      m:"<b>Checkout v2: saved cards</b> · acme/storefront · waiting 12 min",
+      q:"“The repo has two token stores — <span class='mono'>lib/vault</span> (legacy) and <span class='mono'>services/cards</span>. Which should saved cards use?”",
+      act:"Answer", age:"12m" },
+  ]},
+  { g:"Broken", why:"yours, and red", items:[
+    { task:"checkout", icon:"red", t:"PR #431 checks failed — e2e / checkout.spec.ts",
+      m:"<b>Checkout v2: saved cards</b> · 1 of 6 jobs · after the agent's last push", act:"Open log", age:"18m" },
+    { task:"onboarding", icon:"agent-claude-fail", t:"Claude Code exited with an error",
+      m:"<b>Onboarding copy pass</b> · harbor/app · “API overloaded” after 41 min, 6 files changed, nothing committed", act:"Resume", age:"3h" },
+  ]},
+  { g:"Review requests", why:"colleagues waiting", items:[
+    { task:"review812", icon:"review", t:"Dana asked you to review #812 — rate limiter rewrite",
+      m:"acme/api · +412 −198 · <span class='tag blue'>checkout ready</span> server on :3102", act:"Continue review", age:"1h" },
+    { task:null, icon:"review", t:"Lee re-requested your review on #799 — pushed 3 commits since",
+      m:"acme/api · <span class='tag amber'>pushed since your review</span>", act:"Start review", age:"2h" },
+  ]},
+  { g:"Ready to look at", why:"agents that finished", items:[
+    { task:"search", icon:"agent-codex-done", t:"Codex finished a turn — 4 files changed",
+      m:"<b>Search: typo tolerance</b> · acme/storefront · tests not run yet", act:"Open diff", age:"25m",
+      note:"Codex reports the end of a turn, not whether it needs you." },
+  ]},
+  { g:"Can go", why:"nothing would be lost", items:[
+    { task:"login", icon:"safe", t:"PR #425 merged — its checkout is safe to delete",
+      m:"<b>Fix SSO redirect loop</b> · 1.2 GB · branch on GitHub, no local-only commits", act:"Review cleanup", age:"6d" },
+    { task:null, icon:"safe", t:"You reviewed #790 — no pushes since, not re-requested",
+      m:"acme/api · review checkout · 540 MB · nothing of yours in it", act:"Review cleanup", age:"1d" },
+  ]},
+];
+
+// ---------- state ----------
+let view = { page:"inbox", task:null, tab:"agent", sel:0 };
+const $ = s => document.querySelector(s);
+
+function agentGlyph(a, state, small) {
+  if (!a || a==="none") return `<span class="agent none"></span>`;
+  const col = { waiting:"var(--amber)", working:"var(--green)", "turn-done":"var(--sky)", failed:"var(--red)" }[state] || "transparent";
+  const pulse = state==="working" ? " pulse" : "";
+  return `<span class="agent ${a}">${a==="claude"?"C":"X"}${state?`<span class="pip${pulse}" style="background:${col}"></span>`:""}</span>`;
+}
+function stateWord(t) {
+  if (t.kind==="review") return "reviewing";
+  return { waiting:"waiting on you", working:"working", "turn-done":"turn finished", failed:"exited with error" }[t.agentState] || (t.prState==="merged"?"merged":"yours");
+}
+
+// ---------- sidebar ----------
+function renderSide() {
+  const groups = [
+    ["Working", ["checkout","search","migrate","onboarding"]],
+    ["Reviewing", ["review812"]],
+    ["Done", ["login"]],
+  ];
+  let h = `<div class="nav ${view.page==="inbox"?"on":""}" onclick="go('inbox')"><span>⌂</span><span class="name">Inbox</span><span class="count hot">7</span></div>`;
+  for (const [g, ids] of groups) {
+    h += `<h6>${g}</h6>`;
+    for (const id of ids) {
+      const t = TASKS[id];
+      h += `<div class="nav ${view.page==="task"&&view.task===id?"on":""}" onclick="openTask('${id}')">
+        ${t.kind==="review"?`<span class="agent none" style="border-color:var(--sky)"></span>`:agentGlyph(t.agent,t.agentState)}
+        <span class="name">${t.title}<span class="sub">${t.repo} · ${stateWord(t)}</span></span></div>`;
+    }
+  }
+  h += `<h6>Machine</h6>
+    <div class="nav"><span>▶</span><span class="name">Running</span><span class="count">5</span></div>
+    <div class="nav"><span>⌫</span><span class="name">Clean up</span><span class="count">9 · 38 GB</span></div>
+    <div class="nav"><span>⎘</span><span class="name">Kept files</span><span class="count">3</span></div>
+    <div class="spacer"></div>
+    <div class="mascot"><span class="px"></span><span>Cooper is watching 6 tasks<br>2 agents working</span></div>`;
+  $("#side").innerHTML = h;
+}
+
+// ---------- inbox ----------
+function iconFor(k) {
+  const m = {
+    "agent-claude-wait": [agentGlyph("claude","waiting"), "var(--warn-fill)"],
+    "agent-claude-fail": [agentGlyph("claude","failed"), "color-mix(in srgb,var(--red) 12%,transparent)"],
+    "agent-codex-done":  [agentGlyph("codex","turn-done"), "color-mix(in srgb,var(--sky) 14%,transparent)"],
+    red:    ["<span style='color:var(--danger);font-weight:700'>✕</span>", "color-mix(in srgb,var(--red) 12%,transparent)"],
+    review: ["<span style='color:var(--agent-ink)'>◎</span>", "color-mix(in srgb,var(--sky) 14%,transparent)"],
+    safe:   ["<span style='color:var(--safe-ink)'>✓</span>", "color-mix(in srgb,var(--green) 14%,transparent)"],
+  }[k];
+  return `<div class="ico" style="background:${m[1]}">${m[0]}</div>`;
+}
+function flatInbox() { return INBOX.flatMap(g => g.items); }
+function renderInbox() {
+  let i = 0, h = `<div class="page">
+    <h2 class="hello">Good morning, 7 things need you</h2>
+    <p class="lede">1 agent waiting · 2 broken · 2 reviews · 1 to look at · 2 can go — across 3 repos and 4 agent sessions</p>
+    <div class="chips"><span class="chip on">All 7</span><span class="chip">${agentGlyph("claude")} Claude Code 3</span><span class="chip">${agentGlyph("codex")} Codex 1</span><span class="chip">acme/storefront 4</span><span class="chip">acme/api 3</span><span class="chip">harbor/app 1</span></div>`;
+  for (const g of INBOX) {
+    h += `<div class="group"><h3>${g.g} <span class="why">${g.why}</span></h3><div class="list">`;
+    for (const it of g.items) {
+      const idx = i++;
+      h += `<div class="row ${idx===view.sel?"sel":""}" data-i="${idx}" onclick="view.sel=${idx};${it.task?`openTask('${it.task}')`:"renderMain()"}">
+        ${iconFor(it.icon)}
+        <div><div class="t">${it.t}</div><div class="m">${it.m}</div>${it.q?`<div class="q">${it.q}</div>`:""}${it.note?`<div class="m" style="color:var(--faint)">ⓘ ${it.note}</div>`:""}</div>
+        <span class="age">${it.age}</span>
+        <div class="acts"><kbd>↩</kbd><button class="btn sm ${idx===view.sel?"primary":""}" onclick="event.stopPropagation();${it.task?`openTask('${it.task}')`:""}">${it.act}</button></div>
+      </div>`;
+    }
+    h += `</div></div>`;
+  }
+  h += `<div class="foot"><span>Quiet: 2 agents working, 3 dev servers healthy</span><span>Refreshed 20 s ago · GitHub via gh (personal)</span></div></div>`;
+  $("#main").innerHTML = h;
+}
+
+// ---------- task focus ----------
+const TABS = [["agent","Agent"],["diff","Diff"],["checks","Checks"],["servers","Servers"],["terminal","Terminal"],["timeline","Timeline"]];
+function renderTask() {
+  const t = TASKS[view.task];
+  const checkTag = t.checks==="failing" ? `<span class="tag red">✕ checks failing</span>` : t.checks==="passing" ? `<span class="tag green">✓ checks passing</span>` : "";
+  let h = `<div class="task-head">
+    <div class="crumbs"><a onclick="go('inbox')">Inbox</a> › <span>${t.repo}</span></div>
+    <div class="task-title">${t.kind==="review"?`<span class="agent none" style="border-color:var(--sky)"></span>`:agentGlyph(t.agent,t.agentState)}<h1>${t.title}</h1>
+      <div class="task-actions">
+        <button class="btn sm">Open in editor</button>
+        ${t.kind==="review"?`<button class="btn sm primary">Submit review…</button>`:`<button class="btn sm">Push</button><button class="btn sm primary">Land…</button>`}
+        <button class="btn sm quiet">⋯</button>
+      </div></div>
+    <div class="task-meta"><span class="mono">${t.branch}</span><span>→ ${t.base}${t.behind?` · ${t.behind} behind`:""}</span>${t.pr?`<span class="tag">PR #${t.pr} ${t.prState}</span>`:`<span class="tag">no PR yet</span>`}${checkTag}</div>
+    <div class="tabs">${TABS.map(([k,l])=>`<div class="tab ${view.tab===k?"on":""}" onclick="view.tab='${k}';renderMain()">${l}${k==="agent"&&t.agentState==="waiting"?` <span class="badge">1</span>`:""}${k==="checks"&&t.checks==="failing"?` <span class="badge">1</span>`:""}</div>`).join("")}</div>
+  </div><div class="tabbody">${tabBody(t)}</div>`;
+  $("#main").innerHTML = h;
+  renderInspector(t);
+}
+function tabBody(t) {
+  if (view.tab==="agent") {
+    if (t.kind==="review") return `<p class="note">ⓘ No agent in this task. Reviews are yours; start one with “Ask Claude to summarise this PR” if you want a second pair of eyes.</p>
+      <button class="btn">${agentGlyph("claude")} Ask Claude Code to summarise #812</button>`;
+    return `
+    <div class="session waiting">
+      <div class="s-head">${agentGlyph("claude","waiting")}<span class="who">Claude Code</span><span class="meta">opus · session 2 of 2 · 1 h 52 m · 14 files read, 5 edited</span>
+        <div class="right"><span class="tag amber">waiting 12 min</span><button class="btn sm quiet">Attach terminal</button><button class="btn sm quiet danger">Stop…</button></div></div>
+      <div class="transcript">
+        <div class="msg"><div class="who">you · 09:41 yesterday — brief</div>Add saved cards to checkout v2. Reuse the existing tokenisation; no new provider calls.</div>
+        <div class="msg tool">Read services/cards/store.ts · Read lib/vault/index.ts · Edit app/checkout/PaymentStep.tsx (+64 −12)</div>
+        <div class="msg tool">Bash pnpm test checkout — 38 passed</div>
+        <div class="msg ask"><div class="who">Claude Code · 08:59</div>
+          The repo has two token stores — <span class="mono">lib/vault</span> (legacy, used by subscriptions) and <span class="mono">services/cards</span> (newer, no delete endpoint yet). Which should saved cards use?
+          <div class="choices"><button class="btn sm">services/cards — add delete</button><button class="btn sm">lib/vault</button><button class="btn sm quiet">Reply…</button></div></div>
+      </div>
+      <div class="reply"><input placeholder="Reply to Claude Code — sent to the session as typed"><button class="btn primary sm">Send ⌘↩</button></div>
+    </div>
+    <div class="session">
+      <div class="s-head">${agentGlyph("claude")}<span class="who">Claude Code</span><span class="meta">session 1 · yesterday · ended normally · pushed 2 commits</span>
+        <div class="right"><button class="btn sm quiet">Transcript</button></div></div>
+    </div>
+    <p class="note">ⓘ Status comes from Claude Code's own hooks (<span class="mono">Notification</span>, <span class="mono">Stop</span>), not from reading the terminal. Replies go to the live session.</p>`;
+  }
+  if (view.tab==="diff") return `
+    <div class="diff"><div class="files">
+      <div class="p-sec" style="padding:4px 12px">Committed · 2</div>
+      <div class="file on"><span class="n">app/checkout/PaymentStep.tsx</span><span class="plus">+64</span><span class="minus">−12</span></div>
+      <div class="file"><span class="n">services/cards/store.ts</span><span class="plus">+21</span><span class="minus">−3</span></div>
+      <div class="p-sec" style="padding:8px 12px 4px">Uncommitted · 3</div>
+      <div class="file"><span class="n">services/cards/delete.ts</span><span class="plus">+38</span></div>
+      <div class="file"><span class="n">app/checkout/SavedCards.tsx</span><span class="plus">+92</span></div>
+      <div class="file"><span class="n">e2e/checkout.spec.ts</span><span class="plus">+14</span><span class="minus">−2</span></div>
+    </div><div class="hunk">
+      <div class="h">@@ -41,12 +41,22 @@ export function PaymentStep({ order }: Props) {</div>
+      <div>   const [method, setMethod] = useState&lt;Method&gt;("card");</div>
+      <div class="d">-  const token = await tokenise(form.card);</div>
+      <div class="a">+  const saved = useSavedCards(order.customerId);</div>
+      <div class="a">+  const token = selected</div>
+      <div class="a">+    ? selected.token</div>
+      <div class="a">+    : await tokenise(form.card, { save: form.remember });</div>
+      <div>   if (!token) return setError("card");</div>
+      <div class="a">+  if (form.remember &amp;&amp; !selected) await cards.save(order.customerId, token);</div>
+      <div>   await submitPayment(order.id, token);</div>
+    </div></div>`;
+  if (view.tab==="checks") return `
+    <div class="list checks">
+      <div class="row"><span class="dot" style="background:var(--green)"></span><div><div class="t">lint</div></div><span class="age">0:41</span><span></span></div>
+      <div class="row"><span class="dot" style="background:var(--green)"></span><div><div class="t">typecheck</div></div><span class="age">1:12</span><span></span></div>
+      <div class="row"><span class="dot" style="background:var(--green)"></span><div><div class="t">unit</div><div class="m">412 passed</div></div><span class="age">2:03</span><span></span></div>
+      <div class="row" style="background:color-mix(in srgb,var(--red) 6%,transparent)"><span class="dot" style="background:var(--red)"></span><div><div class="t">e2e / checkout.spec.ts</div><div class="m">1 failed · commit a41c9e2 (the agent's last push)</div></div><span class="age">6:30</span><div class="acts"><button class="btn sm">Re-run</button><button class="btn sm">Send to agent</button></div></div>
+    </div>
+    <div class="log" style="margin-top:-1px"><span class="dim">  ✓ guest can pay with a new card (4.1s)</span>
+<span class="err">  ✕ returning customer sees saved cards (30.0s)</span>
+<span class="dim">    Timeout 30000ms exceeded waiting for</span> getByRole('radio', { name: /visa •••• 4242/ })
+<span class="dim">    at e2e/checkout.spec.ts:88:19</span>
+<span class="dim">  ✓ remember-card checkbox is off by default (2.2s)</span>
+<span class="ok">  34 passed</span>, <span class="err">1 failed</span></div>`;
+  if (view.tab==="servers") return `
+    <div class="list">
+      <div class="row" style="grid-template-columns:20px 1fr auto auto"><span class="dot" style="background:var(--green)"></span>
+        <div><div class="t">pnpm dev <span class="mono" style="color:var(--muted)">apps/web</span></div><div class="m">:${t.port||3101} · up 2 d · leased to this task · started by you</div></div>
+        <span class="age">pid 48213</span><div class="acts"><button class="btn sm">Open :${t.port||3101}</button><button class="btn sm">Compare design</button><button class="btn sm danger">Stop…</button></div></div>
+    </div>
+    <div class="log" style="margin-top:12px;border-radius:12px"><span class="dim">09:12:04</span> GET /checkout 200 in 84ms
+<span class="dim">09:12:05</span> GET /api/cards?customer=c_19 200 in 31ms
+<span class="dim">09:14:40</span> <span class="err">POST /api/cards/delete 404</span> in 6ms
+<span class="dim">09:14:41</span> ○ Compiling /checkout ...</div>`;
+  if (view.tab==="terminal") return `
+    <div class="term"><div class="bar"><span class="on">zsh</span><span>claude (session 2)</span><span>pnpm dev</span><span style="margin-left:auto">tmux · wt-checkout · survives quitting the app</span></div>
+    <div class="log"><span class="ok">~/dev/acme/storefront-wt/checkout-saved-cards</span> <span class="dim">feat/checkout-saved-cards*</span>
+❯ git status -s
+ M app/checkout/PaymentStep.tsx
+?? app/checkout/SavedCards.tsx
+?? services/cards/delete.ts
+❯ <span style="background:var(--term-ink)"> </span></div></div>
+    <p class="note" style="margin-top:12px">ⓘ Open decision: an embedded terminal (needs a terminal-view dependency) or “Open in Ghostty/iTerm” attached to the same tmux session.</p>`;
+  if (view.tab==="timeline") return `<div class="tl">
+    <div class="ev" style="--c:var(--amber)"><div class="when">08:59 today</div>Claude Code asked which token store to use</div>
+    <div class="ev" style="--c:var(--red)"><div class="when">08:52</div>Checks failed on a41c9e2 — e2e / checkout.spec.ts</div>
+    <div class="ev" style="--c:var(--grey)"><div class="when">08:44</div>Pushed 1 commit (by Claude Code)</div>
+    <div class="ev" style="--c:var(--green)"><div class="when">07:07</div>Claude Code session 2 started — “continue; fix e2e”</div>
+    <div class="ev" style="--c:var(--grey)"><div class="when">yesterday 18:20</div>PR #431 opened (draft from the agent's summary)</div>
+    <div class="ev" style="--c:var(--grey)"><div class="when">yesterday 09:41</div>Task started from issue #377 · bootstrap 38 s · port :3101 leased</div></div>`;
+  return "";
+}
+function renderInspector(t) {
+  const v = t.prState==="merged"
+    ? `<div class="verdict" style="border-color:color-mix(in srgb,var(--green) 50%,var(--line))"><b style="color:var(--safe-ink)">Safe to delete</b>PR #${t.pr} merged · nothing only here</div>`
+    : t.kind==="review" ? `<div class="verdict"><b style="color:var(--agent-ink)">Reviewing</b>Becomes safe once you submit and no one pushes after</div>`
+    : `<div class="verdict"><b style="color:var(--agent-ink)">In progress</b>3 uncommitted files · agent session open</div>`;
+  $("#insp").innerHTML = `
+    <h6>Where</h6><dl class="kv"><dt>Repo</dt><dd>${t.repo}</dd><dt>Folder</dt><dd class="mono" title="">…-wt/${t.id}</dd><dt>Branch</dt><dd class="mono">${t.branch}</dd><dt>Base</dt><dd>${t.base}${t.behind?` · <span style="color:var(--risk-ink)">${t.behind} behind</span>`:" · up to date"}</dd></dl>
+    <h6>GitHub</h6><dl class="kv"><dt>PR</dt><dd>${t.pr?`#${t.pr} · ${t.prState}`:"—"}</dd><dt>Checks</dt><dd>${t.checks||"—"}</dd><dt>Reviews</dt><dd>${t.kind==="review"?"you: not yet":"1 requested"}</dd></dl>
+    <h6>Runtime</h6><dl class="kv"><dt>Port</dt><dd>${t.port?":"+t.port+" (leased)":"—"}</dd><dt>Env</dt><dd>✓ .env.local · ✓ apps/web/.env</dd><dt>Agents</dt><dd>${t.agent==="none"?"none":`${t.agent==="claude"?"Claude Code":"Codex"} · ${stateWord(t)}`}</dd></dl>
+    <h6>Disk</h6><div>${t.disk} <span style="color:var(--muted)">· 720 MB rebuildable</span></div><div class="bar2"><i style="width:52%"></i></div>
+    <h6>Verdict</h6>${v}
+    <div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm">Finder</button><button class="btn sm">Terminal</button><button class="btn sm">Clean caches…</button></div>`;
+}
+
+// ---------- palette ----------
+const ACTIONS = [
+  ["task","Checkout v2: saved cards","acme/storefront",()=>openTask("checkout")],
+  ["task","Review: rate limiter rewrite","acme/api · #812",()=>openTask("review812")],
+  ["task","Search: typo tolerance","acme/storefront",()=>openTask("search")],
+  ["action","Answer Claude Code in Checkout v2","waiting 12 min",()=>{openTask("checkout");}],
+  ["action","Start review of #799","acme/api",()=>closeAll()],
+  ["action","New task from issue…","⌘N",()=>openNew()],
+  ["action","Stop server :3102","acme/api · review 812",()=>closeAll()],
+  ["action","Clean up 9 safe folders","38 GB",()=>closeAll()],
+  ["action","Push feat/search-fuzzy","2 commits only on this Mac",()=>closeAll()],
+];
+let palSel = 0;
+function renderPalette() {
+  const q = $("#palin").value.toLowerCase();
+  const res = ACTIONS.filter(a => (a[1]+" "+a[2]).toLowerCase().includes(q));
+  palSel = Math.min(palSel, Math.max(res.length-1,0));
+  let h = "", last = "";
+  res.forEach((a,i) => {
+    if (a[0]!==last) { h += `<div class="p-sec">${a[0]==="task"?"Tasks":"Actions"}</div>`; last=a[0]; }
+    h += `<div class="p-item ${i===palSel?"on":""}" onclick="ACTIONS[${ACTIONS.indexOf(a)}][3]();closePal()"><span>${a[0]==="task"?"◧":"›"}</span><span class="n">${a[1]}</span><span class="h">${a[2]}</span></div>`;
+  });
+  $("#palres").innerHTML = h || `<div class="p-item"><span class="n" style="color:var(--muted)">Nothing matches</span></div>`;
+  $("#palres").dataset.ids = JSON.stringify(res.map(a=>ACTIONS.indexOf(a)));
+}
+function openPalette(){ closeAll(); $("#pal").classList.add("on"); $("#palin").value=""; palSel=0; renderPalette(); $("#palin").focus(); }
+function closePal(){ $("#pal").classList.remove("on"); }
+function openNew(){ closeAll(); $("#new").classList.add("on"); }
+function closeAll(){ document.querySelectorAll(".scrim").forEach(s=>s.classList.remove("on")); }
+document.querySelectorAll("#who button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#who button").forEach(x=>x.classList.remove("on"));b.classList.add("on");});
+
+// ---------- routing ----------
+function go(p){ view.page=p; view.task=null; renderAll(); }
+function openTask(id){ closeAll(); view.page="task"; view.task=id; view.tab = TASKS[id].checks==="failing"&&TASKS[id].agentState!=="waiting"?"checks":"agent"; renderAll(); }
+function renderMain(){ view.page==="inbox" ? renderInbox() : renderTask(); }
+function renderAll(){
+  const task = view.page==="task";
+  $("#body").classList.toggle("with-inspector", task);
+  $("#insp").style.display = task ? "" : "none";
+  renderSide(); renderMain();
+}
+function toggleTheme(){ document.documentElement.classList.toggle("dark"); }
+if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
+
+let gPending = false;
+document.addEventListener("keydown", e => {
+  const pal = $("#pal").classList.contains("on");
+  if ((e.metaKey||e.ctrlKey) && e.key==="k") { e.preventDefault(); pal?closePal():openPalette(); return; }
+  if ((e.metaKey||e.ctrlKey) && e.key==="n") { e.preventDefault(); openNew(); return; }
+  if (e.key==="Escape") { closeAll(); return; }
+  if (pal) {
+    const ids = JSON.parse($("#palres").dataset.ids||"[]");
+    if (e.key==="ArrowDown") { palSel=Math.min(palSel+1,ids.length-1); renderPalette(); e.preventDefault(); }
+    if (e.key==="ArrowUp") { palSel=Math.max(palSel-1,0); renderPalette(); e.preventDefault(); }
+    if (e.key==="Enter" && ids.length) { ACTIONS[ids[palSel]][3](); closePal(); }
+    return;
+  }
+  if (e.target.tagName==="INPUT"||e.target.tagName==="TEXTAREA") return;
+  if (e.key==="t") toggleTheme();
+  if (gPending && e.key==="i") { go("inbox"); gPending=false; return; }
+  gPending = e.key==="g";
+  if (view.page==="inbox") {
+    const n = flatInbox().length;
+    if (e.key==="j"||e.key==="ArrowDown") { view.sel=Math.min(view.sel+1,n-1); renderInbox(); }
+    if (e.key==="k"||e.key==="ArrowUp") { view.sel=Math.max(view.sel-1,0); renderInbox(); }
+    if (e.key==="Enter") { const it=flatInbox()[view.sel]; if (it.task) openTask(it.task); }
+    document.querySelector(".row.sel")?.scrollIntoView({block:"nearest"});
+  } else {
+    const keys = TABS.map(t=>t[0]);
+    if (e.key>="1"&&e.key<="6") { view.tab=keys[+e.key-1]; renderTask(); }
+  }
+});
+renderAll();
+</script>
+</body>
+</html>
