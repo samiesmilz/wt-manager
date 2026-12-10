@@ -83,18 +83,22 @@ One list across every repo and every agent, highest first:
 |---|---|---|
 | 1 | Agent waiting for input | agent hook |
 | 2 | Agent crashed / exited non-zero | supervisor |
-| 3 | Your PR: checks failed, changes requested, conflict | `gh` |
-| 4 | Review requested of you (re-requests flagged) | `gh` |
+| 3 | Your PR: a check failing that is *yours* (`distinct_failing`), changes requested, conflict | `gh` + engine |
+| 4 | Review requested of you; "pushed since your review" and "re-requested" come back here | `gh` + engine `review_verdict` |
 | 5 | Agent finished — diff ready to look at | agent hook |
-| 6 | PR merged → checkout can go; review done → checkout can go | engine verdict |
-| 7 | Stale: server up for 2 days, worktree untouched for 3 weeks | supervisor / engine |
+| 6 | Can go: verdict `safe` (merged, reviewed, on GitHub) and leftovers (`residue`, `unlinked`) | engine verdict, `leftovers` |
+| 7 | Couldn't check: PR state unknown (rate limit, SAML, cap) — shown, never called safe | engine `pr_unknown` |
+| 8 | Stale: server up for 2 days, worktree untouched for 3 weeks | supervisor / engine |
+
+A check that also fails on the base branch (`endemic`) is shown on the task, greyed, and never
+puts the task in "Broken" — the engine already separates the two.
 
 Every item has one primary action (Answer, Open diff, Start review, Clean up) and `⌘↩` does it.
 The menu-bar mascot's count and mood become the inbox's count and top rank.
 
 ### 2. Start — one keystroke from intent to a working checkout
 
-`⌘N` or `wt task new <issue|PR|branch|"title">`:
+`⌘N` or `ws task new <issue|PR|branch|"title">`:
 
 1. Fetch, create branch (or check out the PR head, detached-safe), create the worktree in the
    repo's configured location.
@@ -145,8 +149,11 @@ The existing Folders, Locations, Kept files and Mascots pages stay, under **Clea
 Start review → checkout at PR head (detached or tracking, matched by commit, not name) → bootstrap
 → diff + server open → you submit on GitHub (or from the app via `gh pr review`) → the engine sees
 your review on the head commit → task reads **review done** → offered for cleanup. A new push or a
-re-request moves it back to the inbox with "pushed since your review". This is exactly Part B of the
-current handoff; it becomes the first workstation feature.
+re-request moves it back to the inbox with "pushed since your review". This shipped as M1: the
+engine's verdicts are `safe · you reviewed PR #N · nothing of yours here`, `busy · pushed since your
+review of PR #N` and `busy · re-requested on PR #N`. A review folder with stray local edits (a
+lockfile the dev server rewrote) is still `safe`, with "N edits saved first": they go to a rescue
+ref before the folder does. The workstation renders these strings; it does not re-derive them.
 
 ### 5. Land — push to merged without leaving
 
@@ -160,13 +167,39 @@ moment (already built) and the cleanup offer.
 The CLI grows a `task` noun with the same verbs:
 
 ```
-wt task new <issue|pr|branch|title> [--agent claude --brief "..."] [--serve]
-wt task ls [--json]            wt task open <id>        wt task log <id>
-wt inbox [--json]              wt run <id> -- <cmd>     wt attach <id> [session]
-wt review <pr>                 wt land <id>             wt done <id>   # → reap preview
+ws task new <issue|pr|branch|title> [--agent claude --brief "..."] [--serve]
+ws task ls [--json]            ws task open <id>        ws task log <id>
+ws inbox [--json]              ws run <id> -- <cmd>     ws attach <id> [session]
+ws review <pr>                 ws land <id>             ws done <id>   # → reap --folders --path <it>
 ```
 
-Agents get the CLI too: an agent can `wt run` a server and read its port instead of guessing 3000.
+`ws done` names its folder on purpose: the engine refuses `reap --folders` without `--path`,
+because a folder sweep reaches unfinished work. "Clean up 9 safe" in the window is nine named
+paths in one reviewed plan, not a sweep.
+
+Agents get the CLI too: an agent can `ws run` a server and read its port instead of guessing 3000.
+
+## What the engine already gives the workstation
+
+Read from the code on `review-aware-verdicts` (2026-12-10). The workstation is mostly a new way to
+*see* these, plus the start/supervise/land verbs the engine does not have yet.
+
+| Engine today | Where it shows up in the workstation |
+|---|---|
+| Five folder verdicts: `agent`, `unsaved`, `kept`, `busy`, `safe`, each with a one-line reason (`_folder_verdict`) | The inspector's Verdict card and every "Can go" row use these words and reasons verbatim |
+| Review lifecycle: `review_done`, `viewer_review_state`, pushed-since, re-requested; PRs matched by head commit and upstream | Review tasks, "Back to you" inbox rows, the cleanup offer after a review |
+| `pr_unknown`: failed, rate-limited or capped PR data is `busy` with its reason | Inbox group "Couldn't check" — honest, never folded into "safe" |
+| `distinct_failing` vs `endemic` checks | "Broken" counts only yours; base-branch failures are shown greyed on the task |
+| `ports` / `stop` with pid + start-time + command identity, restart chains, agents refused | Servers tab, Running, `⌘.` stop |
+| `leftovers`: `unlinked` checkouts, `residue` (build output only), checked again by `prune --residue` | Sidebar "Leftovers", a "Can go" row |
+| Post-removal disk check: what a dev server wrote back is finished off, anything else is named | The cleanup result says what is really gone |
+| `generated` files (husky `_`, generator headers, `.tsbuildinfo`) are not kept; env files compared setting by setting across every live checkout | Fewer, truer "kept files"; Start can link env files knowing which differ |
+| `disk`: simulators, Xcode, build and app caches outside worktrees, each with how its own tool cleans it; deletes nothing | Sidebar "Disk · outside worktrees" page with "Copy command", never a delete button |
+| `in_use`, `created`, `head_moved`, agent locks | Task freshness, "Agent running", why a fresh task is never offered for cleanup |
+
+What it does not have yet, and the workstation adds: a task record (source, sessions, timeline),
+agent session state from hooks, process supervision that outlives the app, port leases,
+bootstrap recipes, and the land verbs.
 
 ## Architecture
 
@@ -199,7 +232,7 @@ Decisions this proposes, each with its reason:
   attached to that session. (Alternative: the daemon owns PTYs directly. More code, no external
   dependency, and nothing survives a daemon crash. tmux wins on robustness.)
 - **Agent state from hooks, never from scraping.** Claude Code's `Notification`/`Stop` hooks and
-  Codex's `notify` call `wt hook <event>`, which posts to the socket with the session id and cwd.
+  Codex's `notify` call `ws hook <event>`, which posts to the socket with the session id and cwd.
   That is a precise "waiting for input" signal. Terminal-output heuristics are the fallback only.
 - **Engine stays Python, stays stdlib.** The rules already live there with 237 tests. The daemon is
   that engine with a socket loop. The app stays SwiftUI. One new Swift dependency is likely
@@ -216,7 +249,9 @@ Decisions this proposes, each with its reason:
 | Kill agent session | confirm naming the session and its uncommitted work |
 | Discard changes / force push | preview the lost commits/files, then confirm |
 | Agent-initiated destructive verb via CLI | same plan/confirm; the confirm goes to *your* inbox, never auto-approved |
-| Anything with unknown inputs (PR state failed to load, base unresolved) | treated as busy/blocked, said so |
+| Anything with unknown inputs (PR state failed to load, base unresolved) | treated as busy/blocked, said so — already true in the engine (`pr_unknown`, unresolved base) |
+| Leftover build output | `prune --residue` re-checks before deleting; only unmistakable output (node_modules, .next, cache tags), never `dist` or `output` |
+| Machine caches outside worktrees | shown with their own tool's clean command; the workstation never deletes them |
 
 Tokens stay in memory (today's rule). Env files: names only, never values, never copied anywhere
 except the worktree that needs them.
@@ -241,8 +276,10 @@ accuracy pass merged as samiesmilz/wt-manager#1.
 
 ## Open decisions
 
-1. **Name and positioning.** Keep "wt-manager", or rename now that it is more than a manager?
-   (Rename touches the CLI, bundle id and repo; cheaper before M2 than after.)
+1. **Name — chosen 2026-12-10: _w-station_, short name `ws`.** The wordmark follows the app's
+   "wt-manager" mark: 15pt bold monospace, `w-` in rust, `station` in ink, top of the sidebar.
+   `ws` is the CLI and the menu-bar title. Still open: when the rename lands (CLI, bundle id,
+   repo — cheaper before M2) and whether `wt-manager` stays as an alias for existing installs.
 2. **tmux as a dependency** (recommended) vs the daemon owning PTYs.
 3. **A terminal emulator dependency in the app** (e.g. SwiftTerm), or "Open in Ghostty/iTerm"
    only for M4 and embed later.
