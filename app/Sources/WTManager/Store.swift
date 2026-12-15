@@ -223,7 +223,7 @@ final class Store: ObservableObject {
                 if disk { self.daemonDiskOkAt = self.daemonOkAt }
             } }
         }, onConnection: { [weak self] up in
-            NSLog("work-station: daemon \(up ? "connected; following its events" : "not reachable; refreshing on our own")")
+            NSLog("work-state: daemon \(up ? "connected; following its events" : "not reachable; refreshing on our own")")
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 guard let self else { return }
                 let was = self.daemonConnected
@@ -307,7 +307,7 @@ final class Store: ObservableObject {
                 self.apply(env)
                 if self.noteOwnRefresh {
                     self.noteOwnRefresh = false
-                    NSLog("work-station: refreshed without the daemon (\(env.worktrees.count) worktrees)")
+                    NSLog("work-state: refreshed without the daemon (\(env.worktrees.count) worktrees)")
                 }
             case .failure(let e):
                 self.error = e.localizedDescription
@@ -385,7 +385,7 @@ final class Store: ObservableObject {
         if let current = envelope, env.generatedAt > 0, env.generatedAt < current.generatedAt { return }
         apply(env)
         if env.measuredDisk { engine.noteReclaim(env.reclaimKb) }
-        NSLog("work-station: daemon pushed an envelope (\(env.worktrees.count) worktrees, disk \(env.measuredDisk ? "measured" : "carried"))")
+        NSLog("work-state: daemon pushed an envelope (\(env.worktrees.count) worktrees, disk \(env.measuredDisk ? "measured" : "carried"))")
     }
 
 
@@ -660,7 +660,7 @@ final class Store: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = "Scan this"
         panel.message = "Pick the folder your repositories live in. "
-            + "work-station looks three levels down, and never writes to them."
+            + "work-state looks three levels down, and never writes to them."
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         adopt(roots: panel.urls.map(\.path))
     }

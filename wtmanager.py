@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""work-station (`ws`, formerly wt-manager) — what am I in the middle of, and what is it costing me?
+"""work-state (`ws`, formerly wt-manager) — what am I in the middle of, and what is it costing me?
 
 A read-only census of every git worktree on this machine: which are alive,
 which are finished, which you forgot, and how much disk each one is holding.
@@ -3476,7 +3476,7 @@ def changed_files(w: Worktree) -> Optional[List[str]]:
     return sorted(files)
 
 
-# Stored names keep the old product name on purpose: the rename to work-station
+# Stored names keep the old product name on purpose: the rename to work-state
 # (`ws`) changed what people type and see, never where their data already is.
 RESCUE_REFS = "refs/wt-manager/rescue"
 
@@ -5852,7 +5852,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ws", description="what am I in the middle of, and what is it costing me?",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", action="version", version=f"ws (work-station) {VERSION}")
+    p.add_argument("--version", action="version", version=f"ws (work-state) {VERSION}")
     add_global_flags(p)
 
     # The globals repeated on each verb, so they parse on either side of it.

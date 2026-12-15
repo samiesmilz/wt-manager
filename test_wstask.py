@@ -78,7 +78,7 @@ class Scratch(unittest.TestCase):
         self._env = {k: os.environ.get(k) for k in
                      ("XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "WS_SOCKET",
                       "WS_TMUX_SOCKET", "WS_TMUX")}
-        # A tmux server of this test's own: never `work-station`, never yours.
+        # A tmux server of this test's own: never `work-state`, never yours.
         self.tmux_socket = f"ws-test-{os.getpid()}-{self.tmp.name[-8:]}"
         os.environ.update(XDG_DATA_HOME=str(self.tmp / "data"),
                           XDG_CACHE_HOME=str(self.tmp / "cache"),

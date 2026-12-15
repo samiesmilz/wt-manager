@@ -1,7 +1,7 @@
 """M4: tasks in tmux sessions, on a tmux server of their own.
 
 Every test runs against a scratch tmux socket (`WS_TMUX_SOCKET`) and kills
-that server in teardown; none of them ever names `work-station` or the
+that server in teardown; none of them ever names `work-state` or the
 default server a person's own `tmux` uses. Tests that need tmux skip cleanly
 when it is not installed; the no-tmux path is tested by pointing `WS_TMUX`
 at nothing.

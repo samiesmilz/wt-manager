@@ -3,7 +3,7 @@ import SwiftUI
 import UserNotifications
 import WTManagerKit
 
-/// work-station — an ambient reading of what you are in the middle of.
+/// work-state — an ambient reading of what you are in the middle of.
 ///
 /// The window, menu bar, and optional draggable companion all read one Store.
 @MainActor
@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         Self.capLog()
         let mascot = Self.loadMascot()
         Self.adoptOldSettings()
-        NSLog("work-station: launching, mascot=\(mascot == nil ? "MISSING" : "loaded")")
+        NSLog("work-state: launching, mascot=\(mascot == nil ? "MISSING" : "loaded")")
         store = Store(mascot: mascot)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -90,24 +90,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// launchd appends every launch's output to one file and never rotates
     /// it. Keep the tail. launchd opened the file with O_APPEND, so writes after
     /// the truncate land at the new end rather than at a stale offset.
-    /// The rename moved the bundle id from com.samiesmilz.wtmanager to
-    /// com.samiesmilz.workstation, which gives the app a fresh, empty defaults
-    /// domain. Copy the old one across once — history, PR lifecycle, mascot,
-    /// apps — so the rename costs nobody their settings. Keys keep their
-    /// `wtmanager.` prefix; only the domain they live in changed.
+    /// Each rename moved the bundle id — com.samiesmilz.wtmanager, then
+    /// com.samiesmilz.workstation, now com.samiesmilz.workstate — and each
+    /// move gives the app a fresh, empty defaults domain. Copy the old ones
+    /// across once, newest first, so a key the person changed after the
+    /// previous rename wins over its older value: history, PR lifecycle,
+    /// mascot, apps. Keys keep their `wtmanager.` prefix; only the domain
+    /// they live in changed. Earlier renames' "already adopted" flags are
+    /// left behind; they meant nothing outside their own domain.
     static func adoptOldSettings() {
         let d = UserDefaults.standard
-        let flag = "workstation.adoptedWtManagerSettings"
+        let flag = "workstate.adoptedOldSettings"
         guard !d.bool(forKey: flag) else { return }
-        if let old = d.persistentDomain(forName: "com.samiesmilz.wtmanager") {
-            for (k, v) in old where d.object(forKey: k) == nil { d.set(v, forKey: k) }
-            NSLog("work-station: adopted \(old.count) settings from wt-manager")
+        for (domain, name) in [("com.samiesmilz.workstation", "work-station"),
+                               ("com.samiesmilz.wtmanager", "wt-manager")] {
+            guard let old = d.persistentDomain(forName: domain) else { continue }
+            var copied = 0
+            for (k, v) in old where !k.hasSuffix(".adoptedWtManagerSettings") && d.object(forKey: k) == nil {
+                d.set(v, forKey: k); copied += 1
+            }
+            NSLog("work-state: adopted \(copied) settings from \(name)")
         }
         d.set(true, forKey: flag)
     }
 
     static func capLog(limit: UInt64 = 512 * 1024, keep: Int = 128 * 1024) {
-        let path = NSString(string: "~/Library/Logs/work-station.log").expandingTildeInPath
+        let path = NSString(string: "~/Library/Logs/work-state.log").expandingTildeInPath
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               let size = attrs[.size] as? UInt64, size > limit,
               let fh = FileHandle(forUpdatingAtPath: path) else { return }
@@ -119,13 +127,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         try? fh.truncate(atOffset: 0)
         try? fh.seek(toOffset: 0)
         try? fh.write(contentsOf: tail[cut...])
-        NSLog("work-station: log capped from \(size) bytes")
+        NSLog("work-state: log capped from \(size) bytes")
     }
 
     private static func loadMascot() -> Mascot? {
         if let url = Bundle.main.url(forResource: "mascot", withExtension: "json"),
            let m = Mascot.load(url) { return m }
-        NSLog("work-station: mascot.json not found in bundle, trying the checkout")
+        NSLog("work-state: mascot.json not found in bundle, trying the checkout")
         let dev = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Resources/mascot.json")
@@ -156,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             button.title = n > 0 ? " \(n)" : ""
             if !announced {
                 announced = true
-                NSLog("work-station: status item drawn, image \(Int(image.size.width))x\(Int(image.size.height))pt")
+                NSLog("work-state: status item drawn, image \(Int(image.size.width))x\(Int(image.size.height))pt")
             }
         } else {
             // Never leave the button with neither an image nor a title: it then
@@ -165,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             button.image = nil
             button.title = n > 0 ? "ws \(n)" : "ws"
         }
-        button.toolTip = "\(store.error ?? store.face?.meaning ?? "work-station") · click to open; right-click for more actions"
+        button.toolTip = "\(store.error ?? store.face?.meaning ?? "work-state") · click to open; right-click for more actions"
     }
 
     @objc private func statusMascotClicked(_ sender: NSStatusBarButton) {
@@ -211,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             menu.addItem(item("Reviewed PR #\(review.number) · \(name) · Clean up", #selector(openWindow), key: ""))
             menu.addItem(.separator())
         }
-        menu.addItem(item("Open work-station", #selector(openWindow), key: "o"))
+        menu.addItem(item("Open work-state", #selector(openWindow), key: "o"))
         menu.addItem(item("Refresh", #selector(refresh), key: "r"))
         menu.addItem(item("Settings…", #selector(watchedFolders), key: ","))
         menu.addItem(.separator())
@@ -354,7 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             w.setFrame(f, display: true)
         }
-        NSLog("work-station: window frame clamped to \(Int(w.frame.width))x\(Int(w.frame.height)) "
+        NSLog("work-state: window frame clamped to \(Int(w.frame.width))x\(Int(w.frame.height)) "
               + "(screen \(Int(vf.width))x\(Int(vf.height)), \(lost ? "recentred" : "kept in place"))")
     }
 
@@ -393,7 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                              styleMask: [.titled, .closable, .miniaturizable, .resizable,
                                          .fullSizeContentView],
                              backing: .buffered, defer: false)
-            w.title = "work-station"   // shown in Mission Control and the window list
+            w.title = "work-state"   // shown in Mission Control and the window list
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             // RootView paints opaque grounds across the full window; keeping
@@ -435,18 +443,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             w.contentView = backdrop
             if let close = w.standardWindowButton(.closeButton) {
                 let f = close.convert(close.bounds, to: nil)
-                NSLog("work-station: traffic lights occupy y \(Int(w.frame.height - f.maxY))–\(Int(w.frame.height - f.minY)) from the top, x to \(Int(f.maxX))")
+                NSLog("work-state: traffic lights occupy y \(Int(w.frame.height - f.maxY))–\(Int(w.frame.height - f.minY)) from the top, x to \(Int(f.maxX))")
             }
             // Measured on both sides of the fix, because the whole diagnosis
             // of "40pt of nothing above Wity" rests on this number being the
             // title bar rather than a padding somebody typed.
-            NSLog("work-station: safe area top before \(host.safeAreaInsets.top)")
+            NSLog("work-state: safe area top before \(host.safeAreaInsets.top)")
             // 13.3 is where `safeAreaRegions` arrived. Below it the window
             // keeps the phantom inset; the alternative is a negative padding
             // guessed against a title bar height we would not be reading.
             if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
             host.layoutSubtreeIfNeeded()
-            NSLog("work-station: safe area top after \(host.safeAreaInsets.top)")
+            NSLog("work-state: safe area top after \(host.safeAreaInsets.top)")
             // What the content asks for right now - the header and the first
             // card, before any envelope - is the honest default height. Once
             // data arrives the content scrolls; the window does not follow it.

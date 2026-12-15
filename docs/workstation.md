@@ -278,7 +278,7 @@ accuracy pass merged as samiesmilz/wt-manager#1.
 
 - **`wsdaemon.py`**, a sibling stdlib module bundled beside `wtmanager.py`; `ws daemon run|status|stop`
   drives it. `make daemon-on` / `daemon-off` install a launchd agent
-  (`com.samiesmilz.workstation.daemon`, KeepAlive, log `~/Library/Logs/work-station-daemon.log`). Off
+  (`com.samiesmilz.workstate.daemon`, KeepAlive, log `~/Library/Logs/work-state-daemon.log`). Off
   unless asked for; `make install` does not turn it on.
 - **The daemon runs the engine, it does not import it.** Each refresh is the same child process
   the app has always run (`wtmanager.py --progress agent …`). The engine keeps module-level caches
@@ -358,7 +358,7 @@ accuracy pass merged as samiesmilz/wt-manager#1.
 
 - **`wstmux.py`**, a sibling stdlib module the CLI and the daemon share; it speaks only to tmux.
   Every task gets one session, `ws-<task id>` (tmux-safe characters only), on a tmux server of its
-  own: `tmux -L work-station` (`$WS_TMUX_SOCKET` overrides, as `$WS_SOCKET` does for the daemon), so
+  own: `tmux -L work-state` (`$WS_TMUX_SOCKET` overrides, as `$WS_SOCKET` does for the daemon), so
   it never mixes with a person's own tmux. Targets are always `=name`: tmux otherwise matches by
   prefix, and `ws-demo` would find `ws-demo-2`.
 - **`ws task new`** starts the session in the worktree with a `shell` window, before the install
@@ -374,7 +374,7 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   and says why, while any window is still running something other than a shell prompt (a test run,
   a server restarted by hand, an agent), or when the server would not stop; `--kill-session` ends it
   anyway. `session_state` is written `ended` before the kill, so the daemon never reads it as lost.
-- **`ws task attach <task> [window]`** execs `tmux -L work-station attach -t =ws-<task>`;
+- **`ws task attach <task> [window]`** execs `tmux -L work-state attach -t =ws-<task>`;
   **`open`** runs that in a new Terminal window by AppleScript. Only Terminal is driven: for the
   other terminals the app offers (Warp, Ghostty, iTerm, kitty, Alacritty) it opens Terminal and the
   answer says so (no dependency added). Every word of the command it hands a terminal is
@@ -409,12 +409,14 @@ accuracy pass merged as samiesmilz/wt-manager#1.
 
 ## Open decisions
 
-1. **Name — chosen 2026-12-10: _work-station_, short name `ws`** (briefly _w-station_ earlier
-   the same day). The wordmark follows the app's "wt-manager" mark: 15pt bold monospace, `work-`
-   in rust, `station` in ink, top of the sidebar. `ws` is the CLI and the menu-bar title. The
-   rename lands now, as its own commit before M2 code. Still open: whether `wt-manager` stays as
-   an alias for existing installs.
-2. **Decided (owner, 2026-12-10): tmux** is the process host, on its own `-L work-station`
+1. **Name — chosen 2026-12-15: _work-state_, short name `ws`** ("check your workstate"). It
+   replaced _work-station_ (2026-12-10, shipped with M2–M4), which had replaced _w-station_ the
+   same day. The wordmark follows the app's "wt-manager" mark: 15pt bold monospace, `work-` in
+   rust, `state` in ink, top of the sidebar. `ws` is the CLI and the menu-bar title. Bundle id
+   `com.samiesmilz.workstate`; the app adopts the work-station and wt-manager settings once, and
+   `make install` retires both older installs, turning the daemon back on if it was on. `wt-manager`
+   stays a CLI alias. Data folders keep the `wt-manager` name on purpose, so no rename moves data.
+2. **Decided (owner, 2026-12-10): tmux** is the process host, on its own `-L work-state`
    socket. Built in M4.
 3. **Decided (owner, 2026-12-10): no embedded terminal for now.** Sessions open in the owner's own
    terminal app (`ws task open`, the app's "Open terminal"); an embedded view is not planned for

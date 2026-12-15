@@ -1,6 +1,6 @@
-# work-station (`ws`) - what am I in the middle of, and what is it costing me?
+# work-state (`ws`) - what am I in the middle of, and what is it costing me?
 #
-# `make install` puts work-station.app in /Applications, registers it as a login item,
+# `make install` puts work-state.app in /Applications, registers it as a login item,
 # and links the CLI onto PATH from inside the bundle. One installed artifact
 # serves both surfaces, so the menu bar and the terminal can never be running
 # different versions of the engine.
@@ -12,25 +12,33 @@
 # match, this changes nothing. A cached .build hides the problem entirely.
 export DEVELOPER_DIR ?= $(shell xcode-select -p)
 
-APP      := app/work-station.app
-DEST     := /Applications/work-station.app
-BUNDLE   := com.samiesmilz.workstation
-# What the rename from wt-manager left behind on machines that installed it.
-# `make install` and `make uninstall` take these away; nothing else reads them.
-OLD_DEST  := /Applications/wt-manager.app
-OLD_AGENT := $(HOME)/Library/LaunchAgents/com.samiesmilz.wtmanager.plist
-LOG      := $(HOME)/Library/Logs/work-station.log
+APP      := app/work-state.app
+DEST     := /Applications/work-state.app
+BUNDLE   := com.samiesmilz.workstate
+# What the earlier names left behind on machines that installed them:
+# wt-manager, then work-station. `make install` and `make uninstall` take these
+# away; nothing else reads them.
+OLD_DEST    := /Applications/wt-manager.app
+OLD_AGENT   := $(HOME)/Library/LaunchAgents/com.samiesmilz.wtmanager.plist
+OLD2_DEST   := /Applications/work-station.app
+OLD2_AGENT  := $(HOME)/Library/LaunchAgents/com.samiesmilz.workstation.plist
+OLD2_DAGENT := $(HOME)/Library/LaunchAgents/com.samiesmilz.workstation.daemon.plist
+# Set while installing over a work-station whose daemon was on, so the
+# work-state daemon is turned on in its place: a rename must not quietly
+# switch off a service someone chose to run.
+CARRY       := $(HOME)/Library/LaunchAgents/.work-state-carry-daemon
+LOG      := $(HOME)/Library/Logs/work-state.log
 AGENT    := $(HOME)/Library/LaunchAgents/$(BUNDLE).plist
 DAEMON   := $(BUNDLE).daemon
 DAGENT   := $(HOME)/Library/LaunchAgents/$(DAEMON).plist
-DLOG     := $(HOME)/Library/Logs/work-station-daemon.log
+DLOG     := $(HOME)/Library/Logs/work-state-daemon.log
 BINDIR   := $(HOME)/.local/bin
 LSREG    := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 .PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old daemon-on daemon-off daemon-status
 
 help:
-	@echo "make bundle     build work-station.app"
+	@echo "make bundle     build work-state.app"
 	@echo "make install    install to /Applications, run at login, link the CLI"
 	@echo "                LOGIN=0 make install  installs without the login item"
 	@echo "make stop       quit the app and keep it from returning until make start or next login"
@@ -78,8 +86,9 @@ install: bundle
 	@# launchctl unload only stops the copy it manages. One started any other
 	@# way - double-clicked, an old login item - would survive and be joined by
 	@# a second, giving two status items at once.
-	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station|work-state)\.app/Contents/MacOS/' 2>/dev/null || true
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
+	@if [ -e "$(OLD2_DAGENT)" ]; then touch "$(CARRY)"; fi
 	@$(MAKE) --no-print-directory retire-old
 	@cp -R $(APP) $(DEST)
 	@# Replacing a bundle in place does not invalidate the LaunchServices icon
@@ -104,9 +113,12 @@ install: bundle
 	@# than as a failed install, which is far harder to trace back to here.
 	@printf "==> checking the installed engine... "
 	@/usr/bin/python3 $(DEST)/Contents/Resources/engine/wtmanager.py --here agent --no-size \
-		> /dev/null 2>/tmp/work-station-install-check.err \
+		> /dev/null 2>/tmp/work-state-install-check.err \
 		&& echo "ok" \
-		|| { echo "FAILED"; tail -5 /tmp/work-station-install-check.err; exit 1; }
+		|| { echo "FAILED"; tail -5 /tmp/work-state-install-check.err; exit 1; }
+	@if [ -e "$(CARRY)" ]; then rm "$(CARRY)"; \
+		echo "==> the work-station daemon was on; turning the work-state daemon on in its place"; \
+		$(MAKE) --no-print-directory daemon-on; fi
 	@echo "==> running. Wity is on screen; the CLI is \`ws\` (\`wt-manager\` still works)."
 
 # Linked from inside the bundle when installed, from the checkout otherwise, so
@@ -129,7 +141,7 @@ login-on:
 	@/usr/libexec/PlistBuddy -c "Clear dict" \
 		-c "Add :Label string $(BUNDLE)" \
 		-c "Add :ProgramArguments array" \
-		-c "Add :ProgramArguments:0 string $(DEST)/Contents/MacOS/work-station" \
+		-c "Add :ProgramArguments:0 string $(DEST)/Contents/MacOS/work-state" \
 		-c "Add :RunAtLoad bool true" \
 		-c "Add :KeepAlive bool false" \
 		-c "Add :ProcessType string Interactive" \
@@ -149,7 +161,7 @@ login-off:
 # brings it back.
 stop:
 	@launchctl unload $(AGENT) 2>/dev/null || true
-	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station|work-state)\.app/Contents/MacOS/' 2>/dev/null || true
 	@echo "==> stopped. \`make start\` runs it again$$( [ -e "$(AGENT)" ] && echo ', as will the next login' )."
 
 start:
@@ -157,7 +169,7 @@ start:
 	@echo "==> running."
 
 uninstall:
-	@pkill -f '(wt-manager|work-station)\.app/Contents/MacOS/' 2>/dev/null || true
+	@pkill -f '(wt-manager|work-station|work-state)\.app/Contents/MacOS/' 2>/dev/null || true
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@if [ -e "$(AGENT)" ]; then rm "$(AGENT)"; fi
 	@$(MAKE) --no-print-directory daemon-off >/dev/null
@@ -169,22 +181,27 @@ uninstall:
 	@echo "    deliberately left behind, so a reinstall picks up where it left off:"
 	@printf "      %-40s %s\n" "~/.cache/wt-manager" "$$(du -sh $(HOME)/.cache/wt-manager 2>/dev/null | cut -f1 || echo 0B) of caches — \`python3 wtmanager.py config --clear-cache\` or rm -r"
 	@printf "      %-40s %s\n" "~/.config/wt-manager/config.json" "your roots and base pins"
-	@printf "      %-40s %s\n" "~/Library/Logs/work-station.log" "$$(du -sh $(LOG) 2>/dev/null | cut -f1 || echo 0B) of log"
+	@printf "      %-40s %s\n" "~/Library/Logs/work-state.log" "$$(du -sh $(LOG) 2>/dev/null | cut -f1 || echo 0B) of log"
 
 run: bundle
-	@$(APP)/Contents/MacOS/work-station
+	@$(APP)/Contents/MacOS/work-state
 
 clean:
 	@swift package clean --package-path app 2>/dev/null || true
 	@if [ -e "$(APP)" ]; then rm -r "$(APP)"; fi
 
-# The pre-rename install: its login item, its app. Settings are not touched -
+# The installs under earlier names: their login items, daemon and apps. Settings are not touched -
 # the app copies them across on first launch - and neither are the data
 # folders, which keep the wt-manager name on purpose.
 retire-old:
 	@launchctl unload $(OLD_AGENT) 2>/dev/null || true
 	@if [ -e "$(OLD_AGENT)" ]; then rm "$(OLD_AGENT)"; echo "==> removed the old wt-manager login item"; fi
 	@if [ -e "$(OLD_DEST)" ]; then rm -r "$(OLD_DEST)"; echo "==> removed the old wt-manager.app"; fi
+	@launchctl unload $(OLD2_AGENT) 2>/dev/null || true
+	@if [ -e "$(OLD2_AGENT)" ]; then rm "$(OLD2_AGENT)"; echo "==> removed the old work-station login item"; fi
+	@launchctl unload $(OLD2_DAGENT) 2>/dev/null || true
+	@if [ -e "$(OLD2_DAGENT)" ]; then rm "$(OLD2_DAGENT)"; echo "==> removed the old work-station daemon"; fi
+	@if [ -e "$(OLD2_DEST)" ]; then rm -r "$(OLD2_DEST)"; echo "==> removed the old work-station.app"; fi
 
 # The daemon: optional, and off unless asked for. It runs the engine inside
 # the installed bundle (or this checkout when nothing is installed), keeps the
@@ -194,7 +211,7 @@ retire-old:
 # the engine themselves, as they always have.
 DAEMON_ENGINE ?= $(if $(wildcard $(DEST)/Contents/Resources/engine/wsdaemon.py),$(DEST)/Contents/Resources/engine/wtmanager.py,$(CURDIR)/wtmanager.py)
 daemon-on:
-	@echo "==> registering the work-station daemon ($(DAEMON_ENGINE))"
+	@echo "==> registering the work-state daemon ($(DAEMON_ENGINE))"
 	@mkdir -p $(HOME)/Library/LaunchAgents
 	@/usr/libexec/PlistBuddy -c "Clear dict" \
 		-c "Add :Label string $(DAEMON)" \

@@ -14,7 +14,7 @@ optionally starts the dev server on it. Every step is shown as a plan before
 any of it happens, and recorded in the store as a task with a timeline.
 
 Every task gets a tmux session, `ws-<task>`, on a tmux server of its own
-(`tmux -L work-station`, see `wstmux.py`), started in its worktree with a
+(`tmux -L work-state`, see `wstmux.py`), started in its worktree with a
 `shell` window; `--serve` runs the dev server in a `server` window there, its
 output piped to the task's log. tmux outlives whoever started it, so quitting
 the app or restarting the daemon never ends a task's work. `attach` joins the
