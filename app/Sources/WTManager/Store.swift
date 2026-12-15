@@ -213,7 +213,10 @@ final class Store: ObservableObject {
     /// A cleanup just landed: the character wears the proud face for a few
     /// seconds, in the window, the menu bar and on the desktop alike.
     @Published private(set) var cheer: Face?
-    var face: Face? { cheer ?? envelope?.face }
+    /// The inbox's mood, when it outranks the engine's (an agent waiting is
+    /// never drawn as "nothing waiting").
+    var inboxMood: InboxMood? { InboxMood.from(inbox, over: envelope?.face) }
+    var face: Face? { cheer ?? inboxMood?.face(over: envelope?.face) ?? envelope?.face }
 
     func start() {
         // Counts first, disk second. Reading every repo takes about eight
