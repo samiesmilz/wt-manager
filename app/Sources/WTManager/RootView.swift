@@ -330,7 +330,7 @@ struct Header: View {
             return store.phase == "measuring disk" ? "Measuring disk…" : "Reading your repos…"
         }
         if store.page == .running, let running = store.running { return running.headline }
-        return env.headline
+        return store.inboxMood?.headline ?? env.headline
     }
 
     private var controls: some View {
