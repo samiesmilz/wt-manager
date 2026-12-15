@@ -57,8 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// For checking a scratch copy from a shell, where a menu-bar app's
     /// window cannot be screenshotted or clicked: `WS_APP_PAGE=inbox` opens
     /// on that page, and `WS_APP_SNAPSHOT=/path.png` writes the window's own
-    /// drawing there every two seconds (no screen-recording permission needed).
-    /// Both are off unless set.
+    /// drawing there every two seconds (no screen-recording permission needed),
+    /// `WS_APP_FOCUS=/path` opens one folder's detail. All off unless set.
     private func startTestAffordances() {
         let env = ProcessInfo.processInfo.environment
         switch env["WS_APP_PAGE"] {
@@ -68,6 +68,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case "mascots"?: store.page = .mascots
         default: break
         }
+        // `WS_APP_FOCUS=/path/to/worktree` opens that folder's detail (the
+        // Land line and actions) on the Folders page.
+        if let focus = env["WS_APP_FOCUS"], !focus.isEmpty {
+            store.page = .folders
+            store.focusPath = focus
+            // `WS_APP_LAND=pr|merge` presses that button once it is offered;
+            // `pr-confirm|merge-confirm` also presses the sheet's confirm.
+            store.autoLand = env["WS_APP_LAND"]
+        }
         guard let path = env["WS_APP_SNAPSHOT"], !path.isEmpty else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -76,6 +85,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?
                     .write(to: URL(fileURLWithPath: path), options: .atomic)
+                // A confirm sheet is its own window: written beside it.
+                if let sheet = self?.window?.attachedSheet?.contentView,
+                   let srep = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) {
+                    sheet.cacheDisplay(in: sheet.bounds, to: srep)
+                    try? srep.representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: "-sheet.png")),
+                               options: .atomic)
+                }
             }
         }
         t.tolerance = 0.2

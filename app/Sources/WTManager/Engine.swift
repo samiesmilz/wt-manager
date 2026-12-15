@@ -41,7 +41,10 @@ final class Engine {
         let extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
             + (includeSbin ? ["/usr/sbin"] : [])
         let existing = (env["PATH"] ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
-        env["PATH"] = (extra + existing).joined(separator: ":")
+        // Missing directories go in front (an app launched by launchd has a
+        // bare PATH); ones already there keep their place, so a PATH that
+        // chose its own `gh` or `git` first is honoured.
+        env["PATH"] = (extra.filter { !existing.contains($0) } + existing).joined(separator: ":")
         return env
     }
 
@@ -175,7 +178,8 @@ final class Engine {
 
     /// Runs `ports` or `stop` and hands back what it printed, whatever it
     /// exited with: a refusal is an answer, written as JSON with exit 1.
-    func live(_ args: [String], completion: @escaping (Result<Data, Error>) -> Void) {
+    func live(_ args: [String], timeout: TimeInterval = 25,
+              completion: @escaping (Result<Data, Error>) -> Void) {
         liveQueue.async {
             guard let script = self.scriptURL, let python = self.pythonURL else {
                 DispatchQueue.main.async { completion(.failure(Err("The engine or Python 3 could not be found."))) }
@@ -193,10 +197,10 @@ final class Engine {
                 return
             }
             defer { self.liveChild.finished() }
-            let (data, errData, timedOut) = Self.drain(task, out, err, timeout: 25)
+            let (data, errData, timedOut) = Self.drain(task, out, err, timeout: timeout)
             DispatchQueue.main.async {
                 if timedOut {
-                    completion(.failure(Err("Timed out checking running processes.")))
+                    completion(.failure(Err("Timed out after \(Int(timeout)) s.")))
                 } else if data.isEmpty {
                     let msg = String(data: errData, encoding: .utf8) ?? ""
                     completion(.failure(Err(msg.isEmpty ? "exited \(task.terminationStatus)" : String(msg.suffix(300)))))
@@ -292,7 +296,8 @@ final class DaemonFeed {
                onEnvelope: @escaping (Envelope) -> Void,
                onRefresh: @escaping (_ ok: Bool, _ measuredDisk: Bool) -> Void,
                onConnection: @escaping (Bool) -> Void,
-               onInbox: @escaping (Inbox) -> Void = { _ in }) {
+               onInbox: @escaping (Inbox) -> Void = { _ in },
+               onPR: @escaping (PRChanged) -> Void = { _ in }) {
         let t = Thread { [weak self] in
             var announcedDown = false
             while let self, !self.isStopped {
@@ -300,7 +305,8 @@ final class DaemonFeed {
                     self.setFd(fd)
                     announcedDown = false
                     onConnection(true)
-                    self.follow(fd, onEnvelope: onEnvelope, onRefresh: onRefresh, onInbox: onInbox)
+                    self.follow(fd, onEnvelope: onEnvelope, onRefresh: onRefresh, onInbox: onInbox,
+                                onPR: onPR)
                     self.setFd(-1)
                     Darwin.close(fd)
                     if self.isStopped { break }
@@ -329,7 +335,8 @@ final class DaemonFeed {
 
     private func follow(_ fd: Int32, onEnvelope: @escaping (Envelope) -> Void,
                         onRefresh: @escaping (Bool, Bool) -> Void,
-                        onInbox: @escaping (Inbox) -> Void) {
+                        onInbox: @escaping (Inbox) -> Void,
+                        onPR: @escaping (PRChanged) -> Void) {
         guard Self.send(fd, DaemonWire.request(id: 1, method: "subscribe")) else { return }
         // The inbox as it stands now; `inbox.changed` keeps it current after.
         // A daemon older than the inbox answers with an error, which is
@@ -351,6 +358,9 @@ final class DaemonFeed {
                 case .event(name: "envelope.changed", let data)?: payload = data
                 case .result(id: 2, let data)?, .event(name: "inbox.changed", let data)?:
                     if let box = try? decoder.decode(Inbox.self, from: data) { onInbox(box) }
+                    payload = nil
+                case .event(name: "pr.changed", let data)?:
+                    if let e = try? decoder.decode(PRChanged.self, from: data) { onPR(e) }
                     payload = nil
                 case .event(name: "refresh.done", let data)?:
                     // Proof of life even when nothing changed, so the app
