@@ -134,7 +134,69 @@ MIGRATIONS: List[str] = [
     ALTER TABLE tasks ADD COLUMN session_state TEXT NOT NULL DEFAULT '';
     ALTER TABLE tasks ADD COLUMN windows TEXT NOT NULL DEFAULT '[]';
     """,
+    # 4 -- agent runs (M5). One row per Claude Code / Codex session work-state
+    # has heard of: launched by it (`launched` = 1, with the tmux window and
+    # the pid + start + command identity it started) or only observed through
+    # a hook (an "untracked agent", tied to a task by its folder when it can
+    # be). The queue is the rows in state `queued`, oldest first. Cost is read
+    # from what the tool reports; `cost_known` = 0 means "cost unknown", and
+    # no number is shown for it.
+    """
+    CREATE TABLE agent_sessions (
+        id               TEXT PRIMARY KEY,
+        tool             TEXT NOT NULL,
+        session_id       TEXT,
+        task_id          TEXT,
+        cwd              TEXT,
+        state            TEXT NOT NULL,
+        launched         INTEGER NOT NULL DEFAULT 0,
+        brief            TEXT,
+        tmux_socket      TEXT,
+        tmux_session     TEXT,
+        window           TEXT,
+        tmux_pane        TEXT,
+        tmux_path        TEXT,
+        pid              INTEGER,
+        pid_started      TEXT,
+        command          TEXT,
+        exit_status      INTEGER,
+        message          TEXT,
+        transcript_path  TEXT,
+        transcript_offset INTEGER NOT NULL DEFAULT 0,
+        last_msg_id      TEXT,
+        model            TEXT,
+        tokens_in        INTEGER NOT NULL DEFAULT 0,
+        tokens_out       INTEGER NOT NULL DEFAULT 0,
+        tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+        tokens_cache_read  INTEGER NOT NULL DEFAULT 0,
+        cost_usd         REAL NOT NULL DEFAULT 0,
+        cost_known       INTEGER NOT NULL DEFAULT 0,
+        cost_note        TEXT,
+        capped           TEXT NOT NULL DEFAULT '',
+        queued_at        REAL,
+        started_at       REAL,
+        ended_at         REAL,
+        created_at       REAL NOT NULL,
+        updated_at       REAL NOT NULL
+    );
+    CREATE INDEX agent_sessions_task ON agent_sessions(task_id);
+    CREATE INDEX agent_sessions_sid ON agent_sessions(tool, session_id);
+    CREATE INDEX agent_sessions_state ON agent_sessions(state, queued_at);
+    """,
 ]
+
+AGENT_COLUMNS = ("id", "tool", "session_id", "task_id", "cwd", "state", "launched", "brief",
+                 "tmux_socket", "tmux_session", "window", "tmux_pane", "tmux_path", "pid",
+                 "pid_started", "command", "exit_status", "message", "transcript_path",
+                 "transcript_offset", "last_msg_id", "model", "tokens_in", "tokens_out",
+                 "tokens_cache_write", "tokens_cache_read", "cost_usd", "cost_known",
+                 "cost_note", "capped", "queued_at", "started_at", "ended_at", "created_at",
+                 "updated_at")
+# A run in one of these holds a concurrency slot: it is starting, at work, or
+# asking. `done` (its turn ended) frees the slot even while the process idles
+# at its prompt; a reply that sets it working again is the owner's own act.
+AGENT_BUSY = ("starting", "working", "waiting")
+AGENT_LIVE = AGENT_BUSY + ("done",)
 
 TASK_COLUMNS = ("id", "title", "kind", "repo", "branch", "worktree_path", "source",
                 "created_at", "updated_at", "state", "base", "source_kind", "agent",
@@ -338,6 +400,87 @@ class Store:
             return [{"port": r[0], "task_id": r[1], "leased_at": r[2]} for r in
                     self._db.execute("SELECT port, task_id, leased_at FROM port_leases ORDER BY port")]
 
+    # ── agent runs ──────────────────────────────────────────────────────────
+
+    def agents(self, include_ended: bool = True) -> List[dict]:
+        with self._lock:
+            where = "" if include_ended else \
+                f"WHERE state IN ({', '.join(repr(s) for s in AGENT_LIVE + ('queued',))}) "
+            rows = self._db.execute(f"SELECT {', '.join(AGENT_COLUMNS)} FROM agent_sessions "
+                                    f"{where}ORDER BY updated_at DESC")
+            return [dict(zip(AGENT_COLUMNS, r)) for r in rows]
+
+    def agent(self, run_id: str) -> Optional[dict]:
+        with self._lock:
+            r = self._db.execute(f"SELECT {', '.join(AGENT_COLUMNS)} FROM agent_sessions "
+                                 f"WHERE id = ?", (run_id,)).fetchone()
+            return dict(zip(AGENT_COLUMNS, r)) if r else None
+
+    def add_agent(self, row: dict) -> dict:
+        now = time.time()
+        row = dict(row, created_at=now, updated_at=now)
+        cols = [c for c in AGENT_COLUMNS if c in row]
+        with self._lock:
+            self._db.execute(f"INSERT INTO agent_sessions ({', '.join(cols)}) VALUES "
+                             f"({', '.join('?' for _ in cols)})", [row[c] for c in cols])
+        return self.agent(row["id"]) or row
+
+    def update_agent(self, run_id: str, only_from: Optional[tuple] = None,
+                     **fields: Any) -> bool:
+        """Change one run. With `only_from`, only while its state is one of
+        those -- one conditional write, so a hook and the daemon racing over
+        the same row cannot undo each other. True when the row changed."""
+        bad = [k for k in fields if k not in AGENT_COLUMNS or k in ("id", "created_at")]
+        if bad:
+            raise ValueError(f"not an agent column: {', '.join(bad)}")
+        fields["updated_at"] = time.time()
+        sql = f"UPDATE agent_sessions SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
+        args = list(fields.values()) + [run_id]
+        if only_from:
+            sql += f" AND state IN ({', '.join('?' for _ in only_from)})"
+            args += list(only_from)
+        with self._lock:
+            return self._db.execute(sql, args).rowcount == 1
+
+    def claim_queued(self, max_busy: int) -> Optional[dict]:
+        """The oldest queued run, moved to `starting`, if a slot is free.
+
+        Counting the busy runs and taking the next one is one write
+        transaction, so two drains at once (the CLI's and the daemon's) can
+        never start more than the cap between them.
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                busy = self._db.execute(
+                    f"SELECT COUNT(*) FROM agent_sessions WHERE launched = 1 AND state IN "
+                    f"({', '.join('?' for _ in AGENT_BUSY)})", AGENT_BUSY).fetchone()[0]
+                row = None
+                if busy < max_busy:
+                    row = self._db.execute(
+                        "SELECT id FROM agent_sessions WHERE state = 'queued' "
+                        "ORDER BY queued_at, created_at LIMIT 1").fetchone()
+                    if row:
+                        self._db.execute("UPDATE agent_sessions SET state = 'starting', "
+                                         "updated_at = ? WHERE id = ?", (time.time(), row[0]))
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return self.agent(row[0]) if row else None
+
+    def busy_agents(self) -> int:
+        with self._lock:
+            return self._db.execute(
+                f"SELECT COUNT(*) FROM agent_sessions WHERE launched = 1 AND state IN "
+                f"({', '.join('?' for _ in AGENT_BUSY)})", AGENT_BUSY).fetchone()[0]
+
+    def seen_keys(self, prefix: str = "") -> List[str]:
+        """Keys marked seen, the prefix taken off."""
+        with self._lock:
+            return [r[0][len(prefix):] for r in self._db.execute(
+                "SELECT key FROM seen_events WHERE key LIKE ?", (prefix + "%",))]
+
     def mark_seen(self, key: str) -> bool:
         """True the first time a key is seen, False after."""
         with self._lock:
@@ -498,6 +641,12 @@ class Daemon:
         self.session_interval = 2.0
         self._session_seen: Dict[str, str] = {}
         self.last_sessions: Optional[dict] = None
+        self._agents_lock = threading.Lock()
+        self._agent_seen: Dict[str, float] = {}
+        self.last_agents: Optional[dict] = None
+        self.last_inbox: Optional[dict] = None
+        self._inbox_key: Optional[str] = None
+        self._drain: Optional[subprocess.Popen] = None
         self.server: Optional[socketserver.ThreadingUnixStreamServer] = None
 
     # ── events ──────────────────────────────────────────────────────────────
@@ -572,6 +721,10 @@ class Daemon:
             raise RpcError(failed["code"], failed["error"])
         if changed:
             self.emit("envelope.changed", env)
+            try:
+                self.check_inbox()
+            except Exception:
+                pass
         self.emit("refresh.done", done)
         return env
 
@@ -614,8 +767,13 @@ class Daemon:
         return sent
 
     def _watch_tasks(self) -> None:
-        """Look at `data_version` every second; read rows only when it moved."""
+        """Look at `data_version` every second; read rows only when it moved.
+
+        Agent rows are written the same way (by `ws hook`, from inside an
+        agent), so this is also the backstop for a poke that never arrived.
+        """
         self._task_seen = {t["id"]: t["updated_at"] for t in self.store.tasks()}
+        self._agent_seen = {a["id"]: a["updated_at"] for a in self.store.agents()}
         last = self.store.changes()
         while not self._stop.wait(self.watch_interval):
             try:
@@ -623,8 +781,70 @@ class Daemon:
                 if now != last:
                     last = now
                     self.check_tasks()
+                    self.check_agents()
             except Exception:
                 pass   # a locked or closing store costs one look, not the watcher
+
+    # ── agents and the inbox ───────────────────────────────────────────────
+
+    def check_agents(self, snaps: Optional[Dict[str, Optional[dict]]] = None) -> int:
+        """Reconcile ended windows, refresh cost, emit `agent.changed` for
+        every run row that moved, start queued runs a slot has opened for,
+        and re-rank the inbox. Serialised: a poke and the watchers can call
+        it at once."""
+        import wsagent
+        with self._agents_lock:
+            wsagent.reconcile(self.store, snaps)
+            view = wsagent.view(self.store, include_ended=True)
+            self.last_agents = view
+            sent = 0
+            seen = {}
+            for r in view["runs"]:
+                seen[r["id"]] = r["updated_at"]
+                if self._agent_seen.get(r["id"]) != r["updated_at"]:
+                    self.emit("agent.changed", r)
+                    sent += 1
+            self._agent_seen = seen
+            if view["queued"] and view["busy"] < view["caps"]["max_running"] \
+                    and not view["day_capped"]:
+                self._start_drain()
+        self.check_inbox()
+        return sent
+
+    def _start_drain(self) -> None:
+        """Queued runs start in a child (`ws agent drain`): launching needs
+        the engine's process table, and the daemon runs the engine, it does
+        not import it. One child at a time; it claims rows atomically."""
+        if self._drain is not None and self._drain.poll() is None:
+            return
+        try:
+            self._drain = subprocess.Popen(
+                self.engine_cmd + ["--color=never", "agent", "drain", "--quiet"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=dict(child_env(), WS_SOCKET=str(self.socket_path)), start_new_session=True)
+        except OSError:
+            self._drain = None
+
+    def inbox(self) -> dict:
+        import wsagent
+        import wsinbox
+        view = self.last_agents
+        if view is None:
+            view = wsagent.view(self.store, include_ended=True)
+        tasks = self.store.tasks(include_done=False)
+        return wsinbox.build(self.last_envelope, view, tasks, self.store.seen_keys("inbox:"))
+
+    def check_inbox(self) -> bool:
+        """Emit `inbox.changed` when the ranked list differs (time aside)."""
+        box = self.inbox()
+        key = json.dumps({k: v for k, v in box.items() if k != "generated_at"},
+                         sort_keys=True, default=str)
+        self.last_inbox = box
+        if key == self._inbox_key:
+            return False
+        self._inbox_key = key
+        self.emit("inbox.changed", box)
+        return True
 
     # ── tmux sessions ───────────────────────────────────────────────────────
 
@@ -675,6 +895,10 @@ class Daemon:
         """
         snap = self.sessions()
         self.last_sessions = snap
+        try:
+            self.check_agents()      # an agent window that ended shows within one look
+        except Exception:
+            pass
         sent = 0
         marked = False
         for tid in snap["vanished"]:
@@ -752,6 +976,26 @@ class Daemon:
             return self.store.leases()
         if method == "sessions":
             return self.sessions()
+        if method == "agent.poke":
+            # From `ws hook`: a row just changed. Answered after the events
+            # are out, so "waiting" reaches subscribers before the 1 s watch.
+            return {"sent": self.check_agents()}
+        if method == "agents":
+            if self.last_agents is None:
+                self.check_agents()
+            return self.last_agents
+        if method == "inbox":
+            p = params if isinstance(params, dict) else {}
+            if p.get("refresh_agents") or self.last_agents is None:
+                self.check_agents()
+            return self.last_inbox or self.inbox()
+        if method == "inbox.dismiss":
+            p = params if isinstance(params, dict) else {}
+            if not isinstance(p.get("key"), str) or not p["key"]:
+                raise RpcError(-32602, "key must be an inbox item key")
+            self.store.mark_seen("inbox:" + p["key"])
+            self.check_inbox()
+            return {"dismissed": p["key"]}
         if method == "timeline":
             p = params if isinstance(params, dict) else {}
             return self.store.timeline(p.get("task_id"), int(p.get("limit", 100)))

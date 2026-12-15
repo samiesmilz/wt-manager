@@ -113,7 +113,7 @@ class Tmux:
 
     _WFMT = "\t".join(("#{session_name}", "#{window_index}", "#{window_name}", "#{pane_pid}",
                        "#{pane_dead}", "#{pane_dead_status}", "#{pane_current_command}",
-                       "#{session_attached}"))
+                       "#{session_attached}", "#{pane_dead_signal}"))
 
     def snapshot(self) -> Optional[Dict[str, dict]]:
         """Every session on this server with its windows, or None when tmux
@@ -133,6 +133,7 @@ class Tmux:
             if len(parts) < 8:
                 continue
             sname, idx, wname, pid, dead, status, cmd, attached = parts[:8]
+            sig = parts[8] if len(parts) > 8 else ""
             s = out.setdefault(sname, {"name": sname, "attached": attached not in ("", "0"),
                                        "windows": []})
             s["windows"].append({
@@ -140,6 +141,8 @@ class Tmux:
                 "pid": int(pid) if pid.isdigit() else None,
                 "dead": dead == "1",
                 "exit_status": int(status) if status.lstrip("-").isdigit() else None,
+                # tmux reports a death by signal here, not as an exit status.
+                "exit_signal": _signal_number(sig),
                 "command": cmd})
         return out
 
@@ -186,6 +189,20 @@ class Tmux:
     def attach_argv(self, session: str, window: Optional[str] = None) -> List[str]:
         target = f"={session}" + (f":={window}" if window else "")
         return self.argv("attach-session", "-t", target)
+
+
+def _signal_number(sig: str) -> Optional[int]:
+    """`#{pane_dead_signal}`: tmux 3.x writes a name (`term`), others a number."""
+    sig = (sig or "").strip()
+    if not sig or sig == "0":
+        return None
+    if sig.isdigit():
+        return int(sig)
+    import signal
+    try:
+        return int(signal.Signals["SIG" + sig.upper().replace("SIG", "")])
+    except KeyError:
+        return -1               # a death by a signal tmux named and Python does not know
 
 
 def _sq(s: str) -> str:

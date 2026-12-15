@@ -291,7 +291,8 @@ final class DaemonFeed {
     func start(path: String = DaemonWire.socketPath(),
                onEnvelope: @escaping (Envelope) -> Void,
                onRefresh: @escaping (_ ok: Bool, _ measuredDisk: Bool) -> Void,
-               onConnection: @escaping (Bool) -> Void) {
+               onConnection: @escaping (Bool) -> Void,
+               onInbox: @escaping (Inbox) -> Void = { _ in }) {
         let t = Thread { [weak self] in
             var announcedDown = false
             while let self, !self.isStopped {
@@ -299,7 +300,7 @@ final class DaemonFeed {
                     self.setFd(fd)
                     announcedDown = false
                     onConnection(true)
-                    self.follow(fd, onEnvelope: onEnvelope, onRefresh: onRefresh)
+                    self.follow(fd, onEnvelope: onEnvelope, onRefresh: onRefresh, onInbox: onInbox)
                     self.setFd(-1)
                     Darwin.close(fd)
                     if self.isStopped { break }
@@ -327,8 +328,13 @@ final class DaemonFeed {
     private func setFd(_ f: Int32) { lock.lock(); fd = f; lock.unlock() }
 
     private func follow(_ fd: Int32, onEnvelope: @escaping (Envelope) -> Void,
-                        onRefresh: @escaping (Bool, Bool) -> Void) {
+                        onRefresh: @escaping (Bool, Bool) -> Void,
+                        onInbox: @escaping (Inbox) -> Void) {
         guard Self.send(fd, DaemonWire.request(id: 1, method: "subscribe")) else { return }
+        // The inbox as it stands now; `inbox.changed` keeps it current after.
+        // A daemon older than the inbox answers with an error, which is
+        // ignored: the app's own poll then carries the page.
+        guard Self.send(fd, DaemonWire.request(id: 2, method: "inbox")) else { return }
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         let decoder = JSONDecoder()
@@ -343,6 +349,9 @@ final class DaemonFeed {
                 switch DaemonWire.parse(line) {
                 case .result(id: 1, let result)?: payload = DaemonWire.subscribedEnvelope(result)
                 case .event(name: "envelope.changed", let data)?: payload = data
+                case .result(id: 2, let data)?, .event(name: "inbox.changed", let data)?:
+                    if let box = try? decoder.decode(Inbox.self, from: data) { onInbox(box) }
+                    payload = nil
                 case .event(name: "refresh.done", let data)?:
                     // Proof of life even when nothing changed, so the app
                     // stays quiet behind a healthy daemon and wakes for a

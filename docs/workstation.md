@@ -1,7 +1,7 @@
 # The workstation — vision
 
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
-(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals) built 2026-12-15; M5 onward is not built. A clickable mockup of the Inbox and Task focus lives in
+(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals) and M5 (agents, hooks, inbox) built 2026-12-15; M6 onward is not built. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).
 
 ## The shift in one paragraph
@@ -267,7 +267,7 @@ Each milestone ships on its own and is useful on its own.
 | M2 ✅ | **Daemon + task store + events** | Everything after needs live state | app gets events over the socket; CLI works with the daemon off |
 | M3 ✅ | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
 | M4 ✅ | **Supervisor + terminals** (tmux, open in your terminal, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
-| M5 | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
+| M5 ✅ | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
 | M6 | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
 | M7 | **The three-pane window + ⌘K** | Built last on stable data, not first on guesses | daily use for a week without opening GitHub for routine checks |
 
@@ -407,6 +407,72 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   started again; `ws task ls` showed the session alive and the server still answered; `attach`
   joined it; `done` stopped the server and ended the session.
 
+### M5 as built (2026-12-15)
+
+- **State comes from the agents' own hooks, never from scraping a pane.** `ws hook claude <Event>`
+  (Claude Code `settings.json` hooks: `Notification` → waiting, `Stop` → done, `UserPromptSubmit`
+  → working, `SessionEnd` → exited) and `ws hook codex` (Codex's `notify` program,
+  `agent-turn-complete` → done). The hook is `wshook.py`, a tiny stdlib entry that imports only what
+  the hook path needs (no `pathlib`, `re`, `uuid`): ~90 ms wall, of which ~30 ms is Python itself,
+  timed in a test. It **always exits 0**: a malformed payload, an unknown tool, a missing or older
+  store are written to `logs/hook.log` and nothing else happens. It never migrates a store; a v3
+  store is left alone. It writes one conditional update and a timeline row, then pokes the daemon
+  (`agent.poke`, fire-and-forget), which sends `agent.changed` at once; the daemon's 1 s watch of
+  the store catches anything a poke missed. Measured: waiting reaches a subscriber in under 0.9 s
+  with the poke, under 2 s without.
+- **Hook → task:** a run work-state launched carries `WS_AGENT_RUN` in its window, so its hooks map
+  to it exactly (a child session with another `session_id` gets its own row). A session started by
+  hand is matched by tool and `session_id`, and to a task by the deepest worktree holding its `cwd`;
+  it is **observe-only** unless its hook ran inside a tmux pane still running claude/codex.
+- **`ws hooks install|status|uninstall`** merges into `$CLAUDE_CONFIG_DIR/settings.json` (else
+  `~/.claude`) and `$CODEX_HOME/config.toml` (else `~/.codex`): one matcher group per event of its
+  own, marked by the hook script's path, so the person's own hooks are never touched and a moved
+  engine updates in place. It prints a diff, writes only with `--yes`, keeps the file's indent and
+  mode, and leaves `<file>.ws-backup-<time>` beside it. Codex has one top-level `notify`: when the
+  person already has one, install refuses and prints the line to merge by hand. Uninstall removes
+  only ours; a file with nothing else becomes `{}`.
+- **Launch with a brief:** `ws task new … --agent claude|codex --brief "…"` or `ws agent start
+  <task> --agent … --brief …` runs the agent with the brief as its first prompt in the task's tmux
+  session, in an `agent` window (`agent-2`, … for more), recorded by pid, start time and command as
+  servers are. **`ws agent reply <run|task> "text"`** types into that pane (`send-keys -l`, then
+  Enter) after checking the process is still the one started; a forged or reused pid is refused.
+  **`ws agent stop`** shows what it will signal and how many uncommitted changes the worktree holds,
+  and stops only with `--yes`. A window that dies is reconciled: an exit status → exited or failed,
+  a signal (tmux names it, `term`) → failed.
+- **Queue and caps:** at most `agent_max_running` (default 2) agents run at once; the rest wait in
+  `queued` and start oldest first. The claim is one `BEGIN IMMEDIATE` count-and-claim, so two
+  drains can never overshoot (tested with racing threads). The daemon drains when a slot frees.
+  Cost comes from Claude's transcript usage (deduplicated by message id, read incrementally) and a
+  price table per model; an unknown model or Codex is **"cost unknown"** and never counted as
+  zero. `agent_cost_cap_session` marks a run `capped` (replies then need `--force`);
+  `agent_cost_cap_day` holds the queue (an inbox item says so). Nothing is killed for cost.
+- **`ws inbox`** ranks exactly the table in Surfaces §1 (`wsinbox.py`): agents waiting, then
+  failed/capped/stuck, own PRs with distinct failures or changes requested (endemic never counts,
+  unknown never counts), reviews back or requested, agents finished, safe folders and leftovers,
+  "couldn't check" per repo, then stale. `--quick` ranks against the engine's last saved answer
+  instead of reading every repo; `ws inbox dismiss KEY` hides an item until its key changes. The
+  daemon answers `inbox` and sends `inbox.changed`.
+- **Store v4** (append-only): `agent_sessions` (tool, session, task, state, launch identity, tmux
+  target, message, transcript offset, tokens, cost, queue times). Timeline kinds `agent.<state>`,
+  `agent.started|replied|stopped|capped`.
+- **App:** an **Inbox** page first in the sidebar, its badge the count of items ranked 1–5. An agent
+  that asked and can be answered here gets the top card: its question, a field that types straight
+  into the live session (`ws agent reply`), Open terminal and Dismiss. Every other item is a row
+  with its one action, done the app's way (terminal, browser, the folder) or, for anything that
+  changes something, the command copied. The daemon pushes the inbox on the feed it already
+  follows; without it the app reads `ws inbox --quick` every 5 s. **The menu-bar count is now the
+  inbox's** (it was unsaved folders). The header's mood still comes from the engine's face, not the
+  inbox's top rank.
+- **Checking a scratch app from a shell:** `WS_APP_PAGE=inbox` opens on a page and
+  `WS_APP_SNAPSHOT=/path.png` writes the window's own drawing every 2 s; both off unless set. A
+  menu-bar app's window cannot otherwise be screenshotted or clicked from an agent's shell.
+- Acceptance on scratch data (scratch XDG dirs, `WS_SOCKET`, `WS_TMUX_SOCKET`, hooks installed into a
+  scratch settings file passed with `claude --settings`): a fake Notification piped into `ws hook`
+  was in `ws inbox` in 0.21 s and on the scratch app's Inbox page within 2.1 s; `ws task new "demo"
+  --agent claude --brief "say hi and stop"` launched real Claude Code in tmux, it answered "Hi!",
+  and its Stop hook marked the run done (cost read from its transcript); `ws agent reply` reached the
+  live session and its next Stop recorded "Bye!".
+
 ## Open decisions
 
 1. **Name — chosen 2026-12-15: _work-state_, short name `ws`** ("check your workstate"). It
@@ -423,8 +489,8 @@ accuracy pass merged as samiesmilz/wt-manager#1.
    M4–M6.
 4. **Inbox sources beyond GitHub** (issue trackers like Asana/Linear): now, later, or never. The
    architecture treats them as pluggable sources; none is needed for M0–M6.
-5. **Scope of agent control**: observe + reply only (recommended for v1), or also launch with
-   briefs, queue, and cap concurrent agents/cost.
+5. **Decided (owner, 2026-12-15): full agent control.** Observe and reply, and also launch with a
+   brief, stop, queue, and cap concurrent agents and cost. Built in M5.
 
 ## Not doing
 

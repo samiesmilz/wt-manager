@@ -116,7 +116,7 @@ final class Store: ObservableObject {
     /// ⌘F. The filter lives on the folder list, so asking for it there.
     func focusTheFilter() { page = .folders; focusFilter += 1 }
 
-    enum Page { case folders, running, kept, mascots }
+    enum Page { case inbox, folders, running, kept, mascots }
     /// The sidebar's third filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
@@ -174,6 +174,20 @@ final class Store: ObservableObject {
         daemonConnected && Date().timeIntervalSince(daemonOkAt) < Engine.fastInterval
     }
     private var timers: [Timer] = []
+
+    /// What needs you, ranked by the engine (`ws inbox`). Pushed by the daemon
+    /// when it is up; read every few seconds from the CLI when it is not.
+    @Published private(set) var inbox: Inbox = .empty
+    /// False until the first inbox arrives, so the menu bar keeps its old
+    /// count instead of flashing zero beside an engine that has no inbox.
+    @Published private(set) var inboxLoaded = false
+    @Published var inboxNote: String? = nil
+    /// The run a reply is on its way to; its Send button waits.
+    @Published private(set) var replying: String? = nil
+    private var readingInbox = false
+    private var inboxFromDaemon = false
+    /// Seconds between the app's own inbox reads while the daemon is away.
+    static let inboxInterval: TimeInterval = 5
     private var wakeObserver: NSObjectProtocol?
 
     init(mascot: Mascot?) {
@@ -223,6 +237,7 @@ final class Store: ObservableObject {
                 if disk { self.daemonDiskOkAt = self.daemonOkAt }
             } }
         }, onConnection: { [weak self] up in
+            if !up { DispatchQueue.main.async { MainActor.assumeIsolated { self?.inboxFromDaemon = false } } }
             NSLog("work-state: daemon \(up ? "connected; following its events" : "not reachable; refreshing on our own")")
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 guard let self else { return }
@@ -232,7 +247,22 @@ final class Store: ObservableObject {
                 // the next tick, which could be minutes off.
                 if was && !up { self.noteOwnRefresh = true; self.refreshWhenIdle(measureDisk: false) }
             } }
+        }, onInbox: { [weak self] box in
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self else { return }
+                self.inboxFromDaemon = true
+                self.setInbox(box)
+            } }
         })
+        refreshInbox()
+        let inboxTick = Timer.scheduledTimer(withTimeInterval: Self.inboxInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.inboxFromDaemon else { return }
+                self.refreshInbox()
+            }
+        }
+        inboxTick.tolerance = 1
+        timers.append(inboxTick)
         let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -428,6 +458,102 @@ final class Store: ObservableObject {
                 self.runningError = error.localizedDescription
             }
         }
+    }
+
+    private func setInbox(_ box: Inbox) {
+        if inbox != box { inbox = box }
+        if !inboxLoaded { inboxLoaded = true }
+    }
+
+    /// Read the inbox through the CLI. `--quick` ranks against the engine's
+    /// last saved answer instead of reading every repo again; the CLI still
+    /// asks the daemon first when one is up.
+    func refreshInbox() {
+        guard !readingInbox else { return }
+        readingInbox = true
+        engine.live(["--json", "inbox", "--quick"]) { [weak self] result in
+            guard let self else { return }
+            self.readingInbox = false
+            if case .success(let data) = result, let box = try? JSONDecoder().decode(Inbox.self, from: data) {
+                self.setInbox(box)
+            }
+            // An engine without `inbox` fails here: the page says so, nothing else changes.
+        }
+    }
+
+    /// Type into the agent's own session, exactly as if typed there. The
+    /// engine checks that the process is still the one it started first.
+    func reply(_ item: InboxItem, _ text: String, done: @escaping (Bool) -> Void) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let run = item.runId, !words.isEmpty, replying == nil else { done(false); return }
+        replying = run
+        inboxNote = nil
+        engine.live(["--json", "agent", "reply", run, words]) { [weak self] result in
+            guard let self else { return }
+            self.replying = nil
+            var ok = false
+            switch result {
+            case .success(let data):
+                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                ok = (o["status"] as? String) == "sent"
+                self.inboxNote = ok ? "Sent to \(item.tool ?? "the agent")."
+                    : "Not sent: " + ((o["reason"] as? String) ?? (o["status"] as? String) ?? "unknown")
+            case .failure(let error):
+                self.inboxNote = "Not sent: " + error.localizedDescription
+            }
+            done(ok)
+            self.refreshInbox()
+        }
+    }
+
+    /// An item's one action, done the app's way where the app has one: a
+    /// terminal for an agent, the browser for a PR, the folder for a folder.
+    /// Anything that changes something is left to the CLI command, copied.
+    func act(_ item: InboxItem) {
+        inboxNote = nil
+        let argv = item.action.argv ?? []
+        if item.kind.hasPrefix("agent."), let task = item.taskId {
+            var args = ["--json", "task", "open", task]
+            if argv.count > 4, argv[1] == "task", argv[2] == "open" { args.append(argv[4]) }
+            args += ["--terminal", terminalApp]
+            engine.live(args) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let data):
+                    if let r = try? JSONDecoder().decode(TaskOpenResult.self, from: data) {
+                        self.inboxNote = r.ok ? (r.note.isEmpty ? nil : r.note + ".") : "Could not open a terminal: " + r.error
+                    }
+                case .failure(let error): self.inboxNote = error.localizedDescription
+                }
+            }
+            return
+        }
+        if let url = item.url, let u = URL(string: url), u.scheme == "https", u.host != nil {
+            NSWorkspace.shared.open(u); return
+        }
+        if item.kind == "pr.unknown" { refreshWhenIdle(measureDisk: false); refreshInbox(); return }
+        if item.kind == "server.stale" { page = .running; return }
+        if item.kind.hasPrefix("folder."), let p = item.path {
+            query = ""; verdictFilter = nil; page = .folders; focusPath = p; return
+        }
+        if item.kind == "leftover.unlinked", let p = item.path {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: p); return
+        }
+        copyCommand(item)
+    }
+
+    func copyCommand(_ item: InboxItem) {
+        guard !item.action.command.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(item.action.command, forType: .string)
+        inboxNote = "Copied: \(item.action.command)"
+    }
+
+    /// Hide an item until it means something new (its key changes).
+    func dismiss(_ item: InboxItem) {
+        inbox = Inbox(items: inbox.items.filter { $0.key != item.key },
+                      needsYou: max(0, inbox.needsYou - (item.rank <= 5 ? 1 : 0)), engine: inbox.engine)
+        engine.live(["inbox", "dismiss", item.key]) { [weak self] _ in self?.refreshInbox() }
     }
 
     /// Ask the engine to stop one server. It checks again that the pid is

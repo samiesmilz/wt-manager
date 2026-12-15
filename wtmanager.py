@@ -5701,7 +5701,7 @@ def cmd_agent(wts: List[Worktree], args) -> int:
     face.pop("frames", None)
     face.pop("mark_rows", None)
 
-    print(json.dumps({
+    envelope = {
         "version": 1,
         "generated_at": int(time.time()),
         "counts": counts,
@@ -5743,15 +5743,72 @@ def cmd_agent(wts: List[Worktree], args) -> int:
              "locked": w.locked, "origin": w.origin, "in_use": w.in_use,
              "created": w.created, "head_moved": w.head_moved,
              "size_kb": w.size_kb, "reclaim_kb": w.reclaim_kb,
+             # Why this repo's PR data is incomplete, if it is: the inbox's
+             # "couldn't check" row. Empty when it was read in full.
+             "pr_unknown": w.pr_unknown,
              "pr": (asdict(w.pr) if w.pr else None),
              "pr_activity": (asdict(w.pr_activity) if w.pr_activity else None)}
             for w in wts],
-    }))
+    }
+    print(json.dumps(envelope))
+    # The last whole answer, for `ws inbox --quick` (and the app without the
+    # daemon) to rank PRs and cleanup without running all of this again.
+    if not partial:
+        try:
+            _atomic_write(cache_dir() / "last-envelope.json", json.dumps(envelope))
+        except OSError:
+            pass
     return 0
+
+
+def write_config_keys(values: Dict[str, Any]) -> Path:
+    """Set or (with None) remove keys, keeping the rest of the file."""
+    p = config_path()
+    cfg: Dict[str, Any] = {}
+    if p.exists():
+        try:
+            cfg = json.loads(p.read_text())
+        except (OSError, ValueError):
+            cfg = {}
+    for k, v in values.items():
+        if v is None:
+            cfg.pop(k, None)
+        else:
+            cfg[k] = v
+    _atomic_write(p, json.dumps(cfg, indent=2) + "\n")
+    return p
+
+
+def _usd_arg(v: str, flag: str) -> Optional[float]:
+    if v.strip().lower() in ("off", "none", "0", ""):
+        return None
+    try:
+        f = float(v.lstrip("$"))
+    except ValueError:
+        die(f"{flag} takes dollars (like 5 or 2.50) or off")
+    if f <= 0:
+        die(f"{flag} must be more than 0, or off")
+    return f
 
 
 def cmd_config(args) -> int:
     p = config_path()
+    caps = {}
+    if getattr(args, "agent_max_running", None) is not None:
+        if args.agent_max_running < 1:
+            die("--agent-max-running must be 1 or more")
+        caps["agent_max_running"] = args.agent_max_running
+    if getattr(args, "agent_cost_cap_session", None) is not None:
+        caps["agent_cost_cap_session"] = _usd_arg(args.agent_cost_cap_session,
+                                                  "--agent-cost-cap-session")
+    if getattr(args, "agent_cost_cap_day", None) is not None:
+        caps["agent_cost_cap_day"] = _usd_arg(args.agent_cost_cap_day, "--agent-cost-cap-day")
+    if caps:
+        written = write_config_keys(caps)
+        for k, v in caps.items():
+            print(f"{k} = {'off' if v is None else v}")
+        print(f"{C.dim}in {written}{C.off}")
+        return 0
     if getattr(args, "clear_roots", False):
         written = write_roots([])
         print(f"roots cleared in {written}")
@@ -5965,6 +6022,43 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --no-size: measure only these worktrees (repeatable). "
                          "lets a client that holds the other sizes see a new "
                          "worktree's size now instead of at the next full measure")
+    # `ws agent` alone is the envelope (what the app and the daemon run);
+    # `ws agent <verb>` drives coding agents (M5, `wsagent.py`).
+    asub = ag.add_subparsers(dest="agent_cmd", parser_class=argparse.ArgumentParser)
+    a_st = asub.add_parser("start", parents=[after],
+                           help="start Claude Code or Codex in a task's tmux session with a brief")
+    a_st.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    a_st.add_argument("--agent", dest="tool", choices=["claude", "codex"], required=True)
+    a_st.add_argument("--brief", required=True, help="the agent's first message")
+    asub.add_parser("ls", parents=[after], help="agent runs, their state and cost (--all: ended too)")
+    a_rp = asub.add_parser("reply", parents=[after], help="type a reply into a waiting agent")
+    a_rp.add_argument("run", metavar="TASK|RUN")
+    a_rp.add_argument("text", nargs="+", help="what to send (Enter is pressed after it)")
+    a_rp.add_argument("--force", action="store_true", help="send even past a reached cost cap")
+    a_sp = asub.add_parser("stop", parents=[after],
+                           help="stop an agent work-state started (shows what first; --yes does it)")
+    a_sp.add_argument("run", metavar="TASK|RUN")
+    a_sp.add_argument("--yes", action="store_true", help="actually stop it")
+    a_dr = asub.add_parser("drain", parents=[after], help="start queued runs that have a free slot")
+    a_dr.add_argument("--quiet", action="store_true")
+
+    hk = sub.add_parser("hook", help="what agent hooks run: ws hook claude|codex [event] (always exits 0)")
+    hk.add_argument("hook_args", nargs=argparse.REMAINDER)
+    hs = sub.add_parser("hooks", parents=[after],
+                        help="add work-state's hooks to Claude Code and Codex configs (diff first)")
+    hs.add_argument("hooks_cmd", nargs="?", choices=["install", "status", "uninstall"],
+                    default="status")
+    hs.add_argument("--yes", action="store_true", help="write the change (default: show the diff)")
+    hs.add_argument("--only", choices=["claude", "codex"], help="one tool only")
+    hs.add_argument("--claude-settings", metavar="PATH",
+                    help="default $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json")
+    hs.add_argument("--codex-config", metavar="PATH",
+                    help="default $CODEX_HOME/config.toml, else ~/.codex/config.toml")
+    ib = sub.add_parser("inbox", parents=[after], help="what needs you, ranked")
+    ib.add_argument("inbox_cmd", nargs="?", choices=["dismiss"], help="dismiss KEY: hide one item")
+    ib.add_argument("key", nargs="?", help="the item's key (from --json)")
+    ib.add_argument("--quick", action="store_true",
+                    help="agents and tasks only, without running the engine (no PRs or cleanup)")
 
     tk = sub.add_parser("task", parents=[after],
                         help="start a task: branch, worktree, env, install, port, server")
@@ -5981,7 +6075,8 @@ def build_parser() -> argparse.ArgumentParser:
     tn.add_argument("--kind", choices=["feature", "review", "fix", "spike"],
                     help="what sort of work (default: from the source)")
     tn.add_argument("--agent", choices=["claude", "codex"],
-                    help="recorded on the task; nothing is launched until M5")
+                    help="with --brief, start this agent in the task's session")
+    tn.add_argument("--brief", help="the agent's first message (needs --agent)")
     tsub.add_parser("ls", parents=[after], help="tasks in the store (--all includes done ones)")
     td = tsub.add_parser("done", parents=[after],
                          help="stop its server, release its port, show the delete review")
@@ -6034,6 +6129,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="stop watching all folders; other settings are kept")
     cf.add_argument("--clear-cache", action="store_true",
                     help="remove every cache file (PR data, sizes, history); config stays")
+    cf.add_argument("--agent-max-running", type=int, metavar="N",
+                    help="agents work-state runs at once before it queues (default 2)")
+    cf.add_argument("--agent-cost-cap-session", metavar="USD|off",
+                    help="per-run cost at which a run is marked capped (replies need --force)")
+    cf.add_argument("--agent-cost-cap-day", metavar="USD|off",
+                    help="daily cost after which queued runs wait")
     return p
 
 
@@ -6290,7 +6391,74 @@ def cmd_task(args, cfg: dict) -> int:
     return wstask.run(args, cfg)
 
 
+def cmd_inbox(args, cfg: dict) -> int:
+    """`ws inbox`: from the daemon when it runs (it holds the envelope already),
+    else assembled here -- agents and tasks from the store, the rest from one
+    engine run (skipped with --quick)."""
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import wsdaemon
+    import wsagent
+    import wsinbox
+    import wstask
+    wsagent.bind(sys.modules[__name__])
+    if getattr(args, "inbox_cmd", None) == "dismiss":
+        if not args.key:
+            die("ws inbox dismiss KEY  (keys are in `ws inbox --json`)")
+        try:
+            wsdaemon.request("inbox.dismiss", {"key": args.key})
+        except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
+            store = wstask.open_store()
+            store.mark_seen("inbox:" + args.key)
+            store.close()
+        print(f"dismissed {args.key}")
+        return 0
+    inbox = None
+    try:
+        inbox = wsdaemon.request("inbox", {"refresh_agents": True}, timeout=10)
+    except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
+        inbox = None
+    if inbox is None:
+        env = None
+        cached = cache_dir() / "last-envelope.json"
+        if args.quick and cached.exists():
+            # The last whole engine answer, however old; the inbox says so.
+            try:
+                env = json.loads(cached.read_text())
+            except (OSError, ValueError):
+                env = None
+        elif not args.quick:
+            try:
+                env = wsdaemon.run_engine([sys.executable, os.path.realpath(__file__)],
+                                          ["--no-size"], timeout=180)
+            except wsdaemon.RpcError as e:
+                warn(f"engine: {e.message}; showing agents and tasks only")
+        try:
+            store = wstask.open_store()
+        except wstask.TaskError as e:
+            die(str(e))
+        try:
+            agents = wsagent.view(store, cfg=cfg)
+            tasks = store.tasks(include_done=False)
+            for t in tasks:
+                t["server"] = wstask.server_state(t)
+            inbox = wsinbox.build(env, agents, tasks, store.seen_keys("inbox:"))
+        finally:
+            store.close()
+    if args.json:
+        print(json.dumps(inbox, indent=2))
+    else:
+        print(wsinbox.render(inbox, C))
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    raw = sys.argv[1:] if argv is None else argv
+    # Before argparse and before anything else: a hook must exit 0 whatever
+    # it was handed, and as fast as possible (`wshook.py` is faster still).
+    if raw[:1] == ["hook"]:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import wsagent
+        return wsagent.hook_main(raw[1:])
     args = build_parser().parse_args(argv)
     C.setup({"always": True, "never": False}.get(args.color))
     init_colors()
@@ -6314,6 +6482,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "task":
         return cmd_task(args, cfg)
+    if args.cmd == "agent" and getattr(args, "agent_cmd", None):
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import wsagent
+        wsagent.bind(sys.modules[__name__])
+        return wsagent.run_cli(args, cfg)
+    if args.cmd == "hooks":
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import wshooks
+        return wshooks.run_cli(args)
+    if args.cmd == "inbox":
+        return cmd_inbox(args, cfg)
     if args.cmd == "unlock":
         return cmd_unlock(args)
     if args.cmd == "prune":
