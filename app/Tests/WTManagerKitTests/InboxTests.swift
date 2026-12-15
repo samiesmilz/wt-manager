@@ -58,4 +58,49 @@ final class InboxTests: XCTestCase {
         XCTAssertNil(box.hero)
         XCTAssertEqual(box.needsYou, 0)
     }
+
+    // MARK: mood
+
+    private func face(_ mood: String, gauge: Int = 2) -> Face {
+        Face(mood: mood, meaning: "", eyes: "open", tint: "#3fb27f", bob: [0], gauge: gauge)
+    }
+    private func box(_ items: [(Int, String, String?)]) throws -> Inbox {
+        let rows = items.enumerated().map { n, i in
+            "{\"key\":\"k\(n)\",\"rank\":\(i.0),\"kind\":\"\(i.1)\"" +
+                (i.2.map { ",\"tool\":\"\($0)\"" } ?? "") + "}"
+        }
+        return try decode("{\"items\":[" + rows.joined(separator: ",") + "]}")
+    }
+
+    func testAgentWaitingOverridesAProudFace() throws {
+        let m = try XCTUnwrap(InboxMood.from(try box([(1, "agent.waiting", "claude")]), over: face("proud")))
+        XCTAssertEqual(m.mood, "alarmed")
+        XCTAssertEqual(m.headline, "Claude Code is waiting for you")
+        let f = m.face(over: face("proud", gauge: 2))
+        XCTAssertEqual(f.eyes, "wide")
+        XCTAssertEqual(f.tint, "#e0604c")
+        XCTAssertEqual(f.gauge, 2, "the disk gauge stays the engine's")
+    }
+
+    func testCountsAndLesserRanks() throws {
+        let two = try box([(1, "agent.waiting", "claude"), (1, "agent.waiting", "codex")])
+        XCTAssertEqual(InboxMood.from(two, over: nil)?.headline, "2 agents are waiting for you")
+        let broken = try box([(3, "pr.broken", nil), (5, "agent.finished", "claude")])
+        XCTAssertEqual(InboxMood.from(broken, over: face("calm"))?.mood, "alarmed")
+        XCTAssertEqual(InboxMood.from(broken, over: face("calm"))?.headline, "2 things need you")
+        let finished = try box([(5, "agent.finished", "claude")])
+        XCTAssertEqual(InboxMood.from(finished, over: face("burdened"))?.mood, "nudging")
+        XCTAssertEqual(InboxMood.from(finished, over: face("burdened"))?.headline, "One thing needs you")
+    }
+
+    func testEngineKeepsAStrongerMoodAndQuietInboxChangesNothing() throws {
+        let finished = try box([(5, "agent.finished", "claude")])
+        XCTAssertNil(InboxMood.from(finished, over: face("lost")))
+        XCTAssertNil(InboxMood.from(finished, over: face("alarmed")))
+        XCTAssertNil(InboxMood.from(try box([(6, "folder.safe", nil), (8, "server.stale", nil)]), over: face("proud")))
+        XCTAssertNil(InboxMood.from(.empty, over: face("proud")))
+        // An agent waiting outranks an engine that cannot read something.
+        XCTAssertEqual(InboxMood.from(try box([(1, "agent.waiting", nil)]), over: face("lost"))?.headline,
+                       "An agent is waiting for you")
+    }
 }

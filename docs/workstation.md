@@ -461,8 +461,10 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   with its one action, done the app's way (terminal, browser, the folder) or, for anything that
   changes something, the command copied. The daemon pushes the inbox on the feed it already
   follows; without it the app reads `ws inbox --quick` every 5 s. **The menu-bar count is now the
-  inbox's** (it was unsaved folders). The header's mood still comes from the engine's face, not the
-  inbox's top rank.
+  inbox's** (it was unsaved folders), and **so is the mood when the inbox's is stronger**: an agent
+  waiting or a failure (ranks 1–3) is `alarmed`, reviews and finished work (4–5) `nudging`, with
+  the headline to match ("Claude Code is waiting for you", "2 things need you"). The engine keeps a
+  stronger mood (`lost`, `alarmed`), and keeps its disk gauge either way (`InboxMood`).
 - **Checking a scratch app from a shell:** `WS_APP_PAGE=inbox` opens on a page and
   `WS_APP_SNAPSHOT=/path.png` writes the window's own drawing every 2 s; both off unless set. A
   menu-bar app's window cannot otherwise be screenshotted or clicked from an agent's shell.

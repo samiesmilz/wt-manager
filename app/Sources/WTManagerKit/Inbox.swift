@@ -129,3 +129,75 @@ struct Lenient<T: Decodable>: Decodable {
     let value: T?
     init(from d: Decoder) throws { value = try? T(from: d) }
 }
+
+// MARK: - the mood the inbox puts on the character
+
+/// What the inbox says the character's face and the header should be, when
+/// it says anything stronger than the engine's own verdict.
+///
+/// The engine's face is about the disk and the branches (mascot.py). The inbox
+/// knows things it cannot: an agent waiting on an answer, a run that failed.
+/// The stronger of the two wins, by a fixed order of moods, so an agent asking
+/// is never drawn as "nothing waiting", and a quiet inbox never calms a face
+/// the engine has reasons to keep worried. Only items ranked 1–5 count, the
+/// same ones as the menu-bar number.
+public struct InboxMood: Equatable, Sendable {
+    public let mood: String
+    public let headline: String
+    public let meaning: String
+
+    /// How strongly each engine mood speaks. Equal strength goes to the inbox:
+    /// its items are each one action away; "carrying dead weight" is not.
+    static let strength: [String: Int] = [
+        "asleep": 0, "proud": 0, "calm": 1, "working": 1,
+        "burdened": 2, "nudging": 2, "lost": 3, "alarmed": 4,
+    ]
+    /// The engine's own drawing of each mood this can choose (mascot.py MOODS).
+    static let looks: [String: (eyes: String, tint: String, bob: [Int])] = [
+        "alarmed": ("wide", "#e0604c", [0, 1]),
+        "nudging": ("glance", "#e0a33c", [0, 0, 1, 1]),
+    ]
+
+    public init(mood: String, headline: String, meaning: String) {
+        self.mood = mood; self.headline = headline; self.meaning = meaning
+    }
+
+    /// Nil when the inbox has nothing ranked 1–5, or the engine's mood is stronger.
+    public static func from(_ inbox: Inbox, over engine: Face?) -> InboxMood? {
+        let needs = inbox.items.filter { $0.rank <= 5 }
+        guard let top = needs.map(\.rank).min() else { return nil }
+        let mood = top <= 3 ? "alarmed" : "nudging"
+        if let engine, (strength[engine.mood] ?? 0) > (strength[mood] ?? 0) { return nil }
+        let waiting = needs.filter { $0.kind == "agent.waiting" }
+        let headline: String
+        let meaning: String
+        if top == 1 {
+            if waiting.count == 1 {
+                headline = "\(toolName(waiting[0].tool)) is waiting for you"
+            } else {
+                headline = "\(waiting.count) agents are waiting for you"
+            }
+            meaning = "an agent asked and is waiting for your answer"
+        } else {
+            headline = needs.count == 1 ? "One thing needs you" : "\(needs.count) things need you"
+            meaning = top <= 3 ? "something failed and needs you" : "work is ready for you to look at"
+        }
+        return InboxMood(mood: mood, headline: headline, meaning: meaning)
+    }
+
+    /// The face to draw: this mood's eyes and colour, the engine's gauge (the
+    /// disk is still the disk).
+    public func face(over engine: Face?) -> Face {
+        let look = Self.looks[mood] ?? ("open", "#3fb27f", [0, 0, 1, 1])
+        return Face(mood: mood, meaning: meaning, eyes: look.eyes, tint: look.tint,
+                    bob: look.bob, gauge: engine?.gauge ?? 0)
+    }
+
+    static func toolName(_ tool: String?) -> String {
+        switch tool {
+        case "claude"?: return "Claude Code"
+        case "codex"?: return "Codex"
+        default: return "An agent"
+        }
+    }
+}
