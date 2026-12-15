@@ -256,6 +256,11 @@ final class Store: ObservableObject {
                 self.inboxFromDaemon = true
                 self.setInbox(box)
             } }
+        }, onPR: { [weak self] e in
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self, !e.path.isEmpty, self.land[e.path] != nil else { return }
+                self.readLand(e.path)     // the daemon read it; read the whole answer again
+            } }
         })
         refreshInbox()
         let inboxTick = Timer.scheduledTimer(withTimeInterval: Self.inboxInterval, repeats: true) { [weak self] _ in
@@ -427,6 +432,14 @@ final class Store: ObservableObject {
     /// What is listening right now. Read on its own channel, so it never
     /// waits behind a counts or disk pass.
     @Published private(set) var running: RunningEnvelope?
+    /// Task folders' PR state by path (`task checks`), and what the last
+    /// Land action said. Absent for a folder that is not a task.
+    @Published private(set) var land: [String: LandStatus] = [:]
+    @Published var landNote: [String: String] = [:]
+    @Published private(set) var landBusy: Set<String> = []
+    private var landReading: Set<String> = []
+    /// Test affordance only (`WS_APP_LAND`, with `WS_APP_FOCUS`): unset in use.
+    @Published var autoLand: String?
     @Published private(set) var runningError: String?
     /// Servers a stop has been sent for and not yet answered.
     @Published private(set) var stopping: Set<String> = []
@@ -1357,6 +1370,92 @@ extension Store {
     static func lastLine(_ text: String) -> String {
         let lines: [String] = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         return lines.last { !$0.isEmpty } ?? "Done"
+    }
+
+    // MARK: - land (M6)
+
+    /// Read a task folder's PR state (`task checks`). A folder that is not a
+    /// task answers with an error, and gets no Land line or actions.
+    func readLand(_ path: String) {
+        guard !landReading.contains(path) else { return }
+        landReading.insert(path)
+        engine.live(LandStatus.checksArguments(path: path), timeout: 60) { [weak self] result in
+            guard let self else { return }
+            self.landReading.remove(path)
+            if case .success(let data) = result, let s = try? JSONDecoder().decode(LandStatus.self, from: data) {
+                if self.land[path] != s { self.land[path] = s }
+            } else {
+                self.land[path] = nil
+            }
+        }
+    }
+
+    /// The drafted PR, for the confirm sheet. Opens nothing.
+    func draftPR(_ path: String, done: @escaping (PRDraft?) -> Void) {
+        landNote[path] = nil
+        engine.live(PRDraft.previewArguments(path: path), timeout: 60) { [weak self] result in
+            if case .success(let data) = result, let d = try? JSONDecoder().decode(PRDraft.self, from: data) {
+                done(d)
+            } else {
+                if case .failure(let e) = result { self?.landNote[path] = Store.lastLine(e.localizedDescription) }
+                done(nil)
+            }
+        }
+    }
+
+    func openPR(_ path: String) {
+        guard !landBusy.contains(path) else { return }
+        landBusy.insert(path)
+        engine.live(PRDraft.commitArguments(path: path), timeout: 120) { [weak self] result in
+            guard let self else { return }
+            self.landBusy.remove(path)
+            switch result {
+            case .success(let data):
+                let d = try? JSONDecoder().decode(PRDraft.self, from: data)
+                self.landNote[path] = d?.url.isEmpty == false ? "Opened " + (d?.url ?? "") : "PR: " + (d?.status ?? "no answer")
+            case .failure(let e): self.landNote[path] = Store.lastLine(e.localizedDescription)
+            }
+            self.readLand(path)
+            self.refreshInbox()
+        }
+    }
+
+    /// What would merge, for the confirm sheet: the engine's dry run.
+    func planMerge(_ path: String, done: @escaping (MergePlan?) -> Void) {
+        landNote[path] = nil
+        engine.live(MergePlan.previewArguments(path: path), timeout: 90) { [weak self] result in
+            if case .success(let data) = result, let p = try? JSONDecoder().decode(MergePlan.self, from: data) {
+                if p.status == "refused" { self?.landNote[path] = p.reason }
+                done(p)
+            } else {
+                if case .failure(let e) = result { self?.landNote[path] = Store.lastLine(e.localizedDescription) }
+                done(nil)
+            }
+        }
+    }
+
+    /// Merge exactly the plan that was confirmed, then offer the cleanup: the
+    /// engine's own delete review, which deletes nothing until confirmed there.
+    func merge(_ path: String, _ plan: MergePlan) {
+        guard let args = plan.commitArguments(path: path), !landBusy.contains(path) else { return }
+        landBusy.insert(path)
+        engine.live(args, timeout: 180) { [weak self] result in
+            guard let self else { return }
+            self.landBusy.remove(path)
+            var merged = false
+            switch result {
+            case .success(let data):
+                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                let status = o["status"] as? String ?? ""
+                merged = status == "merged" || status == "merged_already"
+                self.landNote[path] = merged ? "Merged PR #\(plan.checks?.number ?? 0) by \(plan.method)."
+                    : "Not merged: " + ((o["reason"] as? String) ?? status)
+            case .failure(let e): self.landNote[path] = "Not merged: " + Store.lastLine(e.localizedDescription)
+            }
+            self.readLand(path)
+            self.refreshWhenIdle(measureDisk: false)
+            if merged { self.preview(Store.Action(kind: .reap, paths: [path], folders: true)) }
+        }
     }
 
     func openPR(_ w: Worktree) {

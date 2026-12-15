@@ -183,6 +183,16 @@ MIGRATIONS: List[str] = [
     CREATE INDEX agent_sessions_sid ON agent_sessions(tool, session_id);
     CREATE INDEX agent_sessions_state ON agent_sessions(state, queued_at);
     """,
+    # 5 -- the task's pull request (M6). `pr_number`/`pr_url` say which PR the
+    # task opened or adopted; `pr_state` is OPEN | MERGED | CLOSED as last
+    # read; `pr_json` is the last `ws task checks` answer (head commit, checks
+    # split into yours and endemic, review state, mergeability, blockers).
+    """
+    ALTER TABLE tasks ADD COLUMN pr_number INTEGER;
+    ALTER TABLE tasks ADD COLUMN pr_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN pr_state TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN pr_json TEXT NOT NULL DEFAULT '{}';
+    """,
 ]
 
 AGENT_COLUMNS = ("id", "tool", "session_id", "task_id", "cwd", "state", "launched", "brief",
@@ -201,16 +211,43 @@ AGENT_LIVE = AGENT_BUSY + ("done",)
 TASK_COLUMNS = ("id", "title", "kind", "repo", "branch", "worktree_path", "source",
                 "created_at", "updated_at", "state", "base", "source_kind", "agent",
                 "port", "server_pid", "server_started", "server_command", "log_path",
-                "session", "session_socket", "session_state", "windows")
+                "session", "session_socket", "session_state", "windows",
+                "pr_number", "pr_url", "pr_state", "pr_json")
 
 
 def _task_row(r: Any) -> dict:
+    """A task as a dict. `pr_json` is handed out decoded, as `pr`."""
     t = dict(zip(TASK_COLUMNS, r))
     try:
         t["windows"] = json.loads(t.get("windows") or "[]")
     except ValueError:
         t["windows"] = []
+    try:
+        pr = json.loads(t.pop("pr_json", None) or "{}")
+    except ValueError:
+        pr = {}
+    t["pr"] = pr if isinstance(pr, dict) else {}
     return t
+
+
+def _pr_signature(t: dict) -> str:
+    """What a client sees of a task's PR, minus when it was read: a re-read
+    that found nothing new is not a change."""
+    if not t.get("pr_number"):
+        return ""
+    pr = {k: v for k, v in (t.get("pr") or {}).items() if k != "checked_at"}
+    return json.dumps([t.get("pr_number"), t.get("pr_state"), pr], sort_keys=True, default=str)
+
+
+def _task_fields(fields: dict) -> dict:
+    """Columns from a task dict as callers write it: lists and the `pr`
+    summary are stored as JSON."""
+    fields = dict(fields)
+    if "pr" in fields:
+        fields["pr_json"] = json.dumps(fields.pop("pr") or {}, sort_keys=True)
+    if isinstance(fields.get("windows"), list):
+        fields["windows"] = json.dumps(fields["windows"])
+    return fields
 
 
 class Store:
@@ -317,9 +354,7 @@ class Store:
     def add_task(self, row: dict) -> dict:
         """Insert one task. Its id must be new; created/updated are stamped here."""
         now = time.time()
-        row = dict(row, created_at=now, updated_at=now)
-        if isinstance(row.get("windows"), list):
-            row["windows"] = json.dumps(row["windows"])
+        row = _task_fields(dict(row, created_at=now, updated_at=now))
         cols = [c for c in TASK_COLUMNS if c in row]
         with self._lock:
             self._db.execute(f"INSERT INTO tasks ({', '.join(cols)}) VALUES "
@@ -327,12 +362,11 @@ class Store:
         return self.task(row["id"]) or row
 
     def update_task(self, task_id: str, **fields: Any) -> Optional[dict]:
+        fields = _task_fields(fields)
         bad = [k for k in fields if k not in TASK_COLUMNS or k in ("id", "created_at")]
         if bad:
             raise ValueError(f"not a task column: {', '.join(bad)}")
         fields["updated_at"] = time.time()
-        if isinstance(fields.get("windows"), list):
-            fields["windows"] = json.dumps(fields["windows"])
         with self._lock:
             self._db.execute(f"UPDATE tasks SET {', '.join(f'{k} = ?' for k in fields)} "
                              f"WHERE id = ?", list(fields.values()) + [task_id])
@@ -504,7 +538,10 @@ _PATH_EXTRA = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/
 def child_env() -> Dict[str, str]:
     env = dict(os.environ)
     have = [p for p in env.get("PATH", "").split(":") if p]
-    env["PATH"] = ":".join(_PATH_EXTRA + [p for p in have if p not in _PATH_EXTRA])
+    # Missing directories go in front; ones the caller already has keep their
+    # place, so a PATH that chose its own `gh` or `git` first is honoured
+    # (a launchd PATH has none of /opt/homebrew/bin, /usr/local/bin).
+    env["PATH"] = ":".join([p for p in _PATH_EXTRA if p not in have] + have)
     env.pop("WS_SOCKET", None)
     return env
 
@@ -638,6 +675,8 @@ class Daemon:
         self.last_refresh: Optional[dict] = None
         self.watch_interval = 1.0
         self._task_seen: Dict[str, float] = {}
+        self._pr_seen: Dict[str, str] = {}
+        self._pr_child: Optional[subprocess.Popen] = None
         self.session_interval = 2.0
         self._session_seen: Dict[str, str] = {}
         self.last_sessions: Optional[dict] = None
@@ -742,6 +781,10 @@ class Daemon:
                                            "at": time.time(), "error": repr(e)})
             if disk:
                 next_disk = time.time() + self.disk_interval
+            try:
+                self.refresh_prs()
+            except Exception:
+                pass
             self._wake.wait(self.interval)
             self._wake.clear()
 
@@ -756,15 +799,50 @@ class Daemon:
         """
         rows = {t["id"]: t for t in self.store.tasks()}
         sent = 0
+        prs_moved = False
         for tid, t in rows.items():
             if self._task_seen.get(tid) != t["updated_at"]:
                 self.emit("task.changed", t)
+                sent += 1
+            sig = _pr_signature(t)
+            if sig and self._pr_seen.get(tid) != sig:
+                self.emit("pr.changed", {"task_id": tid, "path": t.get("worktree_path") or "",
+                                         "number": t.get("pr_number"),
+                                         "url": t.get("pr_url") or "",
+                                         "state": t.get("pr_state") or "", "pr": t.get("pr") or {}})
+                prs_moved = True
                 sent += 1
         for tid in set(self._task_seen) - set(rows):
             self.emit("task.changed", {"id": tid, "deleted": True})
             sent += 1
         self._task_seen = {tid: t["updated_at"] for tid, t in rows.items()}
+        self._pr_seen = {tid: _pr_signature(t) for tid, t in rows.items() if _pr_signature(t)}
+        if prs_moved:
+            try:
+                self.check_inbox()       # a task PR that broke is a rank-3 item
+            except Exception:
+                pass
         return sent
+
+    def refresh_prs(self) -> bool:
+        """Re-read every live task's open PR (`ws task checks --all`), in a
+        child, as every engine read is. Its writes to the store come back
+        through the watch as `task.changed` and `pr.changed`. One child at a
+        time; a task without an open PR costs nothing."""
+        if not any(t.get("pr_number") and t.get("pr_state") in ("", "OPEN")
+                   for t in self.store.tasks(include_done=False)):
+            return False
+        if self._pr_child is not None and self._pr_child.poll() is None:
+            return False
+        try:
+            self._pr_child = subprocess.Popen(
+                self.engine_cmd + ["--color=never", "task", "checks", "--all", "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=child_env(), start_new_session=True)
+        except OSError:
+            self._pr_child = None
+            return False
+        return True
 
     def _watch_tasks(self) -> None:
         """Look at `data_version` every second; read rows only when it moved.
@@ -773,6 +851,7 @@ class Daemon:
         agent), so this is also the backstop for a poke that never arrived.
         """
         self._task_seen = {t["id"]: t["updated_at"] for t in self.store.tasks()}
+        self._pr_seen = {t["id"]: _pr_signature(t) for t in self.store.tasks() if _pr_signature(t)}
         self._agent_seen = {a["id"]: a["updated_at"] for a in self.store.agents()}
         last = self.store.changes()
         while not self._stop.wait(self.watch_interval):

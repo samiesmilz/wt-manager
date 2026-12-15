@@ -260,6 +260,22 @@ The agents tell work-state what they are doing through their own hooks (Claude C
 
 `ws inbox` ranks: agents waiting for you, agents that failed or hit a cap, your PRs with real failures or changes requested, reviews back or requested, finished agent work, what can be cleaned up, PRs that could not be checked, and stale servers. The app's **Inbox** page shows the same list, with a reply field for an agent that asked, and the menu-bar count is the number of items that need you.
 
+### Land: from commits to a merged PR
+
+```sh
+ws land fix-flaky-test                  # each step shown, nothing done: push, PR draft, checks, merge
+ws land fix-flaky-test --yes            # push and open the PR, then stop: its checks start now
+ws task checks fix-flaky-test           # your failures vs repo-wide ones, review, mergeability
+ws land fix-flaky-test                  # once green: shows exactly what would merge, and its commit
+ws land fix-flaky-test --yes --sha 3f2c9a1b7d4e   # merge that commit, then the cleanup review
+ws task pr fix-flaky-test [--draft] [--yes]       # or step by step
+ws task merge fix-flaky-test [--squash|--merge|--rebase] [--yes]
+```
+
+Push is the ordinary `ws push`. The PR's title is the task's (the issue's, when it came from one), and its body is drafted from what is recorded: the commits since base, the issue it closes, and the last message an agent left on the task. A PR already open for the branch is adopted, not duplicated. A check that fails on most of the repo's open PRs is shown as repo-wide and never blocks you. Merge happens only when checks are green apart from those, required reviews are in and GitHub says it can merge, and always as `gh pr merge --match-head-commit <sha>` with the commit whose checks were shown: anything pushed after that is refused by GitHub. The method is the repo's default unless you pick an allowed one. No auto-merge, no `--admin`. After the merge you get the folder's delete review, and nothing is deleted. `gh` acts as whichever account it uses for that host; if that fails for auth, the message names the account and the `gh auth switch` to run. work-state never switches it.
+
+In the app, a task's folder shows its PR line (checks, review, what blocks it) with **Create PR** and **Merge**. Each opens a sheet that shows exactly what will be sent (the drafted PR, or the PR, commit and method), and neither is the sheet's default button. After a merge the delete review opens. The daemon re-reads open task PRs on its clock and sends `pr.changed`. A task PR with a failure of its own, changes requested or a conflict is a rank-3 inbox item.
+
 `done` deletes nothing: it prints the engine's own review for that folder and the `ws reap --folders --path … --yes` that would remove it. A repo can commit a `.wt.toml` (every key optional; absent means detected from lockfiles and `package.json`):
 
 ```toml
@@ -288,13 +304,13 @@ ws config --clear-cache
 ## What is read, stored, and sent
 
 - **Git repositories:** local refs, status, worktree metadata, and directory sizes. work-state performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
-- **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works.
+- **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works. `ws task pr` and `ws task merge` (and `ws land`, and the app's Create PR and Merge) are the only writes, each after you confirm, as the account `gh` itself uses for the host.
 - **Update checks:** the public release endpoint for this project. No scanned paths, branch names, disk measurements, reward data, or PR data are included in update requests.
 - **Running processes:** the Running page reads which of your processes are listening on a TCP port, their working directories, start times and parent processes, with `lsof` and `ps`. It reads the *names* of env files (`.env`, `.env.local`, `.env.development*`) to say whether they are present, and never opens one. Nothing is signalled until you confirm a Stop.
 - **Local pages:** Design compare loads `http://localhost:<port>` pages in a web view inside the app, hidden for a capture and visible for **Sign in…**. It keeps that web view's cookies so a sign-in lasts, and loads nothing you did not point it at.
 - **Simulators and devices:** in Design compare's device mode, `xcrun simctl` and `adb` are asked which simulators are booted and which devices are connected, and for one screenshot when you press Capture.
 - **Design images and captures:** copied into Application Support (`wt-manager/compare/`) and never sent anywhere.
-- **Tasks:** `ws task new` runs `git fetch` for that one repo, creates a branch and a worktree, and runs the install command your `.wt.toml` names or your lockfile implies, in that worktree. Env files are *symlinked* from the main checkout by name; their contents are never read or copied. Tasks, their timeline and port leases are kept in `~/.local/share/wt-manager/ws.db`. With `gh`, an issue's or PR's title and head are looked up as for PR status.
+- **Tasks:** `ws task new` runs `git fetch` for that one repo, creates a branch and a worktree, and runs the install command your `.wt.toml` names or your lockfile implies, in that worktree. Env files are *symlinked* from the main checkout by name; their contents are never read or copied. Tasks, their timeline, port leases and the last read of each task's PR are kept in `~/.local/share/wt-manager/ws.db`. With `gh`, an issue's or PR's title and head are looked up as for PR status.
 - **Local settings:** watched folders/base pins under `~/.config/wt-manager/`; caches under `~/.cache/wt-manager/`; preserved files under `~/.local/share/wt-manager/kept/`; native appearance, rewards, and measurements in app preferences. Custom images live in Application Support.
 
 Counts refresh about every five minutes, disk measurements about hourly. Opening the window catches up on stale counts. Cached sizes can lag changes outside the app; Refresh requests a full measurement. Duplicate/shared repository content means summed checkout estimates are not an exact measure of unique physical bytes.

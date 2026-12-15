@@ -1385,7 +1385,7 @@ def viewer_for(origin: str, workdir: str, acct: Optional[Account] = None) -> str
     """Resolve the GitHub login that owns the `gh` view of this repo."""
     if acct and acct[0]:
         return acct[0]
-    seen = seen_by(origin) if origin else None
+    seen = remembered_account(origin) if origin else None
     if seen and seen[0]:
         return seen[0]
     accounts = gh_accounts()
@@ -6107,6 +6107,41 @@ def build_parser() -> argparse.ArgumentParser:
     tsh.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                      help="what to run, after --")
 
+    def merge_flags(sp: argparse.ArgumentParser) -> None:
+        g = sp.add_mutually_exclusive_group()
+        for m in ("merge", "squash", "rebase"):
+            g.add_argument(f"--{m}", dest="method", action="store_const", const=m,
+                           help=f"merge by {m} (default: the repo's own default method)")
+        sp.add_argument("--sha", metavar="SHA",
+                        help="merge only if the PR's head is still this commit (the one "
+                             "you were shown)")
+
+    tpr = tsub.add_parser("pr", parents=[after],
+                          help="open the task's PR (title and body drafted from the task), "
+                               "or adopt the one already open")
+    tpr.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    tpr.add_argument("--draft", action="store_true", help="open it as a draft")
+    tpr.add_argument("--yes", action="store_true", help="actually open it (default: show the draft)")
+    tck = tsub.add_parser("checks", parents=[after],
+                          help="the PR's checks (yours vs repo-wide), review and mergeability")
+    tck.add_argument("task", metavar="TASK", nargs="?", help="task id, branch or worktree path")
+    tmg = tsub.add_parser("merge", parents=[after],
+                          help="merge the task's PR when green and reviewed, at the head "
+                               "whose checks were read")
+    tmg.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    tmg.add_argument("--yes", action="store_true", help="actually merge (default: show what would)")
+    merge_flags(tmg)
+
+    ld = sub.add_parser("land", parents=[after],
+                        help="push → PR → checks → merge → cleanup offer, one step at a time")
+    ld.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    ld.add_argument("--yes", action="store_true",
+                    help="act (default: show each step and stop before the first that acts)")
+    ld.add_argument("--draft", action="store_true", help="open the PR as a draft")
+    ld.add_argument("--wait", type=float, default=0, metavar="SECONDS",
+                    help="wait up to this long for running checks before stopping")
+    merge_flags(ld)
+
     dm = sub.add_parser("daemon", help="the optional background service the app can subscribe to")
     dm.add_argument("action", choices=["run", "status", "stop"],
                     help="run: serve in the foreground (launchd runs this); "
@@ -6388,6 +6423,12 @@ def cmd_task(args, cfg: dict) -> int:
     wstask.bind(sys.modules[__name__])
     if not getattr(args, "task_cmd", None):
         args.task_cmd = "ls"
+    if args.cmd == "land" or args.task_cmd in ("pr", "checks", "merge"):
+        import wsland
+        wsland.bind(sys.modules[__name__], wstask)
+        if args.cmd == "land":
+            args.land_cmd = "land"
+        return wsland.run(args)
     return wstask.run(args, cfg)
 
 
@@ -6480,7 +6521,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         cfg["stale_days"] = args.stale_days
     sweep_cache()
 
-    if args.cmd == "task":
+    if args.cmd in ("task", "land"):
         return cmd_task(args, cfg)
     if args.cmd == "agent" and getattr(args, "agent_cmd", None):
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))

@@ -1,7 +1,7 @@
 # The workstation — vision
 
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
-(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals) and M5 (agents, hooks, inbox) built 2026-12-15; M6 onward is not built. A clickable mockup of the Inbox and Task focus lives in
+(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals), M5 (agents, hooks, inbox) and M6 (land) built 2026-12-15; M7 is not built. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).
 
 ## The shift in one paragraph
@@ -268,7 +268,7 @@ Each milestone ships on its own and is useful on its own.
 | M3 ✅ | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
 | M4 ✅ | **Supervisor + terminals** (tmux, open in your terminal, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
 | M5 ✅ | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
-| M6 | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
+| M6 ✅ | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
 | M7 | **The three-pane window + ⌘K** | Built last on stable data, not first on guesses | daily use for a week without opening GitHub for routine checks |
 
 M0 and M1 are done: commit `956e51e` ("Safety fixes, review-aware verdicts…") and the follow-up
@@ -474,6 +474,80 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   --agent claude --brief "say hi and stop"` launched real Claude Code in tmux, it answered "Hi!",
   and its Stop hook marked the run done (cost read from its transcript); `ws agent reply` reached the
   live session and its next Stop recorded "Bye!".
+
+### M6 as built (2026-12-15)
+
+- **`ws land <task>`** (`wsland.py`) walks push → PR → checks and review → merge → cleanup offer.
+  Without `--yes` it shows every step it can and does none. With `--yes` it acts, but a run that
+  pushed or opened a PR stops there: that head has no checks yet, and a merge is only ever done
+  on a head whose checks were read and shown. Run again, it recognises what is done (nothing to
+  push, PR open, PR merged) and carries on. Its dry run ends with the exact command
+  `ws land <task> --yes --sha <head>`; `--sha` refuses if the PR's head has moved since. `--wait
+  SECONDS` polls running checks. Exit 3 when blocked or refused, 1 when a push fails.
+- **Push** is the engine's `push`, run as a child with its plan hash (preview, then `--yes --plan`).
+  There is no second push path.
+- **`ws task pr`**: `gh pr list --head <branch> --state all` first; an open PR is adopted, else a
+  merged one, and a closed one is ignored, so a new PR can sit beside it. Otherwise the draft:
+  title from the task, or from the issue (`gh issue view`) when the task came from one. The body
+  is built only from what is recorded: the last message of an agent run on this task that
+  finished a turn (`done`, or `exited` 0, never a question still waiting), the commit subjects
+  since base, and `Closes #N`. Nothing is opened until every commit is on the remote, and
+  nothing without `--yes`.
+- **`ws task checks`**: one `gh pr view` (rollup, review decision, `mergeable`,
+  `mergeStateStatus`). A failing check is endemic by the engine's own baseline: `fetch_prs` +
+  `subtract_baseline`'s rule (failing on ≥ 50 % of ≥ 3 open PRs). That baseline is read fresh,
+  and only when this PR has a failure: the scan's cached list can predate the PR (the push
+  scans first) and fall under the three-PR floor. That happened in acceptance, and there is a
+  test. Blockers are failing (yours), still running, draft, changes requested, review required,
+  conflict, behind base, GitHub not yet sure it can merge, `BLOCKED` when nothing of ours
+  explains it (branch protection, never bypassed), and a local HEAD that is not the PR's head.
+  `ready` = no blockers. The answer is kept on the task (store **v5**: `pr_number`, `pr_url`,
+  `pr_state`, `pr_json`), written only when it changed.
+- **`ws task merge`** reads checks again, refuses when not ready (no `gh pr merge` call at all),
+  takes the method from `gh repo view`: the asked one if allowed, else the viewer's default if
+  allowed, else the first allowed. Then `gh pr merge N --<method> --match-head-commit <sha>`, with
+  the SHA just read. Never `--admin`, `--auto` or `--delete-branch` (the fake gh refuses the first
+  two outright). Afterwards it records `pr.merged`, asks a running daemon to refresh (so the
+  existing merged-PR moment comes now), and prints the engine's `reap --folders --path` dry run.
+- **Accounts**: land calls plain `gh`, as the account gh resolves for the host, not the engine's
+  per-repo account fallback: opening and merging are done as an identity the person chose. A
+  failure that looks like auth names that account (`gh api user`) and the `gh auth switch`
+  command; work-state never runs it.
+- **Daemon**: the store watch emits **`pr.changed`** (task id, worktree path, PR summary) when a
+  task's PR summary changes, ignoring `checked_at`, then re-ranks the inbox. Its clock runs
+  `ws task checks --all` in a child when a live task has an open PR. The socket cannot open or
+  merge anything.
+- **Inbox**: `task_pr_items` adds rank 3 from a task's own PR summary (a failure of its own,
+  changes requested, or a conflict, which only a per-PR read sees). A PR the engine's scan
+  already listed is not listed twice.
+- **App**: a task's folder detail reads `ws --json task checks <path>` and shows one line (checks,
+  review, the first blocker not already said). **Create PR** opens only when there is no PR and
+  every commit is pushed; its sheet shows the drafted title and body. **Merge** is enabled only on
+  the engine's `ready`; its sheet shows the PR, the base, the 12-character head, the method and
+  the checks line, from the engine's dry run, and the commit passes `--sha <head> --<method>`.
+  Neither confirm button is the sheet's default: in acceptance, with the default-button
+  shortcut on, a scratch app brought to the front by `open` once opened a PR without a click.
+  Whatever pressed Return there, it must not be able to. After a merge the existing delete
+  review sheet opens (`reap --folders`), unconfirmed. `pr.changed` from the daemon re-reads an
+  open detail. Test affordances: `WS_APP_FOCUS=/path` opens a folder's detail;
+  `WS_APP_LAND=pr|merge[-confirm]` presses those buttons; the snapshot also writes
+  `<name>-sheet.png` when a sheet is up.
+- **Children keep the caller's PATH order** (`wsdaemon.child_env`, the app's `processEnvironment`):
+  missing standard directories go in front, ones already there keep their place. Before, Homebrew's
+  directory always came first, so a `gh` chosen first on PATH (a fake one, or a pinned version)
+  was skipped.
+- **Fixed on the way**: `viewer_for` called an undefined `seen_by`, so with zero or one gh account
+  every open-PR read died with `NameError` and the repo read as "could not check" (regression
+  test in `test_wsland.EngineReads`).
+- Tests run against `fake_gh.py`, first on PATH as `gh`. It records every argv, answers from a
+  JSON state file, resolves PR heads from the local bare remote, and enforces
+  `--match-head-commit` as GitHub does. Acceptance on scratch data (scratch HOME, XDG dirs,
+  socket, tmux socket): `ws task new "demo"` → commit → `ws land demo` (dry) → `--yes` (pushed,
+  PR #5 opened, stopped) → checks pending and review required (merge refused, no merge call) →
+  green apart from a repo-wide `e2e` → `ws land demo --yes --sha …` merged with
+  `--match-head-commit <full sha>` → cleanup review printed, folder kept → run again: only the
+  cleanup offer. In the scratch app: the Land line, the Merge sheet, and Create PR → Merge →
+  the delete review sheet on a third task (the second was where the stray PR described above was opened).
 
 ## Open decisions
 

@@ -240,6 +240,46 @@ def task_items(tasks: List[dict], now: float) -> List[dict]:
     return out
 
 
+def task_pr_items(tasks: List[dict], shown_urls: Iterable[str], now: float) -> List[dict]:
+    """Rank 3 from a task's own PR, as `ws task checks` last read it.
+
+    The engine's scan finds most of these already (and then this adds
+    nothing: one item per PR); it misses a PR opened minutes ago, a PR in a
+    repo whose open list was capped, and conflicts, which only a per-PR read
+    can see. Endemic failures never count, exactly as there.
+    """
+    shown = set(shown_urls)
+    out = []
+    for t in tasks:
+        pr = t.get("pr") or {}
+        if t.get("state") == "done" or t.get("pr_state") not in ("", "OPEN") \
+                or pr.get("state") != "OPEN" or not pr.get("number"):
+            continue
+        url = pr.get("url") or t.get("pr_url") or ""
+        if url and url in shown:
+            continue
+        broken = []
+        f = pr.get("distinct_failing") or []
+        if f:
+            broken.append(f"{f[0]} failing" + (f" (+{len(f) - 1})" if len(f) > 1 else ""))
+        if pr.get("review") == "CHANGES_REQUESTED":
+            broken.append("changes requested")
+        if "conflicts with its base" in (pr.get("blockers") or []):
+            broken.append("conflicts with its base")
+        if not broken:
+            continue
+        n = pr["number"]
+        out.append(item(3, "pr.broken", f"pr:task:{t['id']}:{n}:{'+'.join(broken)}:"
+                        f"{(pr.get('head') or '')[:12]}", f"PR #{n}: {', '.join(broken)}",
+                        f"{t.get('repo')} · {t.get('branch') or t['id']}" + (
+                            f" · {len(pr['endemic'])} failing repo-wide too, not yours"
+                            if pr.get("endemic") else ""),
+                        "Open PR", ["open", url] if url else None,
+                        float(pr.get("checked_at") or now), path=t.get("worktree_path"),
+                        url=url, task_id=t["id"]))
+    return out
+
+
 def build(env: Optional[dict], agents: Optional[dict], tasks: List[dict],
           dismissed: Iterable[str] = (), now: Optional[float] = None) -> dict:
     """The ranked inbox. `agents` is `wsagent.view(...)`; `tasks` rows (with
@@ -251,6 +291,7 @@ def build(env: Optional[dict], agents: Optional[dict], tasks: List[dict],
         items += agent_items(agents.get("runs") or [], by_id, bool(agents.get("day_capped")),
                              int(agents.get("queued") or 0), now)
     items += engine_items(env, now)
+    items += task_pr_items(tasks, [i.get("url") for i in items if i["kind"] == "pr.broken"], now)
     items += task_items(tasks, now)
     gone = set(dismissed)
     items = [i for i in items if i["key"] not in gone]
