@@ -1,7 +1,7 @@
 # The workstation — vision
 
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
-(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 onward is not built. A clickable mockup of the Inbox and Task focus lives in
+(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals) built 2026-12-15; M5 onward is not built. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).
 
 ## The shift in one paragraph
@@ -266,7 +266,7 @@ Each milestone ships on its own and is useful on its own.
 | M1 | **Review lifecycle** — handoff Part B (match by upstream/commit, review-done verdict, nudge) | First task-shaped feature, entirely on existing plumbing | acceptance in the handoff |
 | M2 ✅ | **Daemon + task store + events** | Everything after needs live state | app gets events over the socket; CLI works with the daemon off |
 | M3 ✅ | **Start + bootstrap + port leases** (`task new`, `.wt.toml`) | Highest daily time saved | new task to running server in one command on a real repo |
-| M4 | **Supervisor + terminals** (tmux, terminal pane, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
+| M4 ✅ | **Supervisor + terminals** (tmux, open in your terminal, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
 | M5 | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
 | M6 | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
 | M7 | **The three-pane window + ⌘K** | Built last on stable data, not first on guesses | daily use for a week without opening GitHub for routine checks |
@@ -354,6 +354,59 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   the daemon) before using `ws task` against real data.
 - `--agent claude|codex` is recorded on the task; nothing is launched until M5.
 
+### M4 as built (2026-12-15)
+
+- **`wstmux.py`**, a sibling stdlib module the CLI and the daemon share; it speaks only to tmux.
+  Every task gets one session, `ws-<task id>` (tmux-safe characters only), on a tmux server of its
+  own: `tmux -L work-station` (`$WS_TMUX_SOCKET` overrides, as `$WS_SOCKET` does for the daemon), so
+  it never mixes with a person's own tmux. Targets are always `=name`: tmux otherwise matches by
+  prefix, and `ws-demo` would find `ws-demo-2`.
+- **`ws task new`** starts the session in the worktree with a `shell` window, before the install
+  (so a failed install is fixed from there), with `PORT` and `WS_TASK` on the session. **`--serve`**
+  runs the dev command in a `server` window: tmux execs `/bin/sh -c "exec <dev>"` directly, so the
+  pane's pid is the server itself, and the same command list adds `pipe-pane` to
+  `logs/<task>.log` and `remain-on-exit` — tmux finishes a command list before it reads any pane or
+  reaps any child, so neither the first line nor an instant exit slips past. The identity (pid, `ps`
+  start, command) is recorded once the command has read the same for 0.3 s: "not a shell any more"
+  is not enough, because launchers exec again (`/usr/bin/python3` becomes `Python`), and a name
+  read mid-chain made every later check call a running server gone.
+- **`ws task done`** stops the server by identity (as M3), then ends the session — but keeps it,
+  and says why, while any window is still running something other than a shell prompt (a test run,
+  a server restarted by hand, an agent), or when the server would not stop; `--kill-session` ends it
+  anyway. `session_state` is written `ended` before the kill, so the daemon never reads it as lost.
+- **`ws task attach <task> [window]`** execs `tmux -L work-station attach -t =ws-<task>`;
+  **`open`** runs that in a new Terminal window by AppleScript. Only Terminal is driven: for the
+  other terminals the app offers (Warp, Ghostty, iTerm, kitty, Alacritty) it opens Terminal and the
+  answer says so (no dependency added). Every word of the command it hands a terminal is
+  single-quoted: zsh, the macOS default shell, reads a bare `=ws-demo` as "the path of the command
+  ws-demo", and `shlex.quote` leaves `=` bare because sh does not care. **`logs [-f] [-n N]`** reads the server log; **`sh <task>
+  -- <cmd>`** runs a command in a new window left open when it ends. `attach`, `open` and `sh`
+  remake a lost session (making one ends nothing; only `done` ends one). `ls` shows each session.
+- **No tmux:** `ws task new` without `--serve` still works and says
+  "tmux not found — `brew install tmux`"; `--serve`, `attach`, `open` and `sh` refuse with that
+  line. Nothing ever falls back to an unmanaged process.
+- **Store v3** (append-only): task columns `session`, `session_socket` (a task made on a scratch
+  server is always looked for there), `session_state` (`starting`, `running`, `vanished`,
+  `ended`), `windows`. Timeline kinds: `session.started|ended|remade|vanished|failed`,
+  `window.added`.
+- **Daemon:** read-only `sessions` (every session on the servers tasks use, joined to its task, with
+  `vanished` and `strays`) and `session.changed` events. **Polled every 2 s, not tmux hooks:** a hook
+  is a command baked into a tmux server that calls back into the socket; sessions made while the
+  daemon was down would carry none, a restarted daemon would inherit hooks aimed at the last one's
+  socket, and a failing hook fails silently inside tmux. One `list-windows -a` is a few
+  milliseconds and right after any restart. The first look is the **reconcile on start**: a task
+  whose session is gone without `done` is marked `vanished` (one conditional write, only from
+  `running`); a session no task claims is reported, never killed.
+- **App:** the Running page (`ws ports --json`) gives each worktree its `task` (id, session, alive,
+  windows, log), read from `ws.db` read-only and never migrated; a task whose session is alive is
+  shown even with nothing listening. Its card has **Open terminal** (`ws task open --terminal
+  <Settings' terminal>`; a fallback is said in a banner) and **Logs** (the log file, in Console).
+  Every field decodes with a default; an engine without tasks shows the page as before.
+- Acceptance run on scratch fixtures (scratch XDG dirs, `WS_SOCKET`, `WS_TMUX_SOCKET`): `ws task new
+  "Demo" --serve` answered on its port; the app was quit and the scratch daemon stopped; both were
+  started again; `ws task ls` showed the session alive and the server still answered; `attach`
+  joined it; `done` stopped the server and ended the session.
+
 ## Open decisions
 
 1. **Name — chosen 2026-12-10: _work-station_, short name `ws`** (briefly _w-station_ earlier
@@ -361,9 +414,11 @@ accuracy pass merged as samiesmilz/wt-manager#1.
    in rust, `station` in ink, top of the sidebar. `ws` is the CLI and the menu-bar title. The
    rename lands now, as its own commit before M2 code. Still open: whether `wt-manager` stays as
    an alias for existing installs.
-2. **tmux as a dependency** (recommended) vs the daemon owning PTYs.
-3. **A terminal emulator dependency in the app** (e.g. SwiftTerm), or "Open in Ghostty/iTerm"
-   only for M4 and embed later.
+2. **Decided (owner, 2026-12-10): tmux** is the process host, on its own `-L work-station`
+   socket. Built in M4.
+3. **Decided (owner, 2026-12-10): no embedded terminal for now.** Sessions open in the owner's own
+   terminal app (`ws task open`, the app's "Open terminal"); an embedded view is not planned for
+   M4–M6.
 4. **Inbox sources beyond GitHub** (issue trackers like Asana/Linear): now, later, or never. The
    architecture treats them as pluggable sources; none is needed for M0–M6.
 5. **Scope of agent control**: observe + reply only (recommended for v1), or also launch with

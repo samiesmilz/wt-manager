@@ -35,6 +35,10 @@ struct RunningView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
+                if let note = store.taskNote {
+                    Banner(tone: .warning, symbol: "terminal", title: note, detail: "", outer: 0,
+                           onDismiss: { store.taskNote = nil }) { EmptyView() }
+                }
                 if let error = store.runningError {
                     Banner(tone: .error, symbol: "exclamationmark.triangle", title: "Running servers could not be read",
                            detail: error, outer: 0) {
@@ -102,6 +106,13 @@ struct RunningView: View {
                     subtitle(wt)
                 }
                 Spacer(minLength: 8)
+                if let task = wt.task {
+                    Button("Open terminal") { store.openTaskTerminal(task) }
+                        .buttonStyle(.wt(.quiet))
+                        .help("Attach to tmux session \(task.session) in a new terminal window")
+                    Button("Logs") { store.openTaskLog(task) }
+                        .buttonStyle(.wt(.quiet)).help(task.logPath)
+                }
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) }
                     .buttonStyle(.wt(.quiet)).help(wt.path)
             }
@@ -134,6 +145,11 @@ struct RunningView: View {
                 Text(label).font(.system(size: TypeScale.secondary))
                     .foregroundStyle(behind > 0 ? Palette.riskInk : Palette.muted)
                     .lineLimit(1)
+            }
+            if let task = wt.task {
+                Text(task.label).font(.system(size: TypeScale.secondary, design: .monospaced))
+                    .foregroundStyle(task.sessionAlive == false ? Palette.riskInk : Palette.muted)
+                    .lineLimit(1).truncationMode(.middle)
             }
         }
     }

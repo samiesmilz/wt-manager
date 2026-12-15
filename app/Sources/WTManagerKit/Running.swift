@@ -103,6 +103,68 @@ public struct EnvFolder: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// The task a worktree belongs to (M4): its tmux session and its log.
+/// Absent for a worktree no task started, and from an engine before M4.
+public struct RunningTask: Decodable, Equatable, Sendable {
+    public let id: String
+    public let session: String
+    /// Nil when it could not be asked (tmux not installed).
+    public let sessionAlive: Bool?
+    public let windows: [String]
+    public let logPath: String
+
+    public init(id: String, session: String = "", sessionAlive: Bool? = nil,
+                windows: [String] = [], logPath: String = "") {
+        self.id = id; self.session = session; self.sessionAlive = sessionAlive
+        self.windows = windows; self.logPath = logPath
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, session, windows
+        case sessionAlive = "session_alive"
+        case logPath = "log_path"
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        session = try c.decodeIfPresent(String.self, forKey: .session) ?? ""
+        sessionAlive = try c.decodeIfPresent(Bool.self, forKey: .sessionAlive)
+        windows = try c.decodeIfPresent([String].self, forKey: .windows) ?? []
+        logPath = try c.decodeIfPresent(String.self, forKey: .logPath) ?? ""
+    }
+
+    /// The arguments that open its session in the chosen terminal app.
+    public func openArguments(terminal: String) -> [String] {
+        ["--json", "task", "open", id, "--terminal", terminal]
+    }
+
+    /// `task demo · tmux ws-demo, 2 windows`, or why there is no session.
+    public var label: String {
+        switch sessionAlive {
+        case true?:
+            let n = windows.count
+            return "task \(id) · tmux \(session), \(n) window\(n == 1 ? "" : "s")"
+        case false?: return "task \(id) · its tmux session is gone"
+        case nil: return session.isEmpty ? "task \(id) · no tmux session" : "task \(id)"
+        }
+    }
+}
+
+/// What `task open --json` answered: which app it opened in and why.
+public struct TaskOpenResult: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let note: String
+    public let error: String
+
+    enum CodingKeys: String, CodingKey { case ok, note, error }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
 public struct RunningWorktree: Decodable, Identifiable, Equatable, Sendable {
     public let path: String
     public let name: String
@@ -115,9 +177,10 @@ public struct RunningWorktree: Decodable, Identifiable, Equatable, Sendable {
     public let base: String
     public let env: [EnvFolder]
     public let servers: [RunningServer]
+    public let task: RunningTask?
     public var id: String { path }
 
-    enum CodingKeys: String, CodingKey { case path, name, repo, branch, primary, behind, base, env, servers }
+    enum CodingKeys: String, CodingKey { case path, name, repo, branch, primary, behind, base, env, servers, task }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)
@@ -129,6 +192,9 @@ public struct RunningWorktree: Decodable, Identifiable, Equatable, Sendable {
         base = try c.decodeIfPresent(String.self, forKey: .base) ?? ""
         env = try c.decodeIfPresent([EnvFolder].self, forKey: .env) ?? []
         servers = try c.decodeIfPresent([RunningServer].self, forKey: .servers) ?? []
+        // A task this app cannot read is shown without its actions, never a
+        // failed page.
+        task = (try? c.decodeIfPresent(RunningTask.self, forKey: .task)) ?? nil
     }
 
     /// "3 behind origin/main · as of last fetch". The qualifier is not
@@ -161,6 +227,10 @@ public struct RunningEnvelope: Decodable, Equatable, Sendable {
     /// The header's sentence for this page.
     public var headline: String {
         let n = serverCount
+        let sessions = worktrees.filter { $0.task?.sessionAlive == true }.count
+        if n == 0 && sessions > 0 {
+            return "\(sessions) task session\(sessions == 1 ? "" : "s") open, no servers"
+        }
         if n == 0 { return "Nothing is running in your worktrees" }
         let places = worktrees.count
         return "\(n) server\(n == 1 ? "" : "s") running in \(places) worktree\(places == 1 ? "" : "s")"

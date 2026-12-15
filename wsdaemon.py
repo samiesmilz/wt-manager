@@ -35,6 +35,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+import wstmux
+
 PROTOCOL = 1
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -121,11 +123,32 @@ MIGRATIONS: List[str] = [
     );
     CREATE INDEX port_leases_task ON port_leases(task_id);
     """,
+    # 3 -- the task's tmux session (M4). The socket name is recorded with it,
+    # so a task made against a scratch tmux server is always looked for
+    # there. `session_state`: '' (none), `starting`, `running`, `vanished`
+    # (gone without `done`), `ended` (ended by `done`). `windows` is a JSON
+    # list of the window names the CLI made.
+    """
+    ALTER TABLE tasks ADD COLUMN session TEXT;
+    ALTER TABLE tasks ADD COLUMN session_socket TEXT;
+    ALTER TABLE tasks ADD COLUMN session_state TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN windows TEXT NOT NULL DEFAULT '[]';
+    """,
 ]
 
 TASK_COLUMNS = ("id", "title", "kind", "repo", "branch", "worktree_path", "source",
                 "created_at", "updated_at", "state", "base", "source_kind", "agent",
-                "port", "server_pid", "server_started", "server_command", "log_path")
+                "port", "server_pid", "server_started", "server_command", "log_path",
+                "session", "session_socket", "session_state", "windows")
+
+
+def _task_row(r: Any) -> dict:
+    t = dict(zip(TASK_COLUMNS, r))
+    try:
+        t["windows"] = json.loads(t.get("windows") or "[]")
+    except ValueError:
+        t["windows"] = []
+    return t
 
 
 class Store:
@@ -221,18 +244,20 @@ class Store:
             where = "" if include_done else "WHERE state != 'done' "
             rows = self._db.execute(f"SELECT {', '.join(TASK_COLUMNS)} FROM tasks "
                                     f"{where}ORDER BY updated_at DESC")
-            return [dict(zip(TASK_COLUMNS, r)) for r in rows]
+            return [_task_row(r) for r in rows]
 
     def task(self, task_id: str) -> Optional[dict]:
         with self._lock:
             r = self._db.execute(f"SELECT {', '.join(TASK_COLUMNS)} FROM tasks WHERE id = ?",
                                  (task_id,)).fetchone()
-            return dict(zip(TASK_COLUMNS, r)) if r else None
+            return _task_row(r) if r else None
 
     def add_task(self, row: dict) -> dict:
         """Insert one task. Its id must be new; created/updated are stamped here."""
         now = time.time()
         row = dict(row, created_at=now, updated_at=now)
+        if isinstance(row.get("windows"), list):
+            row["windows"] = json.dumps(row["windows"])
         cols = [c for c in TASK_COLUMNS if c in row]
         with self._lock:
             self._db.execute(f"INSERT INTO tasks ({', '.join(cols)}) VALUES "
@@ -244,10 +269,25 @@ class Store:
         if bad:
             raise ValueError(f"not a task column: {', '.join(bad)}")
         fields["updated_at"] = time.time()
+        if isinstance(fields.get("windows"), list):
+            fields["windows"] = json.dumps(fields["windows"])
         with self._lock:
             self._db.execute(f"UPDATE tasks SET {', '.join(f'{k} = ?' for k in fields)} "
                              f"WHERE id = ?", list(fields.values()) + [task_id])
         return self.task(task_id)
+
+    def mark_session(self, task_id: str, state: str, only_from: str) -> bool:
+        """Move a task's session_state only if it is still `only_from`.
+
+        One conditional UPDATE, so the daemon marking a session `vanished`
+        cannot overwrite the `ended` that `ws task done` wrote a moment
+        earlier from another connection. True when the row changed.
+        """
+        with self._lock:
+            cur = self._db.execute("UPDATE tasks SET session_state = ?, updated_at = ? "
+                                   "WHERE id = ? AND session_state = ?",
+                                   (state, time.time(), task_id, only_from))
+            return cur.rowcount == 1
 
     def changes(self) -> int:
         """SQLite's `data_version`: moves when another connection commits.
@@ -455,6 +495,9 @@ class Daemon:
         self.last_refresh: Optional[dict] = None
         self.watch_interval = 1.0
         self._task_seen: Dict[str, float] = {}
+        self.session_interval = 2.0
+        self._session_seen: Dict[str, str] = {}
+        self.last_sessions: Optional[dict] = None
         self.server: Optional[socketserver.ThreadingUnixStreamServer] = None
 
     # ── events ──────────────────────────────────────────────────────────────
@@ -583,6 +626,92 @@ class Daemon:
             except Exception:
                 pass   # a locked or closing store costs one look, not the watcher
 
+    # ── tmux sessions ───────────────────────────────────────────────────────
+
+    def sessions(self) -> dict:
+        """Every session on the tmux servers tasks use, joined to its task.
+
+        Polled, not pushed by tmux hooks. A hook is a command baked into a
+        tmux server that calls back into this socket: sessions made while the
+        daemon was down would carry none, a restarted daemon would inherit
+        hooks pointing at whatever socket the last one had, and a hook that
+        fails does so silently inside tmux. One `list-windows -a` every two
+        seconds costs a few milliseconds and is right after any restart.
+        """
+        tasks = [t for t in self.store.tasks(include_done=False)]
+        sockets = [wstmux.socket_name()]
+        for t in tasks:
+            sock = t.get("session_socket")
+            if sock and sock not in sockets:
+                sockets.append(sock)
+        out: dict = {"available": True, "sockets": sockets, "sessions": [], "vanished": [],
+                     "strays": []}
+        for sock in sockets:
+            tm = wstmux.Tmux(socket=sock)
+            try:
+                snap = tm.snapshot()
+            except wstmux.TmuxError as e:
+                out.setdefault("errors", []).append(f"{sock}: {e}")
+                continue
+            mine = [t for t in tasks if (t.get("session_socket") or wstmux.SOCKET) == sock]
+            d = wstmux.describe(snap, mine)
+            if not d["available"]:
+                out.update(available=False, error=d["error"])
+                break
+            for sess in d["sessions"]:
+                sess["socket"] = sock
+            out["sessions"] += d["sessions"]
+            out["vanished"] += d["vanished"]
+            out["strays"] += [f"{sock}:{n}" for n in d["strays"]]
+        return out
+
+    def check_sessions(self) -> int:
+        """Reconcile, then emit `session.changed` for what moved.
+
+        A task whose session is gone without `done` is marked `vanished`
+        (only from `running`, in one conditional write, so a `done` that has
+        just written `ended` is never overwritten). A session no task claims
+        is reported, never killed: it may be someone's work.
+        """
+        snap = self.sessions()
+        self.last_sessions = snap
+        sent = 0
+        marked = False
+        for tid in snap["vanished"]:
+            if self.store.mark_session(tid, "vanished", only_from="running"):
+                self.store.record("session.vanished", {"by": "daemon"}, tid)
+                marked = True
+        if marked:
+            self.check_tasks()
+        now: Dict[str, str] = {}
+        rows: Dict[str, dict] = {}
+        for sess in snap["sessions"]:
+            key = f"{sess['socket']}:{sess['name']}"
+            rows[key] = sess
+            now[key] = json.dumps({"task": sess["task_id"], "windows": [
+                (w["name"], w["dead"], w["command"]) for w in sess["windows"]]}, sort_keys=True)
+        for key, sig in now.items():
+            if self._session_seen.get(key) != sig:
+                self.emit("session.changed", dict(rows[key], alive=True))
+                sent += 1
+        for key in set(self._session_seen) - set(now):
+            sock, name = key.split(":", 1)
+            self.emit("session.changed", {"name": name, "socket": sock, "alive": False,
+                                          "task_id": wstmux.task_of(name), "windows": []})
+            sent += 1
+        self._session_seen = now
+        return sent
+
+    def _watch_sessions(self) -> None:
+        """The first look is the reconcile on start; then every interval."""
+        while not self._stop.is_set():
+            try:
+                self.check_sessions()
+            except Exception:
+                pass   # one bad look costs one look
+            if self._stop.wait(self.session_interval):
+                break
+
     # ── RPC ─────────────────────────────────────────────────────────────────
 
     def status(self) -> dict:
@@ -621,6 +750,8 @@ class Daemon:
             return t
         if method == "leases":
             return self.store.leases()
+        if method == "sessions":
+            return self.sessions()
         if method == "timeline":
             p = params if isinstance(params, dict) else {}
             return self.store.timeline(p.get("task_id"), int(p.get("limit", 100)))
@@ -714,6 +845,7 @@ class Daemon:
         if clock:
             threading.Thread(target=self._clock, name="ws-clock", daemon=True).start()
         threading.Thread(target=self._watch_tasks, name="ws-tasks", daemon=True).start()
+        threading.Thread(target=self._watch_sessions, name="ws-sessions", daemon=True).start()
         assert self.server is not None
         try:
             self.server.serve_forever(poll_interval=0.2)

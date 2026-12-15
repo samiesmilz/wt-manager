@@ -57,7 +57,7 @@ class StoreMigrations(unittest.TestCase):
         s = D.Store(self.dir / "ws.db")
         self.addCleanup(s.close)
         self.assertEqual(s.version, len(D.MIGRATIONS))
-        self.assertEqual(s.version, 2)
+        self.assertEqual(s.version, 3)
         for t in ("schema_migrations", "tasks", "timeline", "seen_events", "port_leases"):
             self.assertIn(t, s.tables())
 
@@ -76,18 +76,19 @@ class StoreMigrations(unittest.TestCase):
             db.execute("INSERT INTO timeline (at, kind) VALUES (1, 'daemon.started')")
         s = D.Store(path)
         self.addCleanup(s.close)
-        self.assertEqual(s.version, 2)
+        self.assertEqual(s.version, 3)
         t = s.task("old")
         self.assertEqual((t["title"], t["state"], t["port"]), ("Made by hand", "active", None))
+        self.assertEqual((t["session"], t["session_state"], t["windows"]), (None, "", []))
         self.assertEqual(s.timeline()[0]["kind"], "daemon.started")
 
     def test_reopening_applies_nothing_twice(self):
         D.Store(self.dir / "ws.db").close()
         s = D.Store(self.dir / "ws.db")
         self.addCleanup(s.close)
-        self.assertEqual(s.migrate(), 2)
+        self.assertEqual(s.migrate(), 3)
         with sqlite3.connect(str(self.dir / "ws.db")) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 3)
 
     def test_data_survives_reopen(self):
         s = D.Store(self.dir / "ws.db")

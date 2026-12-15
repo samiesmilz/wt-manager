@@ -453,6 +453,41 @@ final class Store: ObservableObject {
         }
     }
 
+    /// What the last "Open terminal" said, when there is something to say:
+    /// the terminal it fell back to, or why it could not open.
+    @Published var taskNote: String? = nil
+
+    /// The task's tmux session in a new window of the terminal chosen in
+    /// Settings. The engine does the opening (`ws task open`), so the CLI and
+    /// the window can never disagree on what "open" runs.
+    func openTaskTerminal(_ task: RunningTask) {
+        taskNote = nil
+        engine.live(task.openArguments(terminal: terminalApp)) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let data):
+                if let r = try? JSONDecoder().decode(TaskOpenResult.self, from: data) {
+                    self.taskNote = r.ok ? (r.note.isEmpty ? nil : r.note + ".")
+                        : "Could not open a terminal: " + r.error
+                } else {
+                    self.taskNote = "The engine's answer could not be read."
+                }
+            case .failure(let error):
+                self.taskNote = error.localizedDescription
+            }
+            self.refreshRunning()
+        }
+    }
+
+    /// The task's server output, in whatever opens `.log` files (Console).
+    func openTaskLog(_ task: RunningTask) {
+        guard !task.logPath.isEmpty, FileManager.default.fileExists(atPath: task.logPath) else {
+            taskNote = "Task \(task.id) has no log yet."
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: task.logPath))
+    }
+
     /// The id that means "not one of ours".
     static let ownFigure = "own"
 
