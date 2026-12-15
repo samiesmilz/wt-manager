@@ -57,7 +57,7 @@ class StoreMigrations(unittest.TestCase):
         s = D.Store(self.dir / "ws.db")
         self.addCleanup(s.close)
         self.assertEqual(s.version, len(D.MIGRATIONS))
-        self.assertEqual(s.version, 3)
+        self.assertEqual(s.version, 4)
         for t in ("schema_migrations", "tasks", "timeline", "seen_events", "port_leases"):
             self.assertIn(t, s.tables())
 
@@ -76,7 +76,7 @@ class StoreMigrations(unittest.TestCase):
             db.execute("INSERT INTO timeline (at, kind) VALUES (1, 'daemon.started')")
         s = D.Store(path)
         self.addCleanup(s.close)
-        self.assertEqual(s.version, 3)
+        self.assertEqual(s.version, 4)
         t = s.task("old")
         self.assertEqual((t["title"], t["state"], t["port"]), ("Made by hand", "active", None))
         self.assertEqual((t["session"], t["session_state"], t["windows"]), (None, "", []))
@@ -86,9 +86,9 @@ class StoreMigrations(unittest.TestCase):
         D.Store(self.dir / "ws.db").close()
         s = D.Store(self.dir / "ws.db")
         self.addCleanup(s.close)
-        self.assertEqual(s.migrate(), 3)
+        self.assertEqual(s.migrate(), 4)
         with sqlite3.connect(str(self.dir / "ws.db")) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0], 4)
 
     def test_data_survives_reopen(self):
         s = D.Store(self.dir / "ws.db")
@@ -169,10 +169,14 @@ class Running(unittest.TestCase):
         return f, first
 
     def events(self, f, until):
+        # `inbox.changed` rides its own clock (the agent watch) and is tested
+        # in test_wsagent; these tests are about the envelope.
         got = []
         while True:
             msg = json.loads(f.readline())
             if msg.get("method") == "event":
+                if msg["params"]["name"] == "inbox.changed" and until != "inbox.changed":
+                    continue
                 got.append(msg["params"])
                 if msg["params"]["name"] == until:
                     return got

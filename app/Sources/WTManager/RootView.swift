@@ -88,6 +88,7 @@ struct RootView: View {
             FirstRun(store: store)
         } else {
             switch store.page {
+            case .inbox: InboxView(store: store)
             case .folders: FoldersView(store: store, open: store.focusPath)
             case .running: RunningView(store: store)
             case .kept: KeptFilesView()
@@ -126,6 +127,11 @@ struct Sidebar: View {
                 .padding(.horizontal, 19).padding(.bottom, 18)
 
             let ready = store.envelope != nil && !store.unconfigured
+            let needs = store.inbox.needsYou
+            entry("Inbox", "tray", store.inbox.items.isEmpty ? nil : "\(needs > 0 ? needs : store.inbox.items.count)",
+                  tint: Palette.rust, on: store.page == .inbox, alert: needs > 0) {
+                store.page = .inbox
+            }
             entry("Folders", "folder", ready && !store.folderRows.isEmpty ? "\(store.folderRows.count)" : nil,
                   tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil) {
                 store.page = .folders

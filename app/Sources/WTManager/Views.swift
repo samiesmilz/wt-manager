@@ -461,6 +461,9 @@ struct ChipBar: View {
         var out: [Chip] = []
         let rows: [Worktree] = store.folderRows
         let plain: Bool = store.page == .folders && store.verdictFilter == nil
+        let needs: Int = store.inbox.needsYou
+        out.append(Chip(title: needs > 0 ? "Inbox \(needs)" : "Inbox", dot: needs > 0 ? Palette.danger : nil,
+                        on: store.page == .inbox) { store.page = .inbox })
         out.append(Chip(title: "All \(rows.count)", dot: nil, on: plain) {
             store.page = .folders; store.verdictFilter = nil
         })

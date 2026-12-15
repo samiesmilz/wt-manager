@@ -243,6 +243,23 @@ ws task done guest-checkout-keeps-the-address       # stop its server, free its 
 
 Each task's shell and dev server live in a tmux session (`ws-<task>`) on a tmux server of their own, `tmux -L work-state`, never the one your own `tmux` uses. Quitting the app or restarting the daemon leaves them running; attach from any terminal or over SSH. `done` keeps a session that is still running something other than a shell prompt and says which window (`--kill-session` ends it anyway). Without tmux (`brew install tmux`) a task still starts, without a session, and `--serve` is refused rather than run unmanaged. In the app, a task's card on the Running page has **Open terminal** (in the terminal chosen in Settings; apps other than Terminal fall back to Terminal, and say so) and **Logs**.
 
+### Agents and the inbox
+
+```sh
+ws hooks install                                    # show the diff for Claude Code and Codex hooks
+ws hooks install --yes                              # write it (a backup is kept beside each file)
+ws task new "Fix flaky test" --agent claude --brief "find and fix the flaky checkout test"
+ws agent ls                                         # runs, their state and cost
+ws agent reply fix-flaky-test "yes, go ahead"       # type into the live session
+ws agent stop fix-flaky-test --yes                  # shows what it stops first without --yes
+ws inbox                                            # what needs you, most urgent first
+ws config --agent-max-running 2 --agent-cost-cap-day 20
+```
+
+The agents tell work-state what they are doing through their own hooks (Claude Code's `settings.json` hooks, Codex's `notify`); nothing reads their screens. `ws hooks install` adds its own entries and never changes yours, and `uninstall` removes only those. An agent started with `--agent … --brief` runs in the task's tmux session, so replies and stop are checked against the process that was started. Beyond `agent_max_running`, runs queue and start oldest first. Cost is read from Claude's transcript; when it cannot be priced it says "cost unknown". A cost cap marks a run or holds the queue; it never kills an agent.
+
+`ws inbox` ranks: agents waiting for you, agents that failed or hit a cap, your PRs with real failures or changes requested, reviews back or requested, finished agent work, what can be cleaned up, PRs that could not be checked, and stale servers. The app's **Inbox** page shows the same list, with a reply field for an agent that asked, and the menu-bar count is the number of items that need you.
+
 `done` deletes nothing: it prints the engine's own review for that folder and the `ws reap --folders --path … --yes` that would remove it. A repo can commit a `.wt.toml` (every key optional; absent means detected from lockfiles and `package.json`):
 
 ```toml

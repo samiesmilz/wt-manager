@@ -51,6 +51,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         drawStatusItem()
         floating?.sync()
         openWindow()
+        startTestAffordances()
+    }
+
+    /// For checking a scratch copy from a shell, where a menu-bar app's
+    /// window cannot be screenshotted or clicked: `WS_APP_PAGE=inbox` opens
+    /// on that page, and `WS_APP_SNAPSHOT=/path.png` writes the window's own
+    /// drawing there every two seconds (no screen-recording permission needed).
+    /// Both are off unless set.
+    private func startTestAffordances() {
+        let env = ProcessInfo.processInfo.environment
+        switch env["WS_APP_PAGE"] {
+        case "inbox"?: store.page = .inbox
+        case "running"?: store.page = .running
+        case "kept"?: store.page = .kept
+        case "mascots"?: store.page = .mascots
+        default: break
+        }
+        guard let path = env["WS_APP_SNAPSHOT"], !path.isEmpty else { return }
+        let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let view = self?.window?.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: path), options: .atomic)
+            }
+        }
+        t.tolerance = 0.2
     }
 
     nonisolated func userNotificationCenter(
@@ -150,8 +178,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func drawStatusItem() {
         guard let button = statusItem.button else { return }
-        // Only what needs you: unsaved work. Safe folders never raise it.
-        let n = store.folderRows.filter { $0.folder?.verdict == "unsaved" }.count
+        // Only what needs you: the inbox's top five ranks (agents waiting,
+        // failures, broken PRs, reviews, finished work). Before the first
+        // inbox arrives, or beside an engine without one, unsaved work as before.
+        let n = store.inboxLoaded ? store.inbox.needsYou
+            : store.folderRows.filter { $0.folder?.verdict == "unsaved" }.count
         let wag = Pulse.shared.wag, blinking = Pulse.shared.blinking
         let key = "\(store.face?.gauge ?? -1)/\(blinking ? "shut" : store.face?.eyes ?? "")"
             + "/\(wag)/\(store.skin)/\(store.figure)/\(store.face?.tint ?? "")/\(store.face?.mood ?? "working")/\(n)"

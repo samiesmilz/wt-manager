@@ -729,7 +729,7 @@ def pick_repo(name: Optional[str], cfg: dict) -> str:
 
 def make_plan(intent: str, gitdir: str, cfg: dict, *, kind: Optional[str] = None,
               serve: bool = False, install: bool = True, agent: Optional[str] = None,
-              fetch: bool = True, view: Callable[..., Optional[dict]] = None) -> Dict[str, Any]:
+              brief: Optional[str] = None, fetch: bool = True, view: Callable[..., Optional[dict]] = None) -> Dict[str, Any]:
     main = main_checkout(gitdir)
     repo = os.path.basename(main)
     remote = W.base_remote(gitdir)
@@ -766,7 +766,8 @@ def make_plan(intent: str, gitdir: str, cfg: dict, *, kind: Optional[str] = None
         "install_from": recipe["bootstrap_from"] if install else "skipped",
         "ports": list(recipe["ports"]), "ports_from": recipe["ports_from"],
         "dev": recipe["dev"], "dev_from": recipe["dev_from"],
-        "serve": serve, "agent": agent, "rebuildable": recipe["rebuildable"],
+        "serve": serve, "agent": agent, "brief": (brief or "").strip() or None,
+        "rebuildable": recipe["rebuildable"],
         "recipe_file": recipe["from_file"],
         "tmux": bool(wstmux.binary()), "tmux_socket": wstmux.socket_name(),
     }
@@ -813,8 +814,11 @@ def render_plan(plan: Dict[str, Any], out=None) -> None:
     then = []
     if plan["serve"]:
         then.append(plan["dev"] + ("" if "PORT" in plan["dev"] else " with $PORT set"))
-    if plan["agent"]:
-        then.append(f"{plan['agent']} recorded (agents launch from M5)")
+    if plan["agent"] and plan.get("brief"):
+        then.append(f"start {plan['agent']} in an `agent` window with the brief "
+                    f"(or queue it if every agent slot is busy)")
+    elif plan["agent"]:
+        then.append(f"{plan['agent']} recorded; no --brief, so nothing is launched")
     if then:
         w("Then", ", and ".join(then))
     elif plan["dev"]:
@@ -1025,7 +1029,10 @@ def cmd_new(args, cfg: dict) -> int:
     p = parse_intent(args.intent)
     gitdir = pick_repo(repo_arg or p.get("repo"), cfg)
     plan = make_plan(args.intent, gitdir, cfg, kind=args.kind, serve=args.serve,
-                     install=not args.no_install, agent=args.agent)
+                     install=not args.no_install, agent=args.agent,
+                     brief=getattr(args, "brief", None))
+    if plan.get("brief") and not plan["agent"]:
+        raise TaskError("--brief needs --agent claude|codex")
     if not as_json:
         render_plan(plan)
     if args.dry_run:
@@ -1135,6 +1142,28 @@ def _do_new(plan: Dict[str, Any], store: wsdaemon.Store, as_json: bool) -> int:
                 if not as_json:
                     print(f"{C.red}{srv['error']}{C.off}")
     store.update_task(tid, state=state)
+    if plan["agent"] and plan.get("brief") and state == "active":
+        import wsagent
+        try:
+            run = wsagent.start(store, store.task(tid), plan["agent"], plan["brief"])
+            ok = run["state"] != "failed"
+            step("agent", ok, run=run["id"], state=run["state"],
+                 **({"error": run.get("message")} if not ok else {}))
+            if not as_json:
+                if run["state"] == "queued":
+                    print(f"  {C.yellow}…{C.off} {plan['agent']} queued ({run['id']}): every "
+                          f"agent slot is busy or today's cost cap is reached")
+                elif ok:
+                    print(f"  {C.green}✓{C.off} {plan['agent']} started in {run.get('tmux_session')}"
+                          f":{run.get('window')} {C.dim}· ws agent reply {tid} \"...\"{C.off}")
+                else:
+                    print(f"{C.red}{plan['agent']} failed: {run.get('message')}{C.off}")
+        except wsagent.AgentError as e:
+            step("agent", False, error=str(e))
+            if not as_json:
+                print(f"{C.red}{e}{C.off}")
+    elif plan["agent"] and plan.get("brief"):
+        step("agent", False, error=f"not started: the task is {state}")
     result["state"] = state
     result["port"] = port
     if as_json:
@@ -1308,6 +1337,13 @@ def cmd_done(args) -> int:
     try:
         t = find_task(store, args.task)
         stopped = stop_server(t)
+        # Runs still waiting for a slot would start in a finished task.
+        for r in store.agents(include_ended=False):
+            if r.get("task_id") == t["id"] and r["state"] == "queued":
+                store.update_agent(r["id"], only_from=("queued",), state="stopped",
+                                   ended_at=time.time())
+                store.record("agent.stopped", {"run": r["id"], "was": "queued", "by": "done"},
+                             t["id"])
         released = store.release_ports(t["id"])
         store.update_task(t["id"], state="done", server_pid=None, port=None)
         # A server that would not stop keeps its session: ending the session
