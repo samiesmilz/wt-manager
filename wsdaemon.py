@@ -1,4 +1,4 @@
-"""work-station daemon: the task store, the event stream, and a socket to reach them.
+"""work-state daemon: the task store, the event stream, and a socket to reach them.
 
 The CLI and the app have always been complete on their own: each run of
 `wtmanager.py` reads git, decides every verdict and exits. That stays true.
@@ -47,7 +47,7 @@ PROTOCOL = 1
 def data_dir() -> Path:
     """`~/.local/share/wt-manager`, beside `kept/`.
 
-    The old name on purpose: the rename to work-station changed what people type,
+    The old name on purpose: the rename to work-state changed what people type,
     never where their data is.
     """
     base = os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
@@ -198,8 +198,8 @@ class Store:
         with self._lock:
             have = self._version()
             if have > len(MIGRATIONS):
-                raise RuntimeError(f"{self.path} is schema v{have}; this work-station "
-                                   f"knows up to v{len(MIGRATIONS)}. Update work-station.")
+                raise RuntimeError(f"{self.path} is schema v{have}; this work-state "
+                                   f"knows up to v{len(MIGRATIONS)}. Update work-state.")
             for v in range(have + 1, len(MIGRATIONS) + 1):
                 self._db.execute("BEGIN IMMEDIATE")
                 try:

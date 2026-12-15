@@ -84,7 +84,7 @@ final class Engine {
             return .failure(Err("wtmanager.py not found in the bundle"))
         }
         guard let python = pythonURL else {
-            return .failure(Err("Python 3 is required. Install it and reopen work-station."))
+            return .failure(Err("Python 3 is required. Install it and reopen work-state."))
         }
         var args = [script.path, "--progress", "agent"]
         if !measureDisk {
@@ -134,7 +134,7 @@ final class Engine {
                 return
             }
             guard let python = self.pythonURL else {
-                DispatchQueue.main.async { completion(.failure(Err("Python 3 is required. Install it and reopen work-station."))) }
+                DispatchQueue.main.async { completion(.failure(Err("Python 3 is required. Install it and reopen work-state."))) }
                 return
             }
             let task = Process()
@@ -312,7 +312,7 @@ final class DaemonFeed {
                 Thread.sleep(forTimeInterval: Self.retry)
             }
         }
-        t.name = "work-station daemon feed"
+        t.name = "work-state daemon feed"
         t.qualityOfService = .utility
         thread = t
         t.start()
@@ -354,7 +354,7 @@ final class DaemonFeed {
                 }
                 if let payload {
                     do { onEnvelope(try decoder.decode(Envelope.self, from: payload)) }
-                    catch { NSLog("work-station: daemon sent an envelope this app cannot read: \(error)") }
+                    catch { NSLog("work-state: daemon sent an envelope this app cannot read: \(error)") }
                 }
             }
         }

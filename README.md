@@ -1,6 +1,6 @@
 <div align="center">
 
-# work-station
+# work-state
 
 *Formerly wt-manager. The CLI is `ws`; `wt-manager` still works as an alias, and settings, caches and kept files stay where they were.*
 
@@ -10,13 +10,13 @@ A native macOS menu-bar companion for developers working across Git branches, pr
 
 [Install](#install) · [How it works](#your-first-five-minutes) · [Safety](#cleanup-with-a-review-first) · [CLI](#the-same-tool-in-your-terminal)
 
-![work-station overview with example projects](docs/images/overview.png)
+![work-state overview with example projects](docs/images/overview.png)
 
 </div>
 
 A Git worktree is another checkout of a repository, with its own files and branch. It makes parallel work easy. It also makes it easy to forget a finished branch, leave a dependency folder behind, or lose track of work that exists only on your laptop.
 
-work-station answers three questions:
+work-state answers three questions:
 
 - **What needs me?** See active work, review requests, failing checks, forgotten branches, and finished checkouts.
 - **Where did my space go?** Measure checkout sizes, find rebuildable output, and watch disk usage change between full scans.
@@ -29,7 +29,7 @@ No hosted account. No subscription. A Python standard-library engine, a native S
 ### Download the app — Apple Silicon
 
 1. Download `wt-manager-macos-arm64.zip` from the [latest release](https://github.com/samiesmilz/wt-manager/releases/latest).
-2. Unzip it and move **work-station.app** into **Applications**.
+2. Unzip it and move **work-state.app** into **Applications**.
 3. Open the app. Choose the folders containing your repositories.
 
 You need **macOS 13 or later**, **Git**, and **Python 3.9 or later**. The app looks for Python in the standard Apple and Homebrew locations. It does not bundle a Python runtime. GitHub pull-request enrichment is optional and requires the [GitHub CLI](https://cli.github.com/) signed into accounts that can read your repositories.
@@ -60,7 +60,7 @@ The app and CLI share the engine inside the installed bundle, so they use the sa
 
 ## Your first five minutes
 
-1. **Choose watched folders.** Select a parent such as `~/dev`. work-station searches up to three directory levels deep for repositories.
+1. **Choose watched folders.** Select a parent such as `~/dev`. work-state searches up to three directory levels deep for repositories.
 2. **Read the Folders page.** Every worktree folder, its size, and one verdict: safe to delete, in progress, unsaved work, or kept. The header says how much you could free. The first full scan can take a few minutes; counts appear first and disk measurement runs behind them.
 3. **Pick a cleanup.** **Clean caches** removes rebuildable output in every checkout, main ones included. **Delete N safe** removes every folder that loses nothing. Each row has its own **clean** link and delete button.
 4. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
@@ -72,7 +72,7 @@ Folders answers what can go. It replaced the old status lists (All worktrees, Ne
 
 ## Cleanup with a review first
 
-work-station has two different actions:
+work-state has two different actions:
 
 | Action | What changes | What stays |
 |---|---|---|
@@ -94,7 +94,7 @@ A successful cleanup in the app triggers a short burst of pixel sparks, and the 
 
 ## Merge messages
 
-After work-station has observed a PR open, a later verified merge produces a mascot speech message. It appears in the window, or beside the floating companion when the window is closed. **Review checkout** opens the engine's safety preview; merging a PR never automatically deletes files. New local commits, protected files, locked worktrees and unreadable folders can still prevent removal. Occupied disk space is labelled separately from safely reclaimable space.
+After work-state has observed a PR open, a later verified merge produces a mascot speech message. It appears in the window, or beside the floating companion when the window is closed. **Review checkout** opens the engine's safety preview; merging a PR never automatically deletes files. New local commits, protected files, locked worktrees and unreadable folders can still prevent removal. Occupied disk space is labelled separately from safely reclaimable space.
 
 The first scan quietly establishes a baseline. Messages and dismissals persist locally, partial scans preserve known state, and duplicate checkouts do not duplicate alerts. Turn them off using **Mascots → Tell me when a pull request merges**. PR reads use your existing `gh` session and short local caches; detection follows periodic refreshes, rather than real-time GitHub push events.
 
@@ -103,7 +103,7 @@ The first scan quietly establishes a baseline. Messages and dismissals persist l
 
 Detailed companions have **32×32 drawings**, shown at **64×64pt** on the desktop. The menu bar shows the same character: each 22px icon is computed from the desktop drawing, so the two cannot differ. Wity and Nipper are already 22px wide and are used as they are.
 
-You can also let the floating companion take slow, short screen strolls from **Mascots → Let it wander now and then**. This is off by default. Moving companions use separate side profiles, facing their direction of travel, then turn back to their front portraits when resting. Their gaits suit their shapes: the rabbit hops with a planted back foot, the crab scuttles, Bork trots on diagonal pairs, Chomp stomps on thick legs with its head landing a beat late, and the little machines lift each foot ahead before landing. Mallow rolls. Walking keeps each character’s portrait scale and foot baseline, with a brief blend when turning into or out of its profile. Coco stays rooted: a gust sways its fronds and trunk while its base and sand never move. The companion pauses between mostly horizontal walks, then returns to the position you chose at the same gentle pace. Clicking or dragging stops it at once. The first stroll starts a few seconds after enabling wandering, whether the work-station window is open or closed. Wandering pauses during cleanup and while macOS Reduce Motion is enabled. Unread PR messages stay still and readable without stopping the mascot. The body advances with each alternating walking pose and hides its status arrow while walking. The pose clock runs only during travel.
+You can also let the floating companion take slow, short screen strolls from **Mascots → Let it wander now and then**. This is off by default. Moving companions use separate side profiles, facing their direction of travel, then turn back to their front portraits when resting. Their gaits suit their shapes: the rabbit hops with a planted back foot, the crab scuttles, Bork trots on diagonal pairs, Chomp stomps on thick legs with its head landing a beat late, and the little machines lift each foot ahead before landing. Mallow rolls. Walking keeps each character’s portrait scale and foot baseline, with a brief blend when turning into or out of its profile. Coco stays rooted: a gust sways its fronds and trunk while its base and sand never move. The companion pauses between mostly horizontal walks, then returns to the position you chose at the same gentle pace. Clicking or dragging stops it at once. The first stroll starts a few seconds after enabling wandering, whether the work-state window is open or closed. Wandering pauses during cleanup and while macOS Reduce Motion is enabled. Unread PR messages stay still and readable without stopping the mascot. The body advances with each alternating walking pose and hides its status arrow while walking. The pose clock runs only during travel.
 
 ![Side-profile walking poses: Wity, Nipper, Byte, Cooper, Pip, Flurry, Mallow, Bop, Bork and Chomp](docs/images/walking.gif)
 
@@ -125,7 +125,7 @@ You can also let the floating companion take slow, short screen strolls from **M
 
 ### The disk balloon
 
-The floating character holds a balloon showing **how much work-station could free**: the whole of every folder that is safe to delete, plus the rebuildable caches (`node_modules`, `.build` and the like) inside everything else. Main checkouts and blocked removals count only their caches, because cleaning up cannot remove them.
+The floating character holds a balloon showing **how much work-state could free**: the whole of every folder that is safe to delete, plus the rebuildable caches (`node_modules`, `.build` and the like) inside everything else. Main checkouts and blocked removals count only their caches, because cleaning up cannot remove them.
 
 - **Colour** is green below 5 GB, yellow to 20 GB, and orange above. When the disk is more than 90% full, it steps up one colour. A colour only falls back once the figure is half a gigabyte below the boundary, so it does not flicker.
 - **Size** grows in three steps with the amount; urgency changes the colour, not the size.
@@ -149,7 +149,7 @@ Choose a character with **one click on its portrait beneath the window headline*
 
 **The menu-bar mascot stays clean, without the arrow/status badge; the attention count still appears beside it.** Full status badges remain on the window's mascot, and the menu-bar tooltip explains current status. The floating character carries the disk balloon instead.
 
-**Click the desktop or menu-bar mascot to open work-station immediately.** Right-click either mascot for less frequent actions, including Quit. The compact floating desktop mascot is shown by default. Drag it anywhere without opening the window; its position survives restarting the app. Right-click the large header mascot for coat, update and Quit actions. Hide/show the desktop companion using **Mascots → Show it on the desktop** or its right-click menu. **Reset mascot position** brings it back if needed. It stays available when you close the main window and follows your Mac's Spaces. Saved positions are recovered onto a connected display when the display layout changes.
+**Click the desktop or menu-bar mascot to open work-state immediately.** Right-click either mascot for less frequent actions, including Quit. The compact floating desktop mascot is shown by default. Drag it anywhere without opening the window; its position survives restarting the app. Right-click the large header mascot for coat, update and Quit actions. Hide/show the desktop companion using **Mascots → Show it on the desktop** or its right-click menu. **Reset mascot position** brings it back if needed. It stays available when you close the main window and follows your Mac's Spaces. Saved positions are recovered onto a connected display when the display layout changes.
 
 The menu-bar mascot also offers Open window, Refresh, Watched folders, updates, and Quit. Quit is unavailable while a destructive operation is running. Closing the window leaves the menu-bar companion running; quitting stops the app until you open it again or the next configured login launch.
 
@@ -157,7 +157,7 @@ The menu-bar mascot also offers Open window, Refresh, Watched folders, updates, 
 
 Automatic update checks are **off by default**. Enable **Appearance → Check updates automatically** to check this repository's latest stable GitHub release at launch and then no more than once a day after a successful check. An existing explicitly saved preference is retained. A new version appears in a dismissible banner with a link to the release and installation instructions. You can always check manually from either mascot menu or Appearance.
 
-Updates are **announced, not silently installed**. To update a downloaded app, quit work-station and replace it with the new download. For a source install, update your checkout and run `make install` again. Settings and local reward history survive replacement.
+Updates are **announced, not silently installed**. To update a downloaded app, quit work-state and replace it with the new download. For a source install, update your checkout and run `make install` again. Settings and local reward history survive replacement.
 
 Turn automatic checks off in **Appearance → Check updates automatically**. Checks contact GitHub's public release API without an authentication token or repository data. GitHub receives ordinary network metadata such as your IP address and the installed app version. Offline or failed checks are shown honestly when requested manually; they do not erase a previously discovered update.
 
@@ -193,7 +193,7 @@ For a source installation, the CLI is linked automatically. For a downloaded app
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-ln -sf /Applications/work-station.app/Contents/Resources/engine/wtmanager.py "$HOME/.local/bin/ws"
+ln -sf /Applications/work-state.app/Contents/Resources/engine/wtmanager.py "$HOME/.local/bin/ws"
 ```
 
 Add `~/.local/bin` to your `PATH`, then:
@@ -241,7 +241,7 @@ ws task sh search-fuzzy -- pnpm test                # a command in a new window 
 ws task done guest-checkout-keeps-the-address       # stop its server, free its port, end its session, show the delete review
 ```
 
-Each task's shell and dev server live in a tmux session (`ws-<task>`) on a tmux server of their own, `tmux -L work-station`, never the one your own `tmux` uses. Quitting the app or restarting the daemon leaves them running; attach from any terminal or over SSH. `done` keeps a session that is still running something other than a shell prompt and says which window (`--kill-session` ends it anyway). Without tmux (`brew install tmux`) a task still starts, without a session, and `--serve` is refused rather than run unmanaged. In the app, a task's card on the Running page has **Open terminal** (in the terminal chosen in Settings; apps other than Terminal fall back to Terminal, and say so) and **Logs**.
+Each task's shell and dev server live in a tmux session (`ws-<task>`) on a tmux server of their own, `tmux -L work-state`, never the one your own `tmux` uses. Quitting the app or restarting the daemon leaves them running; attach from any terminal or over SSH. `done` keeps a session that is still running something other than a shell prompt and says which window (`--kill-session` ends it anyway). Without tmux (`brew install tmux`) a task still starts, without a session, and `--serve` is refused rather than run unmanaged. In the app, a task's card on the Running page has **Open terminal** (in the terminal chosen in Settings; apps other than Terminal fall back to Terminal, and say so) and **Logs**.
 
 `done` deletes nothing: it prints the engine's own review for that folder and the `ws reap --folders --path … --yes` that would remove it. A repo can commit a `.wt.toml` (every key optional; absent means detected from lockfiles and `package.json`):
 
@@ -270,7 +270,7 @@ ws config --clear-cache
 
 ## What is read, stored, and sent
 
-- **Git repositories:** local refs, status, worktree metadata, and directory sizes. work-station performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
+- **Git repositories:** local refs, status, worktree metadata, and directory sizes. work-state performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
 - **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works.
 - **Update checks:** the public release endpoint for this project. No scanned paths, branch names, disk measurements, reward data, or PR data are included in update requests.
 - **Running processes:** the Running page reads which of your processes are listening on a TCP port, their working directories, start times and parent processes, with `lsof` and `ps`. It reads the *names* of env files (`.env`, `.env.local`, `.env.development*`) to say whether they are present, and never opens one. Nothing is signalled until you confirm a Stop.

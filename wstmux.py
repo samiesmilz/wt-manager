@@ -1,7 +1,7 @@
 """The task supervisor's process host: tmux, on a socket of its own.
 
 Every task gets one tmux session, `ws-<task id>`, on the tmux server named
-`work-station` (`tmux -L work-station`), never the server a person's own
+`work-state` (`tmux -L work-state`), never the server a person's own
 `tmux` talks to. A tmux server outlives whoever started it, so quitting the
 app, restarting the daemon or closing a terminal leaves every shell and dev
 server a task runs exactly where it was; any terminal (or SSH) can attach.
@@ -24,7 +24,7 @@ import subprocess
 from typing import Any, Dict, List, Optional, Sequence
 
 # The one place the tmux server name is written; everything else reads this.
-SOCKET = "work-station"
+SOCKET = "work-state"
 PREFIX = "ws-"
 NOT_FOUND = "tmux not found — `brew install tmux`"
 # Where a launchd agent or an app finds Homebrew's tmux: they start with
