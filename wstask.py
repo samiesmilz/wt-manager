@@ -2,7 +2,9 @@
 
     ws task new <issue#|PR#|branch|"title"> [--serve] [--no-install] [--dry-run]
     ws task ls
-    ws task done <task>
+    ws task done <task> [--kill-session]
+    ws task attach <task> [window]     ws task open <task> [--terminal BUNDLE]
+    ws task logs <task> [-f] [-n N]    ws task sh <task> -- <command...>
 
 `new` turns what you meant ("#388", a PR, a branch, a sentence) into a branch
 and a worktree where the repo's worktrees already live, links the env files
@@ -11,8 +13,17 @@ repo's install step, leases a port nobody holds and nothing listens on, and
 optionally starts the dev server on it. Every step is shown as a plan before
 any of it happens, and recorded in the store as a task with a timeline.
 
+Every task gets a tmux session, `ws-<task>`, on a tmux server of its own
+(`tmux -L work-station`, see `wstmux.py`), started in its worktree with a
+`shell` window; `--serve` runs the dev server in a `server` window there, its
+output piped to the task's log. tmux outlives whoever started it, so quitting
+the app or restarting the daemon never ends a task's work. `attach` joins the
+session in this terminal, `open` in a new window of your terminal app, `sh`
+runs a command in a new window, `logs` reads the server's output.
+
 `done` stops the task's server (by the identity it was started with), gives
-its port back, and then *shows* the engine's ordinary delete review for the
+its port back, ends its tmux session (unless a window is still running
+something), and then *shows* the engine's ordinary delete review for the
 folder. It never deletes anything itself.
 
 Per-repo recipes live in a committed `.wt.toml`; every key is optional and an
@@ -50,6 +61,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import wsdaemon
+import wstmux
 
 try:                                    # Python 3.11+
     import tomllib as _tomllib          # type: ignore
@@ -738,6 +750,8 @@ def make_plan(intent: str, gitdir: str, cfg: dict, *, kind: Optional[str] = None
     name = slug(src["branch"].split("/", 1)[-1]) if src["branch"] else \
         (f"review-{src['number']}" if src.get("number") else slug(src["title"]))
     home = worktree_home(gitdir, main)
+    if serve and not wstmux.binary():
+        raise TaskError(f"--serve runs the server in the task's tmux session: {wstmux.NOT_FOUND}")
     if serve and not recipe["dev"]:
         raise TaskError("--serve needs a dev command: add `dev = \"...\"` to .wt.toml "
                         "(no package.json dev script to detect)")
@@ -754,6 +768,7 @@ def make_plan(intent: str, gitdir: str, cfg: dict, *, kind: Optional[str] = None
         "dev": recipe["dev"], "dev_from": recipe["dev_from"],
         "serve": serve, "agent": agent, "rebuildable": recipe["rebuildable"],
         "recipe_file": recipe["from_file"],
+        "tmux": bool(wstmux.binary()), "tmux_socket": wstmux.socket_name(),
     }
 
 
@@ -787,6 +802,12 @@ def render_plan(plan: Dict[str, Any], out=None) -> None:
         w("Install", " && ".join(plan["install"]) + f" {C.dim}({plan['install_from']}){C.off}")
     else:
         w("Install", f"{C.dim}{'skipped (--no-install)' if plan['install_from'] == 'skipped' else 'nothing detected'}{C.off}")
+    if plan.get("tmux"):
+        sock = plan.get("tmux_socket") or wstmux.SOCKET
+        w("Session", f"{wstmux.session_name(plan['name'])} {C.dim}(tmux -L {sock}; "
+                     f"outlives this terminal and the app){C.off}")
+    else:
+        w("Session", f"{C.yellow}none: {wstmux.NOT_FOUND}{C.off}")
     lo, hi = plan["ports"]
     w("Port", f"one of {lo}-{hi}, yours until the task ends {C.dim}({plan['ports_from']}){C.off}")
     then = []
@@ -859,32 +880,123 @@ def run_install(cmds: List[str], cwd: str, env: Dict[str, str], log: Path,
     return True, ""
 
 
-def start_server(cmd: str, cwd: str, env: Dict[str, str], log: Path) -> Dict[str, Any]:
-    """The dev command, detached into its own session so it outlives this
-    process and `done` can end its whole group. Its identity -- pid, start
-    time, command -- is read back once the shell has become the command, the
-    same three things `ws ports`/`ws stop` check before they signal."""
-    fh = open(log, "a")
-    fh.write(f"\n$ {cmd}\n")
-    fh.flush()
-    proc = subprocess.Popen(["/bin/sh", "-c", f"exec {cmd}"], cwd=cwd, env=env,
-                            stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                            start_new_session=True)
-    fh.close()
-    deadline = time.time() + SERVER_SETTLE
-    p = None
-    while time.time() < deadline:
-        p = W.process_table([proc.pid]).get(proc.pid)
-        if proc.poll() is not None:
-            break
-        if p is not None and p.command not in W.SHELLS:
-            break
-        time.sleep(0.05)
-    if proc.poll() is not None:
-        return {"ok": False, "error": f"{cmd} exited {proc.returncode} at once; see {log}"}
+def start_server(cmd: str, cwd: str, env: Dict[str, str], log: Path,
+                 tmux: Optional[wstmux.Tmux] = None, session: str = "") -> Dict[str, Any]:
+    """The dev command, in the `server` window of the task's tmux session.
+
+    tmux execs `/bin/sh -c "exec <dev>"` directly as the window's process,
+    so the pane's pid becomes the dev server itself. Its identity -- pid,
+    start time, command -- is read back once the shell has become the
+    command: the same three things `ws ports`/`ws stop` check before they
+    signal. The pane is a session leader, so `done` can end its whole group.
+    Output goes to the pane (attach and see it) and, through `pipe-pane`,
+    to the task's log.
+    """
+    tmux = tmux or wstmux.Tmux()
+    with open(log, "a") as fh:
+        fh.write(f"\n$ {cmd}\n")
+    try:
+        tmux.new_window(session, "server", cwd, ["/bin/sh", "-c", f"exec {cmd}"],
+                        log=str(log), keep=True,
+                        vars={k: env[k] for k in ("PORT", "WS_TASK") if k in env})
+    except (wstmux.TmuxError, wstmux.TmuxMissing) as e:
+        return {"ok": False, "error": f"tmux: {e}"}
+    pid = tmux.pane_pid(session, "server")
+    if pid is None:
+        return {"ok": False, "error": f"{cmd} started but its window could not be read back"}
+    p = settle(pid)
     if p is None:
-        return {"ok": False, "error": f"{cmd} started but could not be read back"}
-    return {"ok": True, "pid": proc.pid, "started": p.started, "command": p.command}
+        win = next((w for w in ((tmux.snapshot() or {}).get(session) or {}).get("windows", [])
+                    if w["name"] == "server"), None)
+        code = win.get("exit_status") if win else None
+        return {"ok": False, "error": f"{cmd} exited{'' if code is None else f' {code}'} at once; "
+                                      f"see {log}"}
+    return {"ok": True, "pid": pid, "started": p.started, "command": p.command}
+
+
+def settle(pid: int, wait: float = SERVER_SETTLE, steady: float = 0.3) -> Any:
+    """The process `pid` once it has become its real command, or None if it
+    ended.
+
+    "Not a shell any more" is not enough: a launcher that execs again --
+    macOS's `/usr/bin/python3` becomes `Python`, version managers' shims
+    become `node` -- would be recorded under a name it no longer has, and
+    every later identity check would call the running server gone. So the
+    command must read the same for `steady` seconds.
+    """
+    deadline = time.time() + wait
+    last, since, p = None, 0.0, None
+    while True:
+        p = W.process_table([pid]).get(pid)
+        if not W.alive(p):
+            return None
+        now = time.time()
+        if p.command in W.SHELLS or p.command != last:
+            last, since = p.command, now
+        elif now - since >= steady:
+            return p
+        if now >= deadline:
+            return p
+        time.sleep(0.05)
+
+
+def start_session(store: wsdaemon.Store, t: dict, env: Dict[str, str],
+                  tmux: Optional[wstmux.Tmux] = None) -> Dict[str, Any]:
+    """The task's tmux session, with its `shell` window, in its worktree.
+
+    The row says `starting` before tmux is asked and `running` after, so the
+    daemon -- which marks a `running` task whose session it cannot see as
+    vanished -- never mistakes a session still being made for a lost one.
+    """
+    tmux = tmux or wstmux.Tmux()
+    name = wstmux.session_name(t["id"])
+    store.update_task(t["id"], session=name, session_socket=tmux.socket,
+                      session_state="starting", windows=[])
+    vars = {k: env[k] for k in ("PORT", "WS_TASK") if k in env}
+    try:
+        if not tmux.has(name):
+            tmux.new_session(name, t["worktree_path"], env, vars)
+    except (wstmux.TmuxError, wstmux.TmuxMissing) as e:
+        store.update_task(t["id"], session_state="")
+        store.record("session.failed", {"session": name, "error": str(e)}, t["id"])
+        return {"ok": False, "error": f"tmux: {e}"}
+    store.update_task(t["id"], session_state="running", windows=["shell"])
+    store.record("session.started", {"session": name, "socket": tmux.socket}, t["id"])
+    store.record("window.added", {"window": "shell"}, t["id"])
+    return {"ok": True, "session": name, "socket": tmux.socket}
+
+
+def task_tmux(t: dict) -> wstmux.Tmux:
+    """The tmux server the task's session was made on (recorded with it)."""
+    return wstmux.Tmux(socket=t.get("session_socket") or None)
+
+
+def ensure_session(store: wsdaemon.Store, t: dict) -> Tuple[wstmux.Tmux, str, bool]:
+    """The task's session, made again (a fresh `shell`) if it is gone.
+
+    Making a session never ends anything, so `attach`, `open` and `sh` do it
+    without asking; only `done` ends one. Returns (tmux, name, remade).
+    """
+    if t.get("state") == "done":
+        raise TaskError(f"{t['id']} is done; start a new task for more work there")
+    tmux = task_tmux(t)
+    if not tmux.available:
+        raise TaskError(wstmux.NOT_FOUND)
+    name = t.get("session") or wstmux.session_name(t["id"])
+    if tmux.has(name):
+        return tmux, name, False
+    if not t.get("worktree_path") or not os.path.isdir(t["worktree_path"]):
+        raise TaskError(f"{t['id']}'s folder {t.get('worktree_path')} is gone")
+    env = dict(wsdaemon.child_env(), WS_TASK=t["id"])
+    if t.get("port"):
+        env["PORT"] = str(t["port"])
+    if t.get("session_state") == "running":
+        store.mark_session(t["id"], "vanished", only_from="running")
+    r = start_session(store, dict(t, session=name), env, tmux)
+    if not r["ok"]:
+        raise TaskError(r["error"])
+    store.record("session.remade", {"session": name}, t["id"])
+    return tmux, name, True
 
 
 def wait_for_port(port: int, timeout: float) -> bool:
@@ -969,6 +1081,21 @@ def _do_new(plan: Dict[str, Any], store: wsdaemon.Store, as_json: bool) -> int:
     if port is not None:
         env["PORT"] = str(port)
 
+    # Before the install, so a failed one can be fixed from the session.
+    tmux = wstmux.Tmux(socket=plan.get("tmux_socket") or None)
+    session = ""
+    if tmux.available:
+        ses = start_session(store, task, env, tmux)
+        step("session", ses["ok"], **{k: v for k, v in ses.items() if k != "ok"})
+        if ses["ok"]:
+            session = ses["session"]
+            if not as_json:
+                print(f"  {C.green}✓{C.off} tmux session {session} {C.dim}· ws task attach {tid}{C.off}")
+        elif not as_json:
+            print(f"{C.red}{ses['error']}{C.off}")
+    elif not as_json:
+        print(f"  {C.dim}no tmux session: {wstmux.NOT_FOUND}{C.off}")
+
     state = "active"
     if plan["install"]:
         ok, why = run_install(plan["install"], plan["worktree"], env, log, quiet=as_json)
@@ -986,9 +1113,13 @@ def _do_new(plan: Dict[str, Any], store: wsdaemon.Store, as_json: bool) -> int:
     if plan["serve"] and state == "active":
         if port is None:
             step("serve", False, error="no port to serve on")
+        elif not session:
+            step("serve", False, error="no tmux session to serve in")
         else:
-            srv = start_server(plan["dev"], plan["worktree"], env, log)
+            srv = start_server(plan["dev"], plan["worktree"], env, log, tmux, session)
             if srv["ok"]:
+                store.update_task(tid, windows=["shell", "server"])
+                store.record("window.added", {"window": "server", "command": plan["dev"]}, tid)
                 store.update_task(tid, server_pid=srv["pid"], server_started=srv["started"],
                                   server_command=srv["command"])
                 store.record("server.started", {"pid": srv["pid"], "command": plan["dev"],
@@ -1073,14 +1204,39 @@ def stop_server(t: dict) -> Dict[str, Any]:
                       f"--command {p.command} --force` ends it"}
 
 
+def session_view(t: dict, snaps: Dict[str, Optional[dict]]) -> Dict[str, Any]:
+    """What tmux says about a task's session right now: alive, its windows.
+
+    `snaps` caches one snapshot per tmux socket, so `ls` asks each server once.
+    """
+    if not t.get("session"):
+        return {"alive": None, "windows": []}
+    sock = t.get("session_socket") or wstmux.SOCKET
+    if sock not in snaps:
+        try:
+            snaps[sock] = wstmux.Tmux(socket=sock).snapshot()
+        except wstmux.TmuxError:
+            snaps[sock] = None
+    snap = snaps[sock]
+    if snap is None:
+        return {"alive": None, "windows": []}
+    s = snap.get(t["session"])
+    return {"alive": s is not None, "windows": s["windows"] if s else [],
+            "attached": bool(s and s["attached"])}
+
+
 def cmd_ls(args) -> int:
     store = open_store()
     try:
         tasks = store.tasks(include_done=bool(getattr(args, "all", False)))
     finally:
         store.close()
+    snaps: Dict[str, Optional[dict]] = {}
     for t in tasks:
         t["server"] = server_state(t)
+        v = session_view(t, snaps) if t["state"] != "done" else {"alive": None, "windows": []}
+        t["session_alive"] = v["alive"]
+        t["session_windows"] = v["windows"]
     if getattr(args, "json", False):
         print(json.dumps(tasks, indent=2))
         return 0
@@ -1092,9 +1248,57 @@ def cmd_ls(args) -> int:
         port = f":{t['port']}" if t["port"] else ""
         srv = {"running": f"{C.green}serving{C.off}", "gone": f"{C.dim}server gone{C.off}"}.get(
             t["server"], "")
-        print(f"{C.bold}{t['id']:<24}{C.off} {t['state']:<10} {port:<6} {srv} "
+        if t["session_alive"]:
+            n = len(t["session_windows"])
+            ses = f"{C.green}session{C.off} {C.dim}{n} window{'s' if n != 1 else ''}{C.off}"
+        elif t["session_alive"] is False:
+            ses = f"{C.yellow}session gone{C.off}"
+        else:
+            ses = ""
+        print(f"{C.bold}{t['id']:<24}{C.off} {t['state']:<10} {port:<6} {srv} {ses} "
               f"{C.dim}{t['repo']} · {t['branch'] or 'detached'} · {t['worktree_path']}{C.off}")
     return 0
+
+
+def busy_windows(tmux: wstmux.Tmux, session: str) -> List[str]:
+    """Windows still running something other than a shell prompt.
+
+    A server `done` stopped by identity has a dead pane by now and is not
+    counted. One still alive -- restarted by hand, or not the process that
+    was recorded -- is, like a test run or an agent someone started in the
+    shell: work that killing the session would end without asking.
+    """
+    snap = tmux.snapshot() or {}
+    out = []
+    for w in (snap.get(session) or {}).get("windows", []):
+        if w["dead"]:
+            continue
+        if w["command"] and w["command"] not in W.SHELLS:
+            out.append(f"{w['name']} ({w['command']})")
+    return out
+
+
+def end_session(store: wsdaemon.Store, t: dict, force: bool) -> Dict[str, Any]:
+    if not t.get("session"):
+        return {"status": "none"}
+    tmux = task_tmux(t)
+    if not tmux.available:
+        return {"status": "unknown", "reason": wstmux.NOT_FOUND}
+    name = t["session"]
+    if not tmux.has(name):
+        store.update_task(t["id"], session_state="ended")
+        return {"status": "gone", "session": name}
+    busy = busy_windows(tmux, name)
+    if busy and not force:
+        return {"status": "kept", "session": name, "busy": busy,
+                "reason": f"still running in {', '.join(busy)}; `ws task attach {t['id']}` to "
+                          f"look, or `ws task done {t['id']} --kill-session` to end it anyway"}
+    # Written first: the daemon then reads `ended`, never `running`, for a
+    # session it no longer sees.
+    store.update_task(t["id"], session_state="ended")
+    ok = tmux.kill_session(name)
+    store.record("session.ended", {"session": name, "by": "done", "busy": busy}, t["id"])
+    return {"status": "ended" if ok else "gone", "session": name}
 
 
 def cmd_done(args) -> int:
@@ -1106,7 +1310,15 @@ def cmd_done(args) -> int:
         stopped = stop_server(t)
         released = store.release_ports(t["id"])
         store.update_task(t["id"], state="done", server_pid=None, port=None)
-        store.record("task.done", {"server": stopped, "released": released}, t["id"])
+        # A server that would not stop keeps its session: ending the session
+        # would hang it up anyway, around the identity check just made.
+        if stopped["status"] in ("stopped", "none", "gone"):
+            ses = end_session(store, t, bool(getattr(args, "kill_session", False)))
+        else:
+            ses = {"status": "kept", "session": t.get("session"),
+                   "reason": "its server is still running"}
+        store.record("task.done", {"server": stopped, "released": released,
+                                   "session": ses}, t["id"])
     finally:
         store.close()
 
@@ -1130,7 +1342,7 @@ def cmd_done(args) -> int:
 
     if as_json:
         print(json.dumps({"task": t["id"], "server": stopped, "released": released,
-                          "review": review,
+                          "session": ses, "review": review,
                           "remove_with": ["ws", "reap", "--folders", "--path", path, "--yes"]
                           if path and os.path.isdir(path) else None}, indent=2))
         return 0 if stopped["status"] in ("stopped", "none", "gone") else 1
@@ -1142,6 +1354,10 @@ def cmd_done(args) -> int:
     if released:
         print(f"released port{'s' if len(released) > 1 else ''} "
               + ", ".join(f":{p}" for p in released))
+    if ses["status"] == "ended":
+        print(f"ended tmux session {ses['session']}")
+    elif ses["status"] == "kept":
+        print(f"{C.yellow}kept tmux session {ses.get('session')}{C.off} {C.dim}{ses['reason']}{C.off}")
     print(f"{C.bold}{t['id']}{C.off} is done.")
     if review is not None:
         print(f"\n{C.bold}Delete review{C.off} {C.dim}(nothing has been deleted){C.off}")
@@ -1152,13 +1368,206 @@ def cmd_done(args) -> int:
     return 0 if s in ("stopped", "none", "gone") else 1
 
 
+def running_tasks() -> Dict[str, Dict[str, Any]]:
+    """Live tasks by worktree path, for the Running page: id, session, log.
+
+    Read-only, and never a migration: `ws ports` runs every few seconds from
+    the app, and opening the store the ordinary way would upgrade a `ws.db`
+    an older daemon still owns. A store that is absent or older than v3 has
+    no sessions to tell of, and says nothing.
+    """
+    path = wsdaemon.default_db_path()
+    if not path.exists():
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return {}
+    try:
+        v = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] or 0
+        if v < 3:
+            return {}
+        rows = db.execute("SELECT id, worktree_path, session, session_socket, session_state, "
+                          "log_path, port FROM tasks WHERE state != 'done'").fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        db.close()
+    snaps: Dict[str, Optional[dict]] = {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for tid, wt, session, sock, sstate, log, port in rows:
+        if not wt:
+            continue
+        t = {"id": tid, "session": session, "session_socket": sock}
+        v = session_view(t, snaps) if wstmux.binary() else {"alive": None, "windows": []}
+        out[os.path.realpath(wt)] = {
+            "id": tid, "session": session or "", "session_alive": v["alive"],
+            "windows": [w["name"] for w in v["windows"]],
+            "log_path": log or "", "port": port}
+    return out
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# attach / open / logs / sh
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _task(ref: str) -> Tuple[wsdaemon.Store, dict]:
+    store = open_store()
+    try:
+        return store, find_task(store, ref)
+    except BaseException:
+        store.close()
+        raise
+
+
+def cmd_attach(args) -> int:
+    store, t = _task(args.task)
+    try:
+        tmux, name, remade = ensure_session(store, t)
+    finally:
+        store.close()
+    window = getattr(args, "window", None)
+    if remade:
+        print(f"{W.C.dim}{name} was gone; started a fresh one{W.C.off}", file=sys.stderr)
+    argv = tmux.attach_argv(name, window)
+    if getattr(args, "print", False):
+        print(" ".join(always_quoted(a) for a in argv))
+        return 0
+    env = dict(os.environ)
+    env.pop("TMUX", None)      # from inside another tmux: nest, rather than refuse
+    os.execve(argv[0], argv, env)
+    return 0   # not reached
+
+
+TERMINAL = "com.apple.Terminal"
+_TERMINAL_NAMES = {"com.apple.Terminal": "Terminal", "com.googlecode.iterm2": "iTerm",
+                   "com.mitchellh.ghostty": "Ghostty", "dev.warp.Warp-Stable": "Warp",
+                   "net.kovidgoyal.kitty": "kitty", "org.alacritty": "Alacritty"}
+
+
+def always_quoted(arg: str) -> str:
+    """Single quotes around every word, even ones `shlex.quote` leaves bare.
+
+    The command runs in whatever shell the terminal starts, and zsh (the
+    macOS default) reads a bare `=ws-demo` as "the path of the command
+    ws-demo" -- `shlex.quote` thinks `=` is safe, because to sh it is.
+    """
+    return "'" + arg.replace("'", "'\\''") + "'"
+
+
+def open_script(command: str) -> str:
+    """AppleScript that runs `command` in a new Terminal window."""
+    q = command.replace("\\", "\\\\").replace('"', '\\"')
+    return f'tell application "Terminal"\n  do script "{q}"\n  activate\nend tell'
+
+
+def cmd_open(args) -> int:
+    """The session in a new window of your terminal app.
+
+    Terminal is told what to run through AppleScript. The others the app
+    offers (Warp, Ghostty, iTerm, kitty, Alacritty) are not driven here: no
+    dependency is added for them, so the session opens in Terminal and the
+    answer says so. `ws task attach` works in any of them by hand.
+    """
+    as_json = bool(getattr(args, "json", False))
+    want = getattr(args, "terminal", None) or os.environ.get("WS_TERMINAL") or TERMINAL
+    store, t = _task(args.task)
+    try:
+        tmux, name, remade = ensure_session(store, t)
+    finally:
+        store.close()
+    argv = tmux.attach_argv(name, getattr(args, "window", None))
+    command = "unset TMUX; " + " ".join(always_quoted(a) for a in argv)
+    note = ""
+    if want != TERMINAL:
+        note = (f"{_TERMINAL_NAMES.get(want, want)} cannot be told to run a command from here, "
+                f"so it opened in Terminal")
+    result = {"task": t["id"], "session": name, "terminal": TERMINAL, "asked": want,
+              "command": command, "note": note, "remade": remade}
+    if getattr(args, "print", False):
+        print(json.dumps(result, indent=2) if as_json else command)
+        return 0
+    p = subprocess.run(["osascript", "-e", open_script(command)], stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True)
+    result["ok"] = p.returncode == 0
+    if p.returncode != 0:
+        result["error"] = (p.stderr or "").strip()[-300:] or f"osascript exited {p.returncode}"
+    if as_json:
+        print(json.dumps(result, indent=2))
+    elif result["ok"]:
+        print(f"opened {name} in Terminal" + (f" {W.C.dim}({note}){W.C.off}" if note else ""))
+    else:
+        W.die(f"could not open Terminal: {result['error']}  (`ws task attach {t['id']}` "
+              f"works in any terminal)")
+    return 0 if result["ok"] else 1
+
+
+def cmd_logs(args) -> int:
+    store, t = _task(args.task)
+    store.close()
+    log = t.get("log_path")
+    if not log or not os.path.exists(log):
+        raise TaskError(f"{t['id']} has no log yet" + (f" ({log})" if log else ""))
+    n = max(int(getattr(args, "lines", None) or 100), 1)
+    if getattr(args, "follow", False):
+        os.execvp("tail", ["tail", "-n", str(n), "-F", log])
+    with open(log, "rb") as fh:
+        lines = fh.read().decode("utf-8", "replace").splitlines()
+    sys.stdout.write("\n".join(lines[-n:]) + ("\n" if lines else ""))
+    return 0
+
+
+def cmd_sh(args) -> int:
+    """A command in a new window of the task's session, left open when it
+    ends so its output can still be read (`ws task attach <task> <window>`)."""
+    cmd = list(getattr(args, "command", None) or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise TaskError("nothing to run: ws task sh <task> -- <command>")
+    as_json = bool(getattr(args, "json", False))
+    store, t = _task(args.task)
+    try:
+        tmux, name, _ = ensure_session(store, t)
+        t = store.task(t["id"]) or t
+        text = cmd[0] if len(cmd) == 1 else " ".join(shlex.quote(c) for c in cmd)
+        have = {w["name"] for w in ((tmux.snapshot() or {}).get(name) or {}).get("windows", [])}
+        base = wstmux.window_name(cmd[0] if len(cmd) > 1 else text)
+        win, n = base, 1
+        while win in have:
+            n += 1
+            win = f"{base}-{n}"
+        try:
+            tmux.new_window(name, win, t["worktree_path"], ["/bin/sh", "-c", text], keep=True)
+        except wstmux.TmuxError as e:
+            raise TaskError(f"tmux: {e}")
+        store.update_task(t["id"], windows=list(t.get("windows") or []) + [win])
+        store.record("window.added", {"window": win, "command": text}, t["id"])
+    finally:
+        store.close()
+    if as_json:
+        print(json.dumps({"task": t["id"], "session": name, "window": win, "command": text}))
+    else:
+        print(f"{text} running in {name}:{win}  {W.C.dim}· ws task attach {t['id']} {win}{W.C.off}")
+    return 0
+
+
 def run(args, cfg: dict) -> int:
     try:
         if args.task_cmd == "new":
             return cmd_new(args, cfg)
         if args.task_cmd == "done":
             return cmd_done(args)
+        if args.task_cmd == "attach":
+            return cmd_attach(args)
+        if args.task_cmd == "open":
+            return cmd_open(args)
+        if args.task_cmd == "logs":
+            return cmd_logs(args)
+        if args.task_cmd == "sh":
+            return cmd_sh(args)
         return cmd_ls(args)
-    except TaskError as e:
+    except (TaskError, wstmux.TmuxMissing) as e:
         W.die(str(e))
         return 2

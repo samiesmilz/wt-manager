@@ -5219,6 +5219,33 @@ def running(cfg: dict, here: bool = False) -> dict:
                 "env": env_presence(wt["path"], main), "servers": []}
             g["behind"], g["base"] = behind_base(wt, repo, cfg)
         g["servers"].append(row)
+    # Tasks (M4): a worktree with a task says so, and one whose tmux session
+    # is alive is shown even with nothing listening -- its shell and windows
+    # are running, and "Open terminal" is how to reach them.
+    try:
+        import wstask
+        wstask.bind(sys.modules[__name__])
+        tasks = wstask.running_tasks()
+    except Exception:
+        tasks = {}
+    by_real = {os.path.realpath(p): p for p in groups}
+    for real, task in tasks.items():
+        if real in by_real:
+            groups[by_real[real]]["task"] = task
+            continue
+        if not task.get("session_alive"):
+            continue
+        wt = worktree_of(real)
+        if not wt or (known is not None and wt["gitdir"].lower() not in known):
+            continue
+        main = main_of(wt)
+        repo = os.path.basename(os.path.dirname(wt["gitdir"])) \
+            if os.path.basename(wt["gitdir"]) == ".git" else os.path.basename(wt["gitdir"])
+        g = groups[wt["path"]] = {
+            "path": wt["path"], "name": os.path.basename(wt["path"]), "repo": repo,
+            "branch": wt["branch"], "primary": wt["primary"],
+            "env": env_presence(wt["path"], main), "servers": [], "task": task}
+        g["behind"], g["base"] = behind_base(wt, repo, cfg)
     for g in groups.values():
         g["servers"].sort(key=lambda r: r["ports"][0])
     other.sort(key=lambda r: r["ports"][0])
@@ -5239,6 +5266,10 @@ def cmd_ports(args, cfg: dict) -> int:
         return 0
     for g in report["worktrees"]:
         print(f"{C.bold}{g['repo']}/{g['name']}{C.off} {C.dim}{g['branch'] or 'detached'}{C.off}")
+        t = g.get("task")
+        if t:
+            ses = ("session " + t["session"]) if t.get("session_alive") else "no session"
+            print(f"  {C.dim}task {t['id']} · {ses} · ws task attach {t['id']}{C.off}")
         for s in g["servers"]:
             ports = " ".join(f":{p}" for p in s["ports"])
             print(f"  {ports:<12} {s['command']:<16} {C.dim}{s['folder'] or '.'}  pid {s['pid']}{C.off}")
@@ -5955,6 +5986,31 @@ def build_parser() -> argparse.ArgumentParser:
     td = tsub.add_parser("done", parents=[after],
                          help="stop its server, release its port, show the delete review")
     td.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    td.add_argument("--kill-session", action="store_true",
+                    help="end its tmux session even if a window is still running something")
+    ta = tsub.add_parser("attach", parents=[after], help="join the task's tmux session here")
+    ta.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    ta.add_argument("window", nargs="?", help="a window to land on (shell, server, ...)")
+    ta.add_argument("--print", action="store_true", help="print the tmux command instead")
+    to = tsub.add_parser("open", parents=[after],
+                         help="the task's session in a new window of your terminal app")
+    to.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    to.add_argument("window", nargs="?", help="a window to land on")
+    to.add_argument("--terminal", metavar="BUNDLE_ID",
+                    help="the terminal app the window is wanted in (default $WS_TERMINAL, "
+                         "else Terminal); only Terminal can be told what to run, others fall "
+                         "back to it and say so")
+    to.add_argument("--print", action="store_true", help="print what would run instead")
+    tl = tsub.add_parser("logs", parents=[after], help="the task's server output")
+    tl.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    tl.add_argument("-f", "--follow", action="store_true", help="keep reading as it grows")
+    tl.add_argument("-n", "--lines", type=int, default=100, metavar="N",
+                    help="how many lines from the end (default 100)")
+    tsh = tsub.add_parser("sh", parents=[after],
+                          help="run a command in a new window of the task's session")
+    tsh.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    tsh.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND",
+                     help="what to run, after --")
 
     dm = sub.add_parser("daemon", help="the optional background service the app can subscribe to")
     dm.add_argument("action", choices=["run", "status", "stop"],

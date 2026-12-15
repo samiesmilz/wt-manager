@@ -82,4 +82,39 @@ final class RunningTests: XCTestCase {
         XCTAssertEqual(refused.sentence, "Process 3 is now vim, started later.")
         XCTAssertTrue(try result(#"{"status":"gone"}"#).ended)
     }
+
+    // MARK: tasks (M4)
+
+    func testATaskWorktreeCarriesItsSessionAndOpenArguments() throws {
+        let json = #"""
+        {"worktrees":[{"path":"/w/demo","servers":[],
+          "task":{"id":"demo","session":"ws-demo","session_alive":true,"windows":["shell","server"],
+                  "log_path":"/d/logs/demo.log","port":3101}}]}
+        """#
+        let env = try JSONDecoder().decode(RunningEnvelope.self, from: Data(json.utf8))
+        let task = try XCTUnwrap(env.worktrees.first?.task)
+        XCTAssertEqual(task.label, "task demo · tmux ws-demo, 2 windows")
+        XCTAssertEqual(task.logPath, "/d/logs/demo.log")
+        XCTAssertEqual(task.openArguments(terminal: "com.apple.Terminal"),
+                       ["--json", "task", "open", "demo", "--terminal", "com.apple.Terminal"])
+        XCTAssertEqual(env.headline, "1 task session open, no servers")
+    }
+
+    func testAnEngineWithoutTasksOrWithAnUnreadableOneStillDecodes() throws {
+        let none = #"{"worktrees":[{"path":"/w/a","servers":[]}]}"#
+        XCTAssertNil(try JSONDecoder().decode(RunningEnvelope.self, from: Data(none.utf8)).worktrees.first?.task)
+        let odd = #"{"worktrees":[{"path":"/w/a","servers":[],"task":{"session":"ws-a"}}]}"#
+        let env = try JSONDecoder().decode(RunningEnvelope.self, from: Data(odd.utf8))
+        XCTAssertEqual(env.worktrees.count, 1)
+        XCTAssertNil(env.worktrees.first?.task, "a task without an id is dropped, the page is not")
+        let gone = #"{"id":"a","session":"ws-a","session_alive":false}"#
+        XCTAssertEqual(try JSONDecoder().decode(RunningTask.self, from: Data(gone.utf8)).label,
+                       "task a · its tmux session is gone")
+    }
+
+    func testTaskOpenResultDefaults() throws {
+        let r = try JSONDecoder().decode(TaskOpenResult.self, from: Data(#"{"ok":true}"#.utf8))
+        XCTAssertTrue(r.ok)
+        XCTAssertEqual(r.note, "")
+    }
 }

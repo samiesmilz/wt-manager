@@ -44,6 +44,20 @@ def reap(proc):
         proc.stdout.close()
 
 
+def kill_tmux_server(name):
+    tm = shutil.which("tmux") or "/opt/homebrew/bin/tmux"
+    if os.path.exists(tm):
+        subprocess.run([tm, "-L", name, "kill-server"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    # tmux leaves its socket file behind; a run of tests would leave dozens.
+    sock = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", name)
+    if name.startswith("ws-test-") and os.path.exists(sock):
+        try:
+            os.unlink(sock)
+        except OSError:
+            pass
+
+
 def free_port_pair():
     """Two adjacent ports nothing holds right now, outside the ephemeral range
     (49152+), where the OS hands ports to outgoing connections at any moment."""
@@ -62,12 +76,20 @@ class Scratch(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="ws-task-", dir="/tmp")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self._env = {k: os.environ.get(k) for k in
-                     ("XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "WS_SOCKET")}
+                     ("XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "WS_SOCKET",
+                      "WS_TMUX_SOCKET", "WS_TMUX")}
+        # A tmux server of this test's own: never `work-station`, never yours.
+        self.tmux_socket = f"ws-test-{os.getpid()}-{self.tmp.name[-8:]}"
         os.environ.update(XDG_DATA_HOME=str(self.tmp / "data"),
                           XDG_CACHE_HOME=str(self.tmp / "cache"),
                           XDG_CONFIG_HOME=str(self.tmp / "config"),
-                          WS_SOCKET=str(self.tmp / "ws.sock"))
+                          WS_SOCKET=str(self.tmp / "ws.sock"),
+                          WS_TMUX_SOCKET=self.tmux_socket)
+        os.environ.pop("WS_TMUX", None)
         self.addCleanup(self._restore)
+        # A tmux server outlives the test that started it: end it here, or
+        # every run leaks one.
+        self.addCleanup(kill_tmux_server, self.tmux_socket)
         W._base_cache.clear()
         W._repo_facts.clear()
         self.origin = self.tmp / "origin.git"

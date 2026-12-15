@@ -233,9 +233,15 @@ ws task new "Guest checkout keeps the address"     # a title: a new feat/ branch
 ws task new '#388'                                  # an issue: fix/388-…; a PR number: its head
 ws task new feat/search-fuzzy --serve               # an existing branch, server on $PORT
 ws task new acme/web#812 --dry-run                  # the plan only
-ws task ls                                          # tasks, their ports and servers
-ws task done guest-checkout-keeps-the-address       # stop its server, free its port, show the delete review
+ws task ls                                          # tasks, their ports, servers and sessions
+ws task attach search-fuzzy                         # join its tmux session here (server window: add `server`)
+ws task open search-fuzzy                           # the same, in a new Terminal window
+ws task logs search-fuzzy -f                        # the dev server's output
+ws task sh search-fuzzy -- pnpm test                # a command in a new window of the session
+ws task done guest-checkout-keeps-the-address       # stop its server, free its port, end its session, show the delete review
 ```
+
+Each task's shell and dev server live in a tmux session (`ws-<task>`) on a tmux server of their own, `tmux -L work-station`, never the one your own `tmux` uses. Quitting the app or restarting the daemon leaves them running; attach from any terminal or over SSH. `done` keeps a session that is still running something other than a shell prompt and says which window (`--kill-session` ends it anyway). Without tmux (`brew install tmux`) a task still starts, without a session, and `--serve` is refused rather than run unmanaged. In the app, a task's card on the Running page has **Open terminal** (in the terminal chosen in Settings; apps other than Terminal fall back to Terminal, and say so) and **Logs**.
 
 `done` deletes nothing: it prints the engine's own review for that folder and the `ws reap --folders --path … --yes` that would remove it. A repo can commit a `.wt.toml` (every key optional; absent means detected from lockfiles and `package.json`):
 
