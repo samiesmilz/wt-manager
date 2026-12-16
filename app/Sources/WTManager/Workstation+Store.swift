@@ -220,7 +220,6 @@ extension Store {
                     self.agentNote = "The engine's answer could not be read."; return
                 }
                 if plan.confirmable { self.confirmation = Confirmation(kind: .stopAgent(plan)) }
-                else if plan.status == "cancelled" { self.agentNote = "Queued run cancelled."; self.refreshWork() }
                 else { self.agentNote = "Not stopped: " + (plan.reason.isEmpty ? plan.status : plan.reason) }
             case .failure(let e): self.agentNote = Store.lastLine(e.localizedDescription)
             }
@@ -328,7 +327,7 @@ extension Store {
                 guard let self else { return }
                 self.agentBusy.remove(plan.run)
                 if case .success(let data) = result, let r = try? JSONDecoder().decode(AgentStopPlan.self, from: data) {
-                    self.agentNote = r.status == "stopped" ? "\(plan.tool) stopped." : "\(r.status): \(r.reason)"
+                    self.agentNote = plan.outcome(r)
                 } else if case .failure(let e) = result {
                     self.agentNote = Store.lastLine(e.localizedDescription)
                 }

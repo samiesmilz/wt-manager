@@ -641,6 +641,40 @@ class TaskReads(Scratch):
         self.assertIn("has no changes", T.task_diff(t, "nope.txt")["error"])
         self.assertEqual(run("git", "status", "--porcelain", cwd=wt), before)
 
+    def test_diff_reads_names_git_would_escape(self):
+        tid, wt = self._task()
+        (wt / "café.txt").write_text("one\n")
+        (wt / "old é.txt").write_text("".join(f"line {i}\n" for i in range(20)))
+        (wt / "a\tb.txt").write_text("tab\n")
+        (wt / "[id].js").write_text("page\n")
+        (wt / "i.js").write_text("other\n")
+        self.commit("Add odd names", cwd=wt)
+        run("git", "push", "-q", "origin", "HEAD:main", cwd=wt)
+        run("git", "fetch", "-q", "origin", cwd=wt)
+        run("git", "mv", "old é.txt", "new é.txt", cwd=wt)
+        for name in ("café.txt", "a\tb.txt", "[id].js", "i.js"):
+            with open(wt / name, "a") as fh:
+                fh.write(f"edit of {name[0]}\n")
+        (wt / "naïve.txt").write_text("new\n")
+        t = self.store.task(tid)
+        files = {f["path"]: f for f in T.task_diff(t)["files"]}
+        self.assertEqual(sorted(files), sorted(["café.txt", "a\tb.txt", "[id].js", "i.js",
+                                                "new é.txt", "naïve.txt"]))
+        self.assertEqual((files["café.txt"]["added"], files["café.txt"]["removed"]), (1, 0))
+        self.assertTrue(files["café.txt"]["uncommitted"])
+        self.assertTrue(files["a\tb.txt"]["uncommitted"])
+        moved = files["new é.txt"]
+        self.assertEqual((moved["status"], moved["from"], moved["added"], moved["binary"]),
+                         ("R", "old é.txt", 0, False))
+        patch = T.task_diff(t, "café.txt")["patch"]
+        self.assertIn("+edit of c", patch)
+        self.assertIn("a/café.txt", patch)
+        self.assertIn("+edit of a", T.task_diff(t, "a\tb.txt")["patch"])
+        self.assertIn("rename to", T.task_diff(t, "new é.txt")["patch"])
+        self.assertIn("+new", T.task_diff(t, "naïve.txt")["patch"])
+        # "[id].js" as a pattern would match i.js as well.
+        self.assertNotIn("i.js b/i.js", T.task_diff(t, "[id].js")["patch"])
+
     def test_diff_says_why_when_it_cannot_measure(self):
         tid, wt = self._task()
         t = dict(self.store.task(tid), base="no-such-branch")

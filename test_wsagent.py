@@ -463,6 +463,32 @@ class Launch(Scratch):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.store.agent(r2["id"])["state"], "stopped")
 
+    def test_stopping_a_queued_run_asks_first(self):
+        q = self.store.add_agent({"id": "q1", "tool": "claude", "state": "queued", "launched": 1,
+                                  "brief": "x", "queued_at": time.time()})
+        res = A.stop(self.store, q, yes=False)
+        self.assertEqual((res["status"], res["state"]), ("confirm", "queued"))
+        self.assertEqual(self.store.agent("q1")["state"], "queued")
+        cli = [sys.executable, os.path.join(HERE, "wtmanager.py"), "--color=never", "agent", "stop", "q1"]
+        p = subprocess.run(cli, cwd=self.main, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Would take claude off the queue", p.stdout)
+        self.assertEqual(self.store.agent("q1")["state"], "queued")
+        p = subprocess.run(cli + ["--yes", "--if-queued", "--json"], cwd=self.main,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(json.loads(p.stdout)["status"], "cancelled", p.stderr)
+        self.assertEqual(self.store.agent("q1")["state"], "stopped")
+
+    def test_a_queued_run_that_started_meanwhile_is_not_stopped(self):
+        r = A.start(self.store, self.task(), "claude", "go")
+        # The sheet said "queued"; by the click the agent was running.
+        self.assertEqual(A.stop(self.store, r, yes=True, if_queued=True)["status"], "refused")
+        # The same, with the row read just before it changed.
+        stale = dict(r, state="queued")
+        self.assertEqual(A.stop(self.store, stale, yes=True)["status"], "refused")
+        self.assertTrue(A.identity_ok(r)[0])
+        self.assertNotEqual(self.store.agent(r["id"])["state"], "stopped")
+
     def test_task_new_with_agent_and_brief_launches_through_the_cli(self):
         p = subprocess.run([sys.executable, os.path.join(HERE, "wtmanager.py"), "--color=never",
                             "task", "new", "demo cli", "--agent", "claude", "--brief",

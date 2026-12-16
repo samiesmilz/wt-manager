@@ -739,18 +739,28 @@ def uncommitted(path: Optional[str]) -> int:
     return len([l for l in out.splitlines() if l.strip()]) if rc == 0 else 0
 
 
-def stop(store: Any, r: dict, yes: bool) -> dict:
+def stop(store: Any, r: dict, yes: bool, if_queued: bool = False) -> dict:
     """End a run work-state started -- only after its identity still matches.
 
-    A queued run is simply cancelled. A live one is shown first (what it is,
-    what is uncommitted in its folder) and ended only with `yes`: an agent is
-    never stopped as a side effect.
+    Either kind is shown first and ended only with `yes`: a queued run as
+    itself, a live one with what is uncommitted in its folder. `if_queued` is
+    the answer to a preview that said "queued": should the run have started
+    since, it is refused, because nobody agreed to stop a working agent.
     """
     import signal
+    started = {"status": "refused", "run": r["id"],
+               "reason": "it left the queue meanwhile, so it was not stopped"}
     if r["state"] == "queued":
-        store.update_agent(r["id"], only_from=("queued",), state="stopped", ended_at=time.time())
+        if not yes:
+            return {"status": "confirm", "run": r["id"], "tool": r["tool"], "pid": None,
+                    "command": "", "window": "", "uncommitted": 0, "state": "queued"}
+        if not store.update_agent(r["id"], only_from=("queued",), state="stopped",
+                                  ended_at=time.time()):
+            return started
         store.record("agent.stopped", {"run": r["id"], "was": "queued"}, r.get("task_id"))
         return {"status": "cancelled", "run": r["id"]}
+    if if_queued:
+        return started
     if not r.get("launched"):
         return {"status": "refused", "run": r["id"],
                 "reason": "started outside work-state: observe-only, stop it where it runs"}
@@ -908,9 +918,12 @@ def run_cli(args, cfg: dict) -> int:
             return 0
         if cmd == "stop":
             r = find_run(store, args.run)
-            res = stop(store, r, bool(args.yes))
+            res = stop(store, r, bool(args.yes), bool(getattr(args, "if_queued", False)))
             if as_json:
                 print(json.dumps(res, indent=2))
+            elif res["status"] == "confirm" and res["state"] == "queued":
+                print(f"Would take {res['tool']} off the queue. It has not started.")
+                print(f"{C.dim}ws agent stop {args.run} --yes{C.off}")
             elif res["status"] == "confirm":
                 print(f"Would stop {res['tool']} ({res['command']}, pid {res['pid']}) in "
                       f"{res['window']}, {res['state']}.")

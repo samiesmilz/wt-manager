@@ -6039,6 +6039,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="stop an agent work-state started (shows what first; --yes does it)")
     a_sp.add_argument("run", metavar="TASK|RUN")
     a_sp.add_argument("--yes", action="store_true", help="actually stop it")
+    a_sp.add_argument("--if-queued", action="store_true",
+                      help="only if it is still queued: refuse once it has started")
     a_dr = asub.add_parser("drain", parents=[after], help="start queued runs that have a free slot")
     a_dr.add_argument("--quiet", action="store_true")
 

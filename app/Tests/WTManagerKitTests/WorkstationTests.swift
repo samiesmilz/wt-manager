@@ -280,6 +280,22 @@ final class WorkstationTests: XCTestCase {
         let refused = try decode(AgentStopPlan.self, #"{"run":"x","status":"refused","reason":"observe-only"}"#)
         XCTAssertFalse(refused.confirmable)
         XCTAssertFalse(try decode(AgentStopPlan.self, "{}").confirmable)
+        XCTAssertEqual(plan.outcome(refused), "Not stopped: observe-only")
+    }
+
+    func testStoppingAQueuedAgentIsConfirmedAsAQueueRemoval() throws {
+        let plan = try decode(AgentStopPlan.self, """
+        {"run":"q1","tool":"claude","pid":null,"command":"","window":"","uncommitted":0,
+         "state":"queued","status":"confirm"}
+        """)
+        XCTAssertTrue(plan.confirmable)
+        XCTAssertEqual(plan.title, "Take claude off the queue?")
+        XCTAssertEqual(plan.button, "Remove from queue")
+        XCTAssertFalse(plan.sentence.contains("pid"))
+        // A run that started while the sheet was open must not be stopped.
+        XCTAssertEqual(plan.commitArguments(), ["--json", "agent", "stop", "q1", "--yes", "--if-queued"])
+        XCTAssertEqual(plan.outcome(try decode(AgentStopPlan.self, #"{"run":"q1","status":"cancelled"}"#)),
+                       "claude taken off the queue.")
     }
 
     func testNewTaskPlanDecodesTheDryRun() throws {

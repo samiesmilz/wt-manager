@@ -821,7 +821,7 @@ public enum PaletteIndex {
 
 /// `ws --json agent stop <run>` without `--yes`: what it would signal.
 public struct AgentStopPlan: Decodable, Equatable, Sendable {
-    /// confirm | cancelled | refused | gone | stopped | still_running | …
+    /// confirm (nothing done yet) | cancelled | refused | gone | stopped | still_running | …
     public let status: String
     public let run: String
     public let tool: String
@@ -841,8 +841,25 @@ public struct AgentStopPlan: Decodable, Equatable, Sendable {
     /// Only a plan the engine said it would carry out is confirmable.
     public var confirmable: Bool { status == "confirm" }
     public static func previewArguments(run: String) -> [String] { ["--json", "agent", "stop", run] }
-    public func commitArguments() -> [String] { ["--json", "agent", "stop", run, "--yes"] }
+    /// Waiting for a slot: nothing has started, so there is nothing to kill.
+    public var queued: Bool { state == "queued" }
+    /// `--if-queued` holds the engine to what the sheet said: a run that
+    /// started while the sheet was open is refused, not stopped.
+    public func commitArguments() -> [String] {
+        ["--json", "agent", "stop", run, "--yes"] + (queued ? ["--if-queued"] : [])
+    }
+    public var title: String { queued ? "Take \(tool) off the queue?" : "Stop \(tool) in \(window)?" }
+    public var button: String { queued ? "Remove from queue" : "Stop" }
+    /// What to say once `--yes` has answered.
+    public func outcome(_ result: AgentStopPlan) -> String {
+        switch result.status {
+        case "stopped": return "\(tool) stopped."
+        case "cancelled": return "\(tool) taken off the queue."
+        default: return "Not stopped: " + (result.reason.isEmpty ? result.status : result.reason)
+        }
+    }
     public var sentence: String {
+        if queued { return "It has not started, so no work is lost. The task and its folder stay." }
         var s = "Stops \(tool) (\(command)"
         if let pid { s += ", pid \(pid)" }
         s += ") in \(window), now \(state)."
