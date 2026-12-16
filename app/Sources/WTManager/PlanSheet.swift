@@ -817,9 +817,10 @@ struct PlanSheet: View {
                 if destructive {
                     // Labelled with the consequence: a button that names what
                     // it destroys gets read, one that says "Confirm" gets clicked.
+                    // Not the default action: a stray Return (one meant for another
+                    // window, or arriving as the app takes focus) must not delete.
                     Button(confirmLabel) { store.commit() }
                         .buttonStyle(.wt(kind == .reap ? .danger : .primary))
-                        .keyboardShortcut(.defaultAction)
                         .disabled(mustType != nil && typed != mustType)
                 }
             case .failed, .changed:

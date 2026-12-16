@@ -76,6 +76,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             // `WS_APP_LAND=pr|merge` presses that button once it is offered;
             // `pr-confirm|merge-confirm` also presses the sheet's confirm.
             store.autoLand = env["WS_APP_LAND"]
+            // `WS_APP_REVIEW=delete` opens that folder's delete review, and
+            // `WS_APP_RETURN=1` then presses Return on the sheet: what a stray
+            // keystroke would do. Nothing on the sheet should act on it.
+            if env["WS_APP_REVIEW"] == "delete" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    self?.store.preview(Store.Action(kind: .reap, paths: [focus], folders: true))
+                }
+                if env["WS_APP_RETURN"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                        guard let sheet = self?.window?.attachedSheet,
+                              let ev = NSEvent.keyEvent(
+                                with: .keyDown, location: .zero, modifierFlags: [],
+                                timestamp: ProcessInfo.processInfo.systemUptime,
+                                windowNumber: sheet.windowNumber, context: nil,
+                                characters: "\r", charactersIgnoringModifiers: "\r",
+                                isARepeat: false, keyCode: 36)
+                        else { NSLog("ws-test: no sheet to press Return on"); return }
+                        let handled = sheet.performKeyEquivalent(with: ev)
+                        if !handled { sheet.sendEvent(ev) }
+                        NSLog("ws-test: Return sent to sheet, key equivalent handled: \(handled)")
+                    }
+                }
+            }
         }
         guard let path = env["WS_APP_SNAPSHOT"], !path.isEmpty else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
