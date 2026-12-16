@@ -131,6 +131,14 @@ struct InboxView: View {
                 }
             }
             Spacer(minLength: 8)
+            if store.selectedInboxItem?.key == item.key {
+                Text("⌘↩").font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted)
+                    .accessibilityHidden(true)
+            }
+            if let id = item.taskId, store.tasks.contains(where: { $0.id == id }) {
+                Button("Task") { store.focus(id, tab: item.isAgent ? .agent : .checks) }
+                    .buttonStyle(.wt(.quiet)).help("Open \(id) in Focus")
+            }
             if !item.action.label.isEmpty, item.action.argv != nil || item.url != nil {
                 Button(item.action.label) { store.act(item) }
                     .buttonStyle(.wt(.secondary))
@@ -147,6 +155,10 @@ struct InboxView: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(store.selectedInboxItem?.key == item.key ? Palette.selection : Color.clear)
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { store.selectedInbox = item.key })
+        .accessibilityAddTraits(store.selectedInboxItem?.key == item.key ? .isSelected : [])
     }
 
     private func color(_ rank: Int) -> Color {

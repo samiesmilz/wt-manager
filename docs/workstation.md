@@ -1,7 +1,7 @@
 # The workstation — vision
 
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
-(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals), M5 (agents, hooks, inbox) and M6 (land) built 2026-12-15; M7 is not built. A clickable mockup of the Inbox and Task focus lives in
+(2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals), M5 (agents, hooks, inbox), M6 (land) and M7 (the three-pane window and ⌘K) built 2026-12-15. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).
 
 ## The shift in one paragraph
@@ -269,7 +269,7 @@ Each milestone ships on its own and is useful on its own.
 | M4 ✅ | **Supervisor + terminals** (tmux, open in your terminal, logs) | Unlocks agents and servers inside the app | quit app, reopen, sessions intact |
 | M5 ✅ | **Agents + inbox** (hooks, waiting/done/failed, reply box, ranked inbox) | The headline feature | "agent waiting" appears within 2 s of the hook |
 | M6 ✅ | **Land** (PR create, checks, merge) | Closes the loop | push → PR → green → merged → cleanup offer, without leaving |
-| M7 | **The three-pane window + ⌘K** | Built last on stable data, not first on guesses | daily use for a week without opening GitHub for routine checks |
+| M7 ✅ | **The three-pane window + ⌘K** | Built last on stable data, not first on guesses | daily use for a week without opening GitHub for routine checks |
 
 M0 and M1 are done: commit `956e51e` ("Safety fixes, review-aware verdicts…") and the follow-up
 accuracy pass merged as samiesmilz/wt-manager#1.
@@ -548,6 +548,66 @@ accuracy pass merged as samiesmilz/wt-manager#1.
   `--match-head-commit <full sha>` → cleanup review printed, folder kept → run again: only the
   cleanup offer. In the scratch app: the Land line, the Merge sheet, and Create PR → Merge →
   the delete review sheet on a third task (the second was where the stray PR described above was opened).
+
+### M7 as built (2026-12-15)
+
+- **Three panes, hand laid** (`RootView`): Tasks | Focus | Inspector, split by draggable dividers
+  whose widths are kept in `@AppStorage` (`wtmanager.pane.tasks`, `wtmanager.pane.inspector`).
+  Not `NavigationSplitView`: on macOS 13 it fought the existing narrow layout and the menu-bar
+  popover. The Inspector shows only on a task, when the window is at least 1000 pt wide, and
+  can be hidden from the task header. The window opens on the Inbox.
+- **Tasks pane**: Inbox (count) first, then tasks from `ws --json task ls --all` grouped In
+  progress / Reviewing / Done (the last five) with the state glyph (`?` waiting, `!` failed,
+  `●` working, `◐` review, `✓` finished or merged, `○` no agent) and a one-line state. Under
+  "This Mac": Running (servers), Clean up (the folders page, its count the engine's safe
+  folders, with the verdict and made-by filters indented beneath it while it is open) and Kept
+  files. Mascots and Settings stay at the foot. Grouping is in `WTManagerKit.TaskBoard`; the
+  state comes from the task's latest agent run and its PR, never from the folder verdict.
+- **Focus** (`FocusView`): header `branch · repo · PR #n ● checks`, a NEXT card when an agent is
+  waiting, and six tabs (⌘1–⌘6). **Agent**: each run with its state, brief, last message, elapsed,
+  cost or "cost unknown", a reply field (`ws agent reply`) and Stop… (`ws agent stop`, preview
+  first). **Diff**: `ws task diff` — base, ahead/behind, commits, files (uncommitted and
+  untracked marked), one file's patch read-only on click, Open in editor. **Checks**: M6's
+  `ws task checks`, failures that are yours apart from repo-wide ones (greyed), review,
+  mergeable, head, blockers, and Create PR… / Merge… on the M6 sheets. **Servers**: the Running
+  page scoped to the task's worktree. **Timeline**: `ws task timeline`, newest first.
+  **Terminal**: a launcher only (`ws task open`, per window too) and a read-only tail from
+  `ws task logs -n 200`; nothing is embedded.
+- **Inspector** (`InspectorView`): branch, base and ahead/behind, PR, checks, port, env files,
+  disk, edits, then the engine's verdict, reason and next step printed as the engine wrote them
+  (`InspectorFacts.verdict` passes them through; a test holds it to that).
+- **New read-only CLI**: `ws --json task timeline TASK [-n N]` (events newest first, each with a
+  `text` written by the engine) and `ws --json task diff TASK [--file PATH]` (merge-base,
+  ahead/behind, commits, files with `+/−`, untracked included, a patch capped at 200 KB). Both
+  only read git and the store.
+- **⌘K palette** (`CommandPaletteView`, ranking in `WTManagerKit.Fuzzy` / `PaletteIndex`): tasks,
+  actions and repos, ranked by subsequence with word-start and whole-word bonuses, titles
+  weighted over subtitles. "stop 3001" finds that server, "review 812" the inbox review,
+  "clean safe" the safe folders, "land checkout" the land action, "new task …" a new task,
+  a repo name the repo. ⌘J is the same palette over tasks only. Actions that push, open a PR,
+  merge, clean up, stop or start a task carry a lock and go through a sheet; the palette never
+  acts past one. ⌘. stops the focused task's agent (or else its server) via the same sheet;
+  ⌘↩ runs the primary action of the selected Inbox item (↑/↓ select). Land from the palette or
+  the header walks push → PR → merge, each a sheet, and says what blocks it instead (in
+  acceptance: "Nothing to land yet: PR #431 open · failing: e2e … · review required").
+- **Confirm sheets** (`ConfirmSheet`): stop server, stop agent (the engine's own sentence),
+  push, new task (the engine's dry-run plan: repo, branch, from, folder, install, env) and the
+  M6 Create PR / Merge sheets. Cancel answers Escape; no confirm button is the default.
+- **Live**: the daemon feed passes `task.changed`, `session.changed`, `agent.changed` and
+  `pr.changed` through; the store re-reads tasks and agents, debounced 0.3 s, and the open
+  task's timeline and diff. No view polls. With the daemon off the header says "daemon off" and
+  the existing fallback tick re-reads tasks with the inbox. In acceptance a `ws task new` from a
+  shell showed in the sidebar within 5 s with the daemon on; with it stopped every pane still
+  filled.
+- **Test affordances**: `WS_APP_PAGE=inbox|folders|running|…`, `WS_APP_TASK=<id>`,
+  `WS_APP_TAB=agent|diff|checks|servers|timeline|terminal`, `WS_APP_DIFF_FILE`,
+  `WS_APP_PALETTE=<query>` (+ `WS_APP_PALETTE_TASKS=1`), `WS_APP_ACTION=stop|land|inbox|run|new:<title>`
+  (each ends at a sheet), and `WS_APP_HIDDEN=1`, which keeps the window transparent and
+  click-through so a capture cannot be clicked by someone working on the same screen (that
+  happened once in acceptance and focused the wrong task).
+- **Differs from the mockup**: the mockup's embedded terminal is a launcher plus log tail
+  (decision #3); the Inspector moved the verdict below the facts; the palette groups Tasks /
+  Actions / Repos rather than one list. The mockup is left as the design reference.
 
 ## Open decisions
 

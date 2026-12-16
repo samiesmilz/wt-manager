@@ -116,7 +116,7 @@ final class Store: ObservableObject {
     /// ⌘F. The filter lives on the folder list, so asking for it there.
     func focusTheFilter() { page = .folders; focusFilter += 1 }
 
-    enum Page { case inbox, folders, running, kept, mascots }
+    enum Page { case inbox, task, folders, running, kept, mascots }
     /// The sidebar's third filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
@@ -127,7 +127,7 @@ final class Store: ObservableObject {
         return "By hand"
     }
     var leftovers: [Leftover] { envelope?.leftovers ?? [] }
-    @Published var page: Page = .folders
+    @Published var page: Page = .inbox
     /// The sidebar's verdict filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
     @Published var verdictFilter: String?
 
@@ -158,13 +158,13 @@ final class Store: ObservableObject {
     func inScope(_ w: Worktree) -> Bool { passes(w) }
 
     let mascot: Mascot?
-    private let engine = Engine()
+    let engine = Engine()
     private let feed = DaemonFeed()
     /// While the daemon is connected and its refreshes succeed, it is the
     /// clock: the app's own timer passes are skipped. When it disconnects the
     /// app refreshes at once and its timers take over; when its refreshes fail
     /// or stop, these go stale and the timers take over on their next tick.
-    private var daemonConnected = false
+    @Published private(set) var daemonConnected = false
     /// Set when the daemon goes away, so the first refresh the app then runs
     /// itself leaves a line in the log saying the fallback worked.
     private var noteOwnRefresh = false
@@ -258,14 +258,23 @@ final class Store: ObservableObject {
             } }
         }, onPR: { [weak self] e in
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                guard let self, !e.path.isEmpty, self.land[e.path] != nil else { return }
-                self.readLand(e.path)     // the daemon read it; read the whole answer again
+                guard let self, !e.path.isEmpty else { return }
+                // The daemon read it; read the whole answer again.
+                if self.land[e.path] != nil { self.readLand(e.path) }
+                self.taskEvent("pr.changed")
             } }
+        }, onEvent: { [weak self] name in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.taskEvent(name) } }
         })
+        refreshWork()
         refreshInbox()
         let inboxTick = Timer.scheduledTimer(withTimeInterval: Self.inboxInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.inboxFromDaemon else { return }
+                guard let self else { return }
+                // Without the daemon nothing says a task or an agent moved:
+                // read them on the inbox's clock instead.
+                if !self.daemonConnected { self.refreshWork() }
+                guard !self.inboxFromDaemon else { return }
                 self.refreshInbox()
             }
         }
@@ -324,6 +333,7 @@ final class Store: ObservableObject {
     /// counts cost about eight seconds, so looking at it is the trigger.
     func catchUp(staleAfter: TimeInterval = 15) {
         refreshRunning()
+        refreshWork(diff: true)
         guard Date().timeIntervalSince(countedAt) > staleAfter else { return }
         refreshWhenIdle(measureDisk: false)
     }
@@ -426,6 +436,39 @@ final class Store: ObservableObject {
         NSLog("work-state: daemon pushed an envelope (\(env.worktrees.count) worktrees, disk \(env.measuredDisk ? "measured" : "carried"))")
     }
 
+
+    // MARK: - tasks (M7)
+    //
+    // What the three-pane window draws: the store's tasks and agent runs
+    // (`ws task ls`, `ws agent ls`), the focused task's timeline, diff and log
+    // tail. Read through the CLI on daemon events; on the inbox's clock when
+    // there is no daemon. Methods are in Workstation+Store.swift.
+
+    @Published var tasks: [TaskRow] = []
+    @Published var agents: AgentList = .empty
+    @Published var tasksLoaded = false
+    @Published var tasksError: String?
+    @Published var focusTask: String?
+    @Published var focusTab: FocusTab = .agent
+    @Published var timelines: [String: TaskTimeline] = [:]
+    @Published var diffs: [String: TaskDiff] = [:]
+    @Published var diffFile: String?
+    @Published var patch: TaskDiff?
+    @Published var logTail: [String: String] = [:]
+    @Published var workNote: String?
+    @Published var agentNote: String?
+    @Published var agentBusy: Set<String> = []
+    @Published var paletteOpen = false
+    @Published var paletteTasksOnly = false
+    @Published var paletteQuery = ""
+    @Published var paletteIndex = 0
+    @Published var confirmation: Confirmation?
+    @Published var confirmBusy = false
+    @Published var selectedInbox: String?
+    @AppStorage("wtmanager.inspectorShown") var inspectorShown = true
+    var readingWork = false
+    var pendingWork = false
+    var workEventTimer: Timer?
 
     // MARK: - running
 

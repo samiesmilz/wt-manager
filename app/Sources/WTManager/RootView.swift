@@ -1,7 +1,7 @@
 import SwiftUI
 import WTManagerKit
 
-/// The window.
+/// The window: Tasks | Focus | Inspector (M7).
 ///
 /// One surface, laid out by hand. `NavigationSplitView` gives its sidebar and
 /// its detail separate materials, and in a transparent window each rounds its
@@ -13,18 +13,35 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let compactBelow: CGFloat = 780
+    /// Below this the inspector folds away; its toggle brings it back when there is room.
+    static let inspectorFrom: CGFloat = 1000
     @State private var width: CGFloat = 1000
+    /// Pane widths, dragged and remembered.
+    @AppStorage("wtmanager.pane.tasks") private var tasksWidth: Double = Double(Sidebar.railWidth) + 38
+    @AppStorage("wtmanager.pane.inspector") private var inspectorWidth: Double = 280
 
     var body: some View {
         let compact: Bool = width < RootView.compactBelow
-        return HStack(spacing: 0) {
-            if !compact {
-                Sidebar(store: store)
-                    .frame(width: Sidebar.railWidth - 1)
-                    .background(Palette.rail)
-                Rectangle().fill(Palette.line).frame(width: 1)
+        let inspector: Bool = store.page == .task && store.focusedTask != nil && store.inspectorShown
+            && width >= RootView.inspectorFrom
+        return ZStack {
+            HStack(spacing: 0) {
+                if !compact {
+                    Sidebar(store: store)
+                        .frame(width: CGFloat(tasksWidth))
+                        .background(Palette.rail)
+                    PaneDivider(width: $tasksWidth, range: 200...380, paneOnLeft: true, label: "Resize the task list")
+                }
+                page(compact: compact).background(Palette.ground)
+                if inspector {
+                    PaneDivider(width: $inspectorWidth, range: 230...440, paneOnLeft: false, label: "Resize the inspector")
+                    InspectorView(store: store)
+                        .frame(width: CGFloat(inspectorWidth))
+                        .background(Palette.rail)
+                        .accessibilityLabel("Inspector")
+                }
             }
-            page(compact: compact).background(Palette.ground)
+            if store.paletteOpen { CommandPaletteView(store: store) }
         }
         .background(GeometryReader { geo in
             Color.clear
@@ -43,6 +60,9 @@ struct RootView: View {
             PlanSheet(store: store, plan: $0).tint(Palette.action)
         }
         .sheet(isPresented: $store.showingSettings) { SettingsSheet(store: store).tint(Palette.action) }
+        .background(Color.clear.sheet(item: $store.confirmation) { c in
+            ConfirmSheet(store: store, confirmation: c).tint(Palette.action)
+        })
     }
 
     /// The header, banners, the folder list and the inventory strip.
@@ -89,6 +109,7 @@ struct RootView: View {
         } else {
             switch store.page {
             case .inbox: InboxView(store: store)
+            case .task: FocusView(store: store)
             case .folders: FoldersView(store: store, open: store.focusPath)
             case .running: RunningView(store: store)
             case .kept: KeptFilesView()
@@ -132,58 +153,41 @@ struct Sidebar: View {
                   tint: Palette.rust, on: store.page == .inbox, alert: needs > 0) {
                 store.page = .inbox
             }
-            entry("Folders", "folder", ready && !store.folderRows.isEmpty ? "\(store.folderRows.count)" : nil,
-                  tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil) {
-                store.page = .folders
-                store.verdictFilter = nil
-            }
-            entry("Running", "dot.radiowaves.left.and.right", store.runningCount > 0 ? "\(store.runningCount)" : nil,
-                  tint: Palette.reclaim, on: store.page == .running) {
-                store.page = .running
-            }
-            entry("Kept files", "archivebox", nil, tint: Palette.muted, on: store.page == .kept) {
-                store.page = .kept
-            }
 
-            if ready && !(store.folderRows.isEmpty && store.emptyLocations.isEmpty) {
-                // The list's filters, here rather than as pills over it: a
-                // filter is where you are, and where you are is the sidebar's.
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        heading("Status")
-                        let scoped = store.folderRows.filter(store.inScope)
-                        ForEach(FoldersView.Verdict.allCases, id: \.self) { v in
-                            // Empty leftover folders are safe by definition.
-                            let n = scoped.filter { $0.folder?.verdict == v.rawValue }.count
-                                + (v == .safe && store.query.isEmpty
-                                   ? store.emptyLocations.count : 0)
-                            let on = store.page == .folders && store.verdictFilter == v.rawValue
-                            if n > 0 || on {
-                                entry(v.label, nil, n == 0 ? nil : "\(n)", dot: v.tint, tint: v.tint, on: on, dim: n == 0 && !on) {
-                                    store.page = .folders
-                                    store.verdictFilter = on ? nil : v.rawValue
-                                }
-                            }
-                        }
-                        let makers: [String] = Store.makers.filter { maker in
-                            store.madeByFilter == maker
-                                || store.folderRows.contains { Store.madeBy($0.path) == maker }
-                        }
-                        if makers.count > 1 {
-                            heading("Made by")
-                            ForEach(makers, id: \.self) { maker in
-                                let n: Int = store.folderRows.filter { Store.madeBy($0.path) == maker }.count
-                                let on: Bool = store.page == .folders && store.madeByFilter == maker
-                                entry(maker, Sidebar.makerSymbol(maker), n == 0 ? nil : "\(n)", tint: Palette.muted, on: on) {
-                                    store.page = .folders
-                                    store.madeByFilter = on ? nil : maker
-                                }
-                            }
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Tasks, grouped by where they stand: in progress, reviewing, done.
+                    ForEach(store.sections) { section in
+                        heading(section.title, count: section.cards.count)
+                        ForEach(section.cards) { card in taskEntry(card) }
+                    }
+                    if store.tasksLoaded && store.tasks.isEmpty {
+                        Text(store.tasksError == nil ? "No tasks yet. ⌘K, then “new task …”." : "Tasks could not be read.")
+                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                            .padding(.horizontal, 17).padding(.top, 12)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    heading("This Mac")
+                    entry("Running", "dot.radiowaves.left.and.right", store.runningCount > 0 ? "\(store.runningCount)" : nil,
+                          tint: Palette.reclaim, on: store.page == .running) {
+                        store.page = .running
+                    }
+                    let safe = store.safeFolderCount
+                    entry("Clean up", "trash", ready && safe > 0 ? "\(safe)" : nil,
+                          tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil) {
+                        store.page = .folders
+                        store.verdictFilter = nil
+                    }
+                    if store.page == .folders && ready && !(store.folderRows.isEmpty && store.emptyLocations.isEmpty) {
+                        cleanupFilters
+                    }
+                    entry("Kept files", "archivebox", nil, tint: Palette.muted, on: store.page == .kept) {
+                        store.page = .kept
                     }
                 }
-                .scrollIndicators(.never)
             }
+            .scrollIndicators(.never)
 
             Spacer(minLength: 12)
             entry("Mascots", "pawprint", nil, tint: Palette.muted, on: store.page == .mascots) {
@@ -195,6 +199,70 @@ struct Sidebar: View {
             Color.clear.frame(height: 12)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// The folder list's filters (verdict, who made it), under Clean up
+    /// while that page is open: a filter is where you are.
+    private var cleanupFilters: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let scoped = store.folderRows.filter(store.inScope)
+            ForEach(FoldersView.Verdict.allCases, id: \.self) { v in
+                // Empty leftover folders are safe by definition.
+                let n = scoped.filter { $0.folder?.verdict == v.rawValue }.count
+                    + (v == .safe && store.query.isEmpty ? store.emptyLocations.count : 0)
+                let on = store.page == .folders && store.verdictFilter == v.rawValue
+                if n > 0 || on {
+                    entry(v.label, nil, n == 0 ? nil : "\(n)", dot: v.tint, tint: v.tint, on: on, dim: n == 0 && !on) {
+                        store.page = .folders
+                        store.verdictFilter = on ? nil : v.rawValue
+                    }
+                    .padding(.leading, 12)
+                }
+            }
+            let makers: [String] = Store.makers.filter { maker in
+                store.madeByFilter == maker || store.folderRows.contains { Store.madeBy($0.path) == maker }
+            }
+            if makers.count > 1 {
+                ForEach(makers, id: \.self) { maker in
+                    let n: Int = store.folderRows.filter { Store.madeBy($0.path) == maker }.count
+                    let on: Bool = store.page == .folders && store.madeByFilter == maker
+                    entry(maker, Sidebar.makerSymbol(maker), n == 0 ? nil : "\(n)", tint: Palette.muted, on: on) {
+                        store.page = .folders
+                        store.madeByFilter = on ? nil : maker
+                    }
+                    .padding(.leading, 12)
+                }
+            }
+        }
+    }
+
+    /// One task: its glyph (● working, ◐ review, ? waiting on you, ✓ done),
+    /// its name, and where it stands.
+    private func taskEntry(_ card: TaskCard) -> some View {
+        let on = store.page == .task && store.focusTask == card.id
+        let s = card.status
+        return Button { store.focus(card.id) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Text(s.glyph).font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(TaskGlyph.ink(s)).frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(card.task.name).font(.system(size: 13, weight: on ? .semibold : .regular))
+                        .lineLimit(1).truncationMode(.tail)
+                    Text(s.label).font(.system(size: 11))
+                        .foregroundStyle([.waiting, .failed].contains(s) ? TaskGlyph.ink(s) : Palette.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.cardFill : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(on ? Palette.line : Color.clear, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityLabel("\(card.task.name), \(s.label)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .padding(.horizontal, 9).padding(.vertical, 1)
     }
 
     /// One row, in the system's own sidebar idiom.
@@ -213,8 +281,12 @@ struct Sidebar: View {
         }
     }
 
-    private func heading(_ title: String) -> some View {
-        Text(title.uppercased())
+    private func heading(_ title: String, count: Int? = nil) -> some View {
+        HStack {
+            Text(title.uppercased())
+            Spacer()
+            if let count { Text("\(count)").monospacedDigit() }
+        }
             .font(.system(size: 11, weight: .semibold)).tracking(0.6)
             .foregroundStyle(Palette.muted)
             .padding(.horizontal, 17).padding(.top, 16).padding(.bottom, 4)
@@ -334,9 +406,25 @@ struct Header: View {
     }
 
     private var controls: some View {
-        Button("Refresh") { store.refresh(measureDisk: true) }
+        HStack(spacing: 8) {
+            Button { store.openPalette() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11))
+                    Text("Tasks, PRs, actions").font(.system(size: 12))
+                    Text("⌘K").font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted)
+                }
+            }
             .buttonStyle(.wt(.quiet))
-            .help("Refresh, measuring disk").disabled(store.busy)
+            .accessibilityLabel("Command palette")
+            .help("⌘K command · ⌘J switch task · ⌘. stop · ⌘↩ act on the inbox item")
+            if !store.daemonConnected {
+                Text("daemon off").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    .help("Live updates come from the daemon (ws daemon). Without it the window reads every few seconds.")
+            }
+            Button("Refresh") { store.refresh(measureDisk: true) }
+                .buttonStyle(.wt(.quiet))
+                .help("Refresh, measuring disk").disabled(store.busy)
+        }
     }
 }
 

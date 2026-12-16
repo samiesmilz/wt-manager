@@ -297,7 +297,8 @@ final class DaemonFeed {
                onRefresh: @escaping (_ ok: Bool, _ measuredDisk: Bool) -> Void,
                onConnection: @escaping (Bool) -> Void,
                onInbox: @escaping (Inbox) -> Void = { _ in },
-               onPR: @escaping (PRChanged) -> Void = { _ in }) {
+               onPR: @escaping (PRChanged) -> Void = { _ in },
+               onEvent: @escaping (String) -> Void = { _ in }) {
         let t = Thread { [weak self] in
             var announcedDown = false
             while let self, !self.isStopped {
@@ -306,7 +307,7 @@ final class DaemonFeed {
                     announcedDown = false
                     onConnection(true)
                     self.follow(fd, onEnvelope: onEnvelope, onRefresh: onRefresh, onInbox: onInbox,
-                                onPR: onPR)
+                                onPR: onPR, onEvent: onEvent)
                     self.setFd(-1)
                     Darwin.close(fd)
                     if self.isStopped { break }
@@ -336,7 +337,8 @@ final class DaemonFeed {
     private func follow(_ fd: Int32, onEnvelope: @escaping (Envelope) -> Void,
                         onRefresh: @escaping (Bool, Bool) -> Void,
                         onInbox: @escaping (Inbox) -> Void,
-                        onPR: @escaping (PRChanged) -> Void) {
+                        onPR: @escaping (PRChanged) -> Void,
+                        onEvent: @escaping (String) -> Void) {
         guard Self.send(fd, DaemonWire.request(id: 1, method: "subscribe")) else { return }
         // The inbox as it stands now; `inbox.changed` keeps it current after.
         // A daemon older than the inbox answers with an error, which is
@@ -368,6 +370,12 @@ final class DaemonFeed {
                     // failing one.
                     let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
                     onRefresh(o["ok"] as? Bool ?? false, o["measured_disk"] as? Bool ?? false)
+                    payload = nil
+                case .event(name: let name, _)?:
+                    // task.changed, session.changed, agent.changed: the
+                    // window reads the task and its runs again. The event
+                    // says that something moved, the CLI says what.
+                    onEvent(name)
                     payload = nil
                 default: payload = nil
                 }
