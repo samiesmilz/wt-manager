@@ -1686,14 +1686,41 @@ def _base_ref(wt: str, base: str) -> Tuple[str, str]:
     return "", f"{base} does not resolve here"
 
 
-def _numstat(out: str) -> Dict[str, Tuple[Optional[int], Optional[int]]]:
+def _git_z(args: List[str], wt: str) -> Tuple[int, List[str]]:
+    """The NUL-separated records of a git command run with `-z`: the only form
+    in which git prints a path as it is. Otherwise `café.txt` comes back as
+    `"caf\\303\\251.txt"`, which names no file. Not `W.git`: it strips its
+    output, and a status record's leading space is part of its code."""
+    try:
+        p = subprocess.run(["git", *args], cwd=wt, env={**os.environ, **W.GIT_ENV},
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, []
+    recs = p.stdout.decode("utf-8", "replace").split("\0")
+    return p.returncode, recs[:-1]
+
+
+def _numstat(recs: List[str]) -> Dict[str, Tuple[Optional[int], Optional[int]]]:
+    """Lines added and removed by path, from `git diff --numstat -z`. A rename
+    leaves its path empty and follows with two records: from, then to."""
     res: Dict[str, Tuple[Optional[int], Optional[int]]] = {}
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 3:
-            continue
-        a, r, path = parts[0], parts[1], parts[-1]
+    it = iter(recs)
+    for rec in it:
+        a, r, path = rec.split("\t", 2)
+        if not path:
+            next(it, "")
+            path = next(it, "")
         res[path] = (None if a == "-" else int(a), None if r == "-" else int(r))
+    return res
+
+
+def _name_status(recs: List[str]) -> List[Tuple[str, str, str]]:
+    """(status letter, path, renamed or copied from) from `--name-status -z`."""
+    res: List[Tuple[str, str, str]] = []
+    it = iter(recs)
+    for code in it:
+        origin = next(it, "") if code[:1] in ("R", "C") else ""
+        res.append((code[:1], next(it, ""), origin))
     return res
 
 
@@ -1729,21 +1756,13 @@ def task_diff(t: dict, file: Optional[str] = None) -> Dict[str, Any]:
         out["commits"].append({"sha": sha, "at": int(at or 0), "subject": subject})
     # Committed since the merge base, plus what is not committed yet: one
     # diff against the merge base covers both for tracked files.
-    rc, names, _ = W.git(["diff", "--name-status", "-M", mb, "--"], cwd=wt)
-    stats = _numstat(W.git(["diff", "--numstat", "-M", mb, "--"], cwd=wt)[1])
-    # Not `W.git`: it strips its output, and the first record's leading
-    # space (" M path", unstaged) is part of the status code.
-    try:
-        p = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd=wt,
-                           env={**os.environ, **W.GIT_ENV}, stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, timeout=30)
-        rc2, dirty = p.returncode, p.stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.TimeoutExpired):
-        rc2, dirty = 1, ""
+    rc, names = _git_z(["diff", "--name-status", "-z", "-M", mb, "--"], wt)
+    rc1, counted = _git_z(["diff", "--numstat", "-z", "-M", mb, "--"], wt)
+    stats = _numstat(counted) if rc1 == 0 else {}
+    rc2, recs = _git_z(["status", "--porcelain", "-z", "--untracked-files=all"], wt)
     uncommitted = set()
     untracked: List[str] = []
     if rc2 == 0:
-        recs = dirty.split("\0")
         i = 0
         while i < len(recs):
             rec = recs[i]
@@ -1757,14 +1776,10 @@ def task_diff(t: dict, file: Optional[str] = None) -> Dict[str, Any]:
                 untracked.append(path)
             else:
                 uncommitted.add(path)
-    for line in names.splitlines() if rc == 0 else []:
-        parts = line.split("\t")
-        status, path = parts[0][:1], parts[-1]
+    for status, path, origin in _name_status(names) if rc == 0 else []:
         a, r = stats.get(path, (None, None))
-        if a is None and r is None and len(parts) == 3:
-            a, r = stats.get(f"{parts[1]} => {parts[2]}", (None, None))
         out["files"].append({"path": path, "status": status, "added": a, "removed": r,
-                             "from": parts[1] if len(parts) == 3 else "",
+                             "from": origin,
                              "uncommitted": path in uncommitted, "binary": a is None and r is None})
     for path in untracked:
         full = os.path.join(wt, path)
@@ -1781,15 +1796,17 @@ def task_diff(t: dict, file: Optional[str] = None) -> Dict[str, Any]:
     if file is not None:
         out["file"] = file
         known = {f["path"]: f for f in out["files"]}
+        # The path is a name, not a pattern, and the patch shows it unescaped.
+        show = ["--literal-pathspecs", "-c", "core.quotePath=false", "diff"]
         f = known.get(file)
         if f is None:
             out["patch"] = ""
             out["error"] = f"{file} has no changes against {ref}"
         elif f["status"] == "?":
-            rc, patch, _ = W.git(["diff", "--no-index", "--", "/dev/null", file], cwd=wt)
+            rc, patch, _ = W.git([*show, "--no-index", "--", "/dev/null", file], cwd=wt)
             out["patch"] = patch
         else:
-            rc, patch, _ = W.git(["diff", "-M", mb, "--", *( [f["from"]] if f["from"] else []), file], cwd=wt)
+            rc, patch, _ = W.git([*show, "-M", mb, "--", *( [f["from"]] if f["from"] else []), file], cwd=wt)
             out["patch"] = patch
         p = out.get("patch") or ""
         out["truncated"] = len(p) > DIFF_PATCH_LIMIT

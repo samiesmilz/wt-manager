@@ -275,7 +275,7 @@ struct ConfirmSheet: View {
             simple(title: "Stop \(server.command) on \(server.portLabel)?",
                    detail: server.stopDetail(in: worktree), button: "Stop", danger: true)
         case .stopAgent(let plan):
-            simple(title: "Stop \(plan.tool) in \(plan.window)?", detail: plan.sentence, button: "Stop", danger: true)
+            simple(title: plan.title, detail: plan.sentence, button: plan.button, danger: true)
         case .push(_, let branch, let unpushed):
             simple(title: "Push \(branch.isEmpty ? "this branch" : branch) to its remote?",
                    detail: (unpushed > 0 ? "Sends \(unpushed) commit\(unpushed == 1 ? "" : "s") that exist only on this Mac. " : "Publishes the branch. ")
