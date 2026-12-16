@@ -566,5 +566,99 @@ class DaemonSeesTasks(Scratch):
         self.assertEqual(D.request("tasks.list", {"include_done": False}, path=self.tmp / "d.sock"), [])
 
 
+class TaskReads(Scratch):
+    """`ws task timeline` and `ws task diff`: read-only, for the window's Focus tabs."""
+
+    def _task(self):
+        rc, out = self.new("Saved cards", install=False)
+        self.assertEqual(rc, 0, out)
+        return out["task"]["id"], Path(out["plan"]["worktree"])
+
+    def _json(self, fn, **kw):
+        import argparse
+        args = argparse.Namespace(json=True, **kw)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fn(args)
+        return rc, json.loads(buf.getvalue())
+
+    def test_timeline_is_newest_first_with_a_line_per_event(self):
+        tid, _ = self._task()
+        self.store.record("agent.waiting", {"run": "r1", "tool": "claude", "message": "Which store?"}, tid)
+        self.store.record("pr.merged", {"number": 7, "method": "squash"}, tid)
+        self.store.record("something.new", {"x": 1}, tid)
+        rc, out = self._json(T.cmd_timeline, task=tid, lines=50)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["task"], tid)
+        kinds = [e["kind"] for e in out["events"]]
+        self.assertEqual(kinds[:3], ["something.new", "pr.merged", "agent.waiting"])
+        self.assertIn("task.created", kinds)
+        texts = {e["kind"]: e["text"] for e in out["events"]}
+        self.assertEqual(texts["pr.merged"], "PR #7 merged by squash")
+        self.assertEqual(texts["agent.waiting"], "claude waiting: Which store?")
+        self.assertEqual(texts["something.new"], "something.new")
+        rc, out = self._json(T.cmd_timeline, task=tid, lines=1)
+        self.assertEqual(len(out["events"]), 1)
+
+    def test_timeline_text_survives_odd_rows(self):
+        self.assertEqual(T.timeline_text("port.leased", None), "port :None leased")
+        self.assertEqual(T.timeline_text("agent.exited", {"tool": "codex", "exit_status": 2}),
+                         "codex exited (exit 2)")
+        self.assertTrue(len(T.timeline_text("agent.replied", {"text": "x" * 900})) <= 200)
+
+    def test_diff_lists_commits_and_every_kind_of_change_without_writing(self):
+        tid, wt = self._task()
+        (wt / "index.html").write_text("hello\nworld\n")
+        self.commit("Add world", cwd=wt)
+        (wt / "app.js").write_text("a\nb\n")
+        self.commit("Add app", cwd=wt)
+        (wt / "index.html").write_text("hello\nworld\nagain\n")   # uncommitted edit
+        (wt / "new.txt").write_text("one\ntwo\nthree\n")         # untracked
+        # main moves on: the task is one behind.
+        (self.main / "other.txt").write_text("x\n")
+        self.commit("main moves", cwd=self.main)
+        run("git", "push", "-q", "origin", "main", cwd=self.main)
+        run("git", "fetch", "-q", "origin", cwd=wt)
+        before = run("git", "status", "--porcelain", cwd=wt)
+        t = self.store.task(tid)
+        d = T.task_diff(t)
+        self.assertEqual(d["error"], "")
+        self.assertEqual(d["base_ref"], "origin/main")
+        self.assertEqual((d["ahead"], d["behind"]), (2, 1))
+        self.assertEqual([c["subject"] for c in d["commits"]], ["Add app", "Add world"])
+        files = {f["path"]: f for f in d["files"]}
+        self.assertEqual(sorted(files), ["app.js", "index.html", "new.txt"])
+        self.assertEqual((files["index.html"]["added"], files["index.html"]["removed"]), (2, 0))
+        self.assertTrue(files["index.html"]["uncommitted"])
+        self.assertEqual(files["app.js"]["status"], "A")
+        self.assertFalse(files["app.js"]["uncommitted"])
+        self.assertEqual((files["new.txt"]["status"], files["new.txt"]["added"]), ("?", 3))
+        self.assertNotIn("other.txt", files)      # main's own change is not the task's
+        one = T.task_diff(t, "index.html")
+        self.assertIn("+again", one["patch"])
+        self.assertIn("+world", one["patch"])
+        self.assertIn("+three", T.task_diff(t, "new.txt")["patch"])
+        self.assertIn("has no changes", T.task_diff(t, "nope.txt")["error"])
+        self.assertEqual(run("git", "status", "--porcelain", cwd=wt), before)
+
+    def test_diff_says_why_when_it_cannot_measure(self):
+        tid, wt = self._task()
+        t = dict(self.store.task(tid), base="no-such-branch")
+        self.assertIn("does not resolve", T.task_diff(t)["error"])
+        t = dict(self.store.task(tid), worktree_path=str(self.tmp / "gone"))
+        self.assertEqual(T.task_diff(t)["error"], "the task's folder is gone")
+
+    def test_both_parse_on_the_cli(self):
+        tid, _ = self._task()
+        p = subprocess.run([sys.executable, os.path.join(HERE, "wtmanager.py"), "--json", "task",
+                            "timeline", tid], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["task"], tid)
+        p = subprocess.run([sys.executable, os.path.join(HERE, "wtmanager.py"), "--json", "task",
+                            "diff", tid], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["files"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

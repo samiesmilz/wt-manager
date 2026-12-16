@@ -1589,6 +1589,240 @@ def cmd_sh(args) -> int:
     return 0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# timeline / diff (read-only; what the window's Focus tabs show)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _short(v: Any, limit: int = 120) -> str:
+    s = " ".join(str(v or "").split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def timeline_text(kind: str, data: Optional[dict]) -> str:
+    """One line for a timeline row, from what was recorded and nothing else.
+    An unknown kind is its own name: a newer engine's event still reads."""
+    d = data if isinstance(data, dict) else {}
+    run = d.get("run") or ""
+    texts = {
+        "task.created": lambda: f"task created · {d.get('branch') or d.get('title') or ''}".rstrip(" ·"),
+        "task.done": lambda: "task done",
+        "env.linked": lambda: "env files linked: " + ", ".join(map(str, d.get("names") or [])),
+        "port.leased": lambda: f"port :{d.get('port')} leased",
+        "port.none": lambda: "no port free in the recipe's range",
+        "install.done": lambda: "install finished",
+        "install.failed": lambda: "install failed" + (f": {_short(d.get('error'))}" if d.get("error") else ""),
+        "server.started": lambda: f"server started · pid {d.get('pid')}" + (f" on :{d['port']}" if d.get("port") else ""),
+        "server.failed": lambda: "server failed to start" + (f": {_short(d.get('error'))}" if d.get("error") else ""),
+        "session.started": lambda: f"tmux session {d.get('session') or ''} started".replace("  ", " "),
+        "session.ended": lambda: f"tmux session ended" + (f" by {d['by']}" if d.get("by") else ""),
+        "session.remade": lambda: "tmux session remade",
+        "session.vanished": lambda: "tmux session vanished without `done`",
+        "session.failed": lambda: "tmux session could not start" + (f": {_short(d.get('error'))}" if d.get("error") else ""),
+        "window.added": lambda: f"window {d.get('window') or ''} added".replace("  ", " "),
+        "agent.queued": lambda: f"agent {run} queued",
+        "agent.started": lambda: f"agent {run} started" + (f": {_short(d.get('brief'))}" if d.get("brief") else ""),
+        "agent.replied": lambda: f"you replied: {_short(d.get('text'))}",
+        "agent.stopped": lambda: f"agent {run} stopped",
+        "agent.capped": lambda: f"agent {run} capped" + (f": {_short(d.get('reason'))}" if d.get("reason") else ""),
+        "agent.failed": lambda: f"agent {run} failed" + (f": {_short(d.get('message'))}" if d.get("message") else ""),
+        "pr.merged": lambda: f"PR #{d.get('number')} merged" + (f" by {d['method']}" if d.get("method") else ""),
+        "pr.opened": lambda: f"PR #{d.get('number')} opened",
+        "pr.adopted": lambda: f"PR #{d.get('number')} adopted",
+        "pr.open": lambda: f"PR #{d.get('number')} open",
+        "pr.closed": lambda: f"PR #{d.get('number')} closed",
+    }
+    f = texts.get(kind)
+    if f is not None:
+        try:
+            return _short(f(), 200)
+        except Exception:  # noqa: BLE001 - a malformed row still gets a line
+            return kind
+    if kind.startswith("agent."):
+        state = kind.split(".", 1)[1]
+        msg = d.get("message") or d.get("text")
+        tail = f": {_short(msg)}" if msg else (f" (exit {d['exit_status']})" if d.get("exit_status") not in (None, 0) else "")
+        return f"{d.get('tool') or 'agent'} {state}{tail}"
+    return kind
+
+
+def cmd_timeline(args) -> int:
+    store, t = _task(args.task)
+    try:
+        n = max(int(getattr(args, "lines", None) or 100), 1)
+        rows = store.timeline(t["id"], limit=n)
+    finally:
+        store.close()
+    for r in rows:
+        r["text"] = timeline_text(r["kind"], r.get("data"))
+    if getattr(args, "json", False):
+        print(json.dumps({"task": t["id"], "events": rows}, indent=2))
+        return 0
+    if not rows:
+        print(f"{W.C.dim}Nothing recorded for {t['id']} yet.{W.C.off}")
+    for r in rows:
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["at"]))
+        print(f"{W.C.dim}{when}{W.C.off} {r['text']}")
+    return 0
+
+
+DIFF_PATCH_LIMIT = 200_000
+
+
+def _base_ref(wt: str, base: str) -> Tuple[str, str]:
+    """(ref, how) the task's work is measured against: the remote's copy of
+    its base when there is one (that is what a PR merges into), else the
+    local branch. ('', reason) when neither resolves."""
+    if not base:
+        return "", "the task has no base recorded"
+    rc, remotes, _ = W.git(["remote"], cwd=wt)
+    names = remotes.split() if rc == 0 else []
+    order = (["origin"] if "origin" in names else []) + [n for n in names if n != "origin"]
+    cands = [base] if base.startswith(tuple(f"{n}/" for n in names)) else \
+        [f"{n}/{base}" for n in order] + [base]
+    for ref in cands:
+        if W.git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=wt)[0] == 0:
+            return ref, "remote" if ref != base or "/" in base else "local"
+    return "", f"{base} does not resolve here"
+
+
+def _numstat(out: str) -> Dict[str, Tuple[Optional[int], Optional[int]]]:
+    res: Dict[str, Tuple[Optional[int], Optional[int]]] = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        a, r, path = parts[0], parts[1], parts[-1]
+        res[path] = (None if a == "-" else int(a), None if r == "-" else int(r))
+    return res
+
+
+def task_diff(t: dict, file: Optional[str] = None) -> Dict[str, Any]:
+    """The task's work against its base, read-only: commits since the merge
+    base, every file changed since then (committed or not, untracked
+    included), and with `file` that one file's patch. Nothing is written:
+    git runs with optional locks off."""
+    wt = t.get("worktree_path") or ""
+    out: Dict[str, Any] = {"task": t["id"], "path": wt, "base": t.get("base") or "",
+                           "base_ref": "", "merge_base": "", "ahead": None, "behind": None,
+                           "commits": [], "files": [], "error": ""}
+    if not wt or not os.path.isdir(wt):
+        out["error"] = "the task's folder is gone"
+        return out
+    ref, why = _base_ref(wt, out["base"])
+    if not ref:
+        out["error"] = why
+        return out
+    out["base_ref"] = ref
+    rc, mb, _ = W.git(["merge-base", "HEAD", ref], cwd=wt)
+    if rc != 0 or not mb:
+        out["error"] = f"no common history with {ref}"
+        return out
+    out["merge_base"] = mb
+    rc, counts, _ = W.git(["rev-list", "--left-right", "--count", f"{ref}...HEAD"], cwd=wt)
+    if rc == 0 and len(counts.split()) == 2:
+        out["behind"], out["ahead"] = (int(x) for x in counts.split())
+    rc, log, _ = W.git(["log", "--format=%H%x09%ct%x09%s", f"{mb}..HEAD", "-n", "200"], cwd=wt)
+    for line in log.splitlines() if rc == 0 else []:
+        sha, _, rest = line.partition("\t")
+        at, _, subject = rest.partition("\t")
+        out["commits"].append({"sha": sha, "at": int(at or 0), "subject": subject})
+    # Committed since the merge base, plus what is not committed yet: one
+    # diff against the merge base covers both for tracked files.
+    rc, names, _ = W.git(["diff", "--name-status", "-M", mb, "--"], cwd=wt)
+    stats = _numstat(W.git(["diff", "--numstat", "-M", mb, "--"], cwd=wt)[1])
+    # Not `W.git`: it strips its output, and the first record's leading
+    # space (" M path", unstaged) is part of the status code.
+    try:
+        p = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd=wt,
+                           env={**os.environ, **W.GIT_ENV}, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=30)
+        rc2, dirty = p.returncode, p.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        rc2, dirty = 1, ""
+    uncommitted = set()
+    untracked: List[str] = []
+    if rc2 == 0:
+        recs = dirty.split("\0")
+        i = 0
+        while i < len(recs):
+            rec = recs[i]
+            i += 1
+            if len(rec) < 4:
+                continue
+            code, path = rec[:2], rec[3:]
+            if code.startswith("R") or code.startswith("C"):
+                i += 1  # the origin path follows a rename
+            if code == "??":
+                untracked.append(path)
+            else:
+                uncommitted.add(path)
+    for line in names.splitlines() if rc == 0 else []:
+        parts = line.split("\t")
+        status, path = parts[0][:1], parts[-1]
+        a, r = stats.get(path, (None, None))
+        if a is None and r is None and len(parts) == 3:
+            a, r = stats.get(f"{parts[1]} => {parts[2]}", (None, None))
+        out["files"].append({"path": path, "status": status, "added": a, "removed": r,
+                             "from": parts[1] if len(parts) == 3 else "",
+                             "uncommitted": path in uncommitted, "binary": a is None and r is None})
+    for path in untracked:
+        full = os.path.join(wt, path)
+        n = None
+        try:
+            with open(full, "rb") as fh:
+                blob = fh.read(DIFF_PATCH_LIMIT + 1)
+            n = None if b"\0" in blob else blob.count(b"\n") + (0 if blob.endswith(b"\n") or not blob else 1)
+        except OSError:
+            pass
+        out["files"].append({"path": path, "status": "?", "added": n, "removed": 0 if n is not None else None,
+                             "from": "", "uncommitted": True, "binary": n is None})
+    out["files"].sort(key=lambda f: f["path"])
+    if file is not None:
+        out["file"] = file
+        known = {f["path"]: f for f in out["files"]}
+        f = known.get(file)
+        if f is None:
+            out["patch"] = ""
+            out["error"] = f"{file} has no changes against {ref}"
+        elif f["status"] == "?":
+            rc, patch, _ = W.git(["diff", "--no-index", "--", "/dev/null", file], cwd=wt)
+            out["patch"] = patch
+        else:
+            rc, patch, _ = W.git(["diff", "-M", mb, "--", *( [f["from"]] if f["from"] else []), file], cwd=wt)
+            out["patch"] = patch
+        p = out.get("patch") or ""
+        out["truncated"] = len(p) > DIFF_PATCH_LIMIT
+        if out["truncated"]:
+            out["patch"] = p[:DIFF_PATCH_LIMIT]
+    return out
+
+
+def cmd_diff(args) -> int:
+    store, t = _task(args.task)
+    store.close()
+    d = task_diff(t, getattr(args, "file", None))
+    if getattr(args, "json", False):
+        print(json.dumps(d, indent=2))
+        return 0 if not d["error"] or d.get("file") else 1
+    C = W.C
+    if d["error"] and not d.get("file"):
+        W.die(d["error"])
+        return 1
+    if d.get("file") is not None:
+        sys.stdout.write((d.get("patch") or d["error"]) + "\n")
+        return 0
+    print(f"{C.bold}{t['id']}{C.off} vs {d['base_ref']} {C.dim}· {d['ahead']} ahead, "
+          f"{d['behind']} behind · {len(d['files'])} file{'s' if len(d['files']) != 1 else ''}{C.off}")
+    for c in d["commits"]:
+        print(f"  {C.dim}{c['sha'][:9]}{C.off} {c['subject']}")
+    for f in d["files"]:
+        delta = "binary" if f["binary"] else f"+{f['added']} -{f['removed']}"
+        mark = f" {C.yellow}uncommitted{C.off}" if f["uncommitted"] else ""
+        print(f"  {f['status']} {f['path']} {C.dim}{delta}{C.off}{mark}")
+    return 0
+
+
 def run(args, cfg: dict) -> int:
     try:
         if args.task_cmd == "new":
@@ -1603,6 +1837,10 @@ def run(args, cfg: dict) -> int:
             return cmd_logs(args)
         if args.task_cmd == "sh":
             return cmd_sh(args)
+        if args.task_cmd == "timeline":
+            return cmd_timeline(args)
+        if args.task_cmd == "diff":
+            return cmd_diff(args)
         return cmd_ls(args)
     except (TaskError, wstmux.TmuxMissing) as e:
         W.die(str(e))

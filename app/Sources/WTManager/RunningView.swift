@@ -12,6 +12,9 @@ import WTManagerKit
 /// it will signal before it does.
 struct RunningView: View {
     @ObservedObject var store: Store
+    /// One task's folder (the Focus pane's Servers tab): only its card, no
+    /// page title, no other apps' ports, no scroll view of its own.
+    var scope: String? = nil
     @State private var pending: Pending? = nil
     @State private var probe = WindowProbe.Box()
     /// Fast enough to feel live, slow enough that reading three process
@@ -26,13 +29,22 @@ struct RunningView: View {
     }
 
     var body: some View {
-        ScrollView {
+        if scope != nil {
+            content.padding(0)
+        } else {
+            ScrollView { content.padding(28) }
+        }
+    }
+
+    private var content: some View {
             VStack(alignment: .leading, spacing: 20) {
+                if scope == nil {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Running").font(.system(size: TypeScale.title, weight: .semibold))
                     Text("Dev servers listening on this Mac, under the worktree they were started in. Checked every few seconds while this page is open.")
                         .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                }
                 }
                 if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
                 if let note = store.taskNote {
@@ -46,7 +58,8 @@ struct RunningView: View {
                     }
                 }
                 if let running = store.running {
-                    if running.worktrees.isEmpty {
+                    let shown = running.worktrees.filter { scope == nil || $0.path == scope }
+                    if shown.isEmpty {
                         CardBox {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Nothing is running").font(.system(size: TypeScale.body, weight: .semibold))
@@ -57,17 +70,15 @@ struct RunningView: View {
                         }
                     }
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(running.worktrees) { wt in card(wt) }
+                        ForEach(shown) { wt in card(wt) }
                     }
-                    if !running.other.isEmpty { others(running.other) }
+                    if scope == nil && !running.other.isEmpty { others(running.other) }
                 } else if store.runningError == nil {
                     Text("Looking for listening ports…")
                         .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
                 }
             }
-            .padding(28)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
         .background(WindowProbe(box: probe))
         .onAppear { store.refreshRunning() }
         // Only while someone can see it. The view stays mounted when the

@@ -70,6 +70,12 @@ The sidebar holds the filters: **Show** narrows the list to one verdict, and **M
 
 Folders answers what can go. It replaced the old status lists (All worktrees, Needs you, In flight, With others, Forgotten, Finished), which sorted the same worktrees by branch history and left "is it safe to delete?" to you.
 
+## The window: tasks, focus, inspector
+
+The window opens on the **Inbox**. On the left, your tasks, grouped In progress, Reviewing and Done, each with its state (`?` waiting on you, `●` working, `◐` your review, `✓` finished); under them Running, Clean up and Kept files. Click a task for its focus: Agent (reply, stop), Diff (commits and files against base, one file's patch), Checks (your failures apart from repo-wide ones, Create PR and Merge), Servers, Timeline and Terminal, which opens the task's tmux session in your own terminal app and shows the server log read-only. The Inspector on the right lists the branch, base, PR, port, env files, disk and the engine's verdict in its own words. Drag the dividers to resize; the widths are kept.
+
+Press **⌘K** for tasks, actions and repos: "stop 3001", "review 812", "clean safe", "land checkout", "new task Fix the footer". Anything that pushes, opens a PR, merges, cleans up, stops or starts asks first in a sheet. Live updates come from the daemon; without it the window refreshes on its own and says "daemon off".
+
 ## Cleanup with a review first
 
 work-state has two different actions:
@@ -260,6 +266,12 @@ The agents tell work-state what they are doing through their own hooks (Claude C
 
 `ws inbox` ranks: agents waiting for you, agents that failed or hit a cap, your PRs with real failures or changes requested, reviews back or requested, finished agent work, what can be cleaned up, PRs that could not be checked, and stale servers. The app's **Inbox** page shows the same list, with a reply field for an agent that asked, and the menu-bar count is the number of items that need you.
 
+```sh
+ws task timeline checkout-v2          # what happened to a task, newest first
+ws task diff checkout-v2              # commits and files against base, read-only
+ws task diff checkout-v2 --file src/checkout.js
+```
+
 ### Land: from commits to a merged PR
 
 ```sh
@@ -319,6 +331,11 @@ Counts refresh about every five minutes, disk measurements about hourly. Opening
 
 | Shortcut | Action |
 |---|---|
+| `⌘K` | Tasks, actions and repos |
+| `⌘J` | Switch to a task |
+| `⌘.` | Stop the focused task's agent or server (asks first) |
+| `⌘↩` | Primary action of the selected Inbox item |
+| `⌘1`–`⌘6` | Agent, Diff, Checks, Servers, Timeline, Terminal |
 | `⌘R` | Refresh and measure disk |
 | `⌘F` | Find a checkout |
 | `⌘,` | Settings |

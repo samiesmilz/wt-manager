@@ -6107,6 +6107,16 @@ def build_parser() -> argparse.ArgumentParser:
     tsh.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                      help="what to run, after --")
 
+    ttl = tsub.add_parser("timeline", parents=[after],
+                          help="what happened to the task, newest first (read-only)")
+    ttl.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    ttl.add_argument("-n", "--lines", type=int, default=100, metavar="N",
+                     help="how many events (default 100)")
+    tdf = tsub.add_parser("diff", parents=[after],
+                          help="the task's commits and changed files against its base (read-only)")
+    tdf.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
+    tdf.add_argument("--file", metavar="PATH", help="that one file's patch")
+
     def merge_flags(sp: argparse.ArgumentParser) -> None:
         g = sp.add_mutually_exclusive_group()
         for m in ("merge", "squash", "rebase"):
