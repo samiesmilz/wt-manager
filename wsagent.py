@@ -923,7 +923,7 @@ def run_cli(args, cfg: dict) -> int:
                 print(json.dumps(res, indent=2))
             elif res["status"] == "confirm" and res["state"] == "queued":
                 print(f"Would take {res['tool']} off the queue. It has not started.")
-                print(f"{C.dim}ws agent stop {args.run} --yes{C.off}")
+                print(f"{C.dim}ws agent stop {args.run} --yes --if-queued{C.off}")
             elif res["status"] == "confirm":
                 print(f"Would stop {res['tool']} ({res['command']}, pid {res['pid']}) in "
                       f"{res['window']}, {res['state']}.")

@@ -473,6 +473,8 @@ class Launch(Scratch):
         p = subprocess.run(cli, cwd=self.main, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Would take claude off the queue", p.stdout)
+        # The command it suggests must not stop a run that starts first.
+        self.assertIn("ws agent stop q1 --yes --if-queued", p.stdout)
         self.assertEqual(self.store.agent("q1")["state"], "queued")
         p = subprocess.run(cli + ["--yes", "--if-queued", "--json"], cwd=self.main,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
