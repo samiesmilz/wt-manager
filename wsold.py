@@ -297,12 +297,16 @@ def saved_in(urls: Sequence[str]) -> Saved:
 
 
 def changed(repo: str) -> Optional[List[Tuple[str, str]]]:
-    """[(state, path)] of everything not committed, or None when git could not say."""
+    """[(state, path)] of everything not committed, or None when git could not say.
+    An untracked `node_modules` that is a link to another checkout's is not
+    work; `.gitignore` often has only the folder (`node_modules/`), so git lists it."""
     got = _lines(repo, ["status", "--porcelain", "-z", "--untracked-files=all"], sep="\0")
     if got is None:
         return None
     out, entries = [], iter(got)
     for e in entries:
+        if e[:2] == "??" and os.path.basename(e[3:]) == "node_modules" and os.path.islink(os.path.join(repo, e[3:])):
+            continue
         out.append((e[:2], e[3:]))
         if "R" in e[:2] or "C" in e[:2]:
             next(entries, None)         # the old name

@@ -180,6 +180,17 @@ class OnlyHere(Home):
         self.age()
         self.assertEqual([w["commits"] for w in self.find().work], [1])
 
+    def test_a_link_to_another_checkouts_packages_is_not_work(self):
+        self.packages(TASK + "/web")
+        for n in ("a", "b", "c"):
+            self.repo(f"{TASK}/{n}"); self.put(f"{TASK}/{n}/.gitignore", "node_modules/\n")
+            self.git(f"{TASK}/{n}", "commit", "-qam", "ignore"); self.git(f"{TASK}/{n}", "update-ref", "refs/remotes/origin/main", "HEAD")
+            os.symlink("../web/node_modules", f"{self.home}/{TASK}/{n}/node_modules")
+        self.put(TASK + "/b/draft")                                     # real work beside the link
+        self.git(TASK + "/c", "add", "node_modules")                    # someone means to commit it
+        self.age()
+        self.assertEqual([(os.path.basename(w["path"]), w["files"]) for w in self.find().work], [("b", 1), ("c", 1)])
+
     def test_a_repository_git_cannot_read_is_named(self):
         self.repo(TASK + "/web"); self.put(TASK + "/web/.git/HEAD", "garbage"); self.age()
         self.assertIn("look yourself", wsold.say(self.find().work[0]))
