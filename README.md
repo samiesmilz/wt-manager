@@ -247,12 +247,16 @@ Configure folders and bases:
 ```sh
 ws config --init
 ws config --roots ~/dev --roots ~/projects
+ws config --backups https://github.com/you/backups.git
 ws config --clear-cache
 ```
+
+`--backups` names repositories where you keep copies of other projects. A commit on any branch or tag there, or an uncommitted file saved there with the same path and contents, is no longer listed as work that is only on this Mac. A file you edit afterwards is listed again.
 
 ## What is read, stored, and sent
 
 - **Git repositories:** local refs, status, worktree metadata, and directory sizes. work-state performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
+- **Backup repositories:** only if you set them, measuring this Mac asks each one what it holds, when old projects have work to check. It keeps a copy of its history, and where the server allows it no file contents, in the cache. If the server cannot be reached, its last answer counts for a week.
 - **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works. work-state never writes to GitHub.
 - **Update checks:** the public release endpoint for this project. No scanned paths, branch names, disk measurements, reward data, or PR data are included in update requests.
 - **Folder sizes:** measuring this Mac reads folder names and sizes with `du`, never file contents. The reports stay in `~/.local/state/wt-manager/`.

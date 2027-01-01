@@ -443,11 +443,12 @@ def hidden_precious(root: str, entry: str) -> List[str]:
 DEFAULT_CONFIG = {
     "roots": [],            # dirs to scan for repos; empty => current repo only
     "base": {},             # repo name -> base branch override (resolution rule 1)
+    "backups": [],          # addresses of repos that hold copies of other projects' work
     "stale_days": 14,
     "min_base_votes": 5,    # rule-3 confidence floor; an ABSOLUTE count, not a share
     # Before a delete review, ask each repo's remote what it has now (capped at
     # a few seconds), so "merged" and "on GitHub" are today's answer and not
-    # the last fetch's. Off by default: the tool otherwise never fetches.
+    # the last fetch's. Off by default: otherwise it goes by your last fetch.
     "fetch_before_review": False,
     # When a folder is deleted and its branch merged or has nothing of its
     # own, delete the branch too. Off by default: a kept branch loses nothing.
@@ -557,6 +558,12 @@ def clear_cache() -> Tuple[int, int]:
                     files += 1
                 except OSError:
                     pass
+        for top, _, names in os.walk(cache_dir() / "backups"):      # copies of backup repositories
+            for n in names:
+                files += 1
+                with contextlib.suppress(OSError):
+                    size += os.lstat(os.path.join(top, n)).st_size
+        shutil.rmtree(cache_dir() / "backups", ignore_errors=True)
     except OSError:
         pass
     return files, size
@@ -888,6 +895,21 @@ def discover_roots(max_roots: int = 4) -> List[Tuple[str, int]]:
 
 def write_roots(roots: Sequence[str]) -> Path:
     """Set `roots`, keeping whatever else is already in the file."""
+    return _write_config(roots=list(dict.fromkeys(os.path.realpath(os.path.expanduser(str(r))) for r in roots)))
+
+
+def is_backup_url(url: str) -> bool:
+    """An address on a server. A folder on this Mac is no backup of this Mac,
+    and git's other forms can run commands."""
+    return bool(re.match(r"(https|ssh)://[^/\s-]|[\w.]+@[\w.][\w.-]*:", url)) and not re.search(r"\s", url)
+
+
+def write_backups(urls: Sequence[str]) -> Path:
+    """Set `backups`, keeping whatever else is already in the file."""
+    return _write_config(backups=list(dict.fromkeys(urls)))
+
+
+def _write_config(**changes) -> Path:
     p = config_path()
     cfg = dict(DEFAULT_CONFIG)
     if p.exists():
@@ -895,8 +917,7 @@ def write_roots(roots: Sequence[str]) -> Path:
             cfg.update(json.loads(p.read_text()))
         except (OSError, ValueError):
             pass            # an unreadable config is replaced, not inherited
-    cfg["roots"] = list(dict.fromkeys(os.path.realpath(os.path.expanduser(str(r)))
-                                     for r in roots))
+    cfg.update(changes)
     p.parent.mkdir(parents=True, exist_ok=True)
     # A crash between truncating and writing the config must not erase the
     # user's watched folders. Keep the temporary file private as paths can be
@@ -5780,6 +5801,17 @@ def cmd_config(args) -> int:
               f"({human(size // 1024)}) from {cache_dir()}")
         print(f"{C.dim}config at {p} was not touched.{C.off}")
         return 0
+    if getattr(args, "clear_backups", False):
+        print(f"backup repositories cleared in {write_backups([])}")
+        return 0
+    if getattr(args, "backups", None):
+        for url in args.backups:
+            if not is_backup_url(url):
+                die(f"{url} is not a repository on a server (https://, ssh:// or git@host:)")
+        print(f"backup repositories set in {write_backups(args.backups)}")
+        for url in args.backups:
+            print(f"  {url}")
+        return 0
     if getattr(args, "roots", None):
         written = write_roots(args.roots)
         print(f"roots set in {written}")
@@ -5829,8 +5861,9 @@ examples
   ws doctor              show how each repo's base branch was resolved
   ws config --init       scan every repo under a set of roots
 
-ws never fetches, never writes to a repo except through `git worktree remove`,
-and never deletes an ignored file it does not recognise as reproducible.
+ws fetches only if you turned that on, never writes to a repo except through
+`git worktree remove`, and never deletes an ignored file it does not recognise
+as reproducible.
 """
 
 
@@ -6004,6 +6037,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "everything else in the config is kept")
     cf.add_argument("--clear-roots", action="store_true",
                     help="stop watching all folders; other settings are kept")
+    cf.add_argument("--backups", metavar="URL", action="append",
+                    help="set the repositories that hold backups of other projects "
+                         "(repeatable). what is in them is not listed as only on this Mac")
+    cf.add_argument("--clear-backups", action="store_true",
+                    help="forget the backup repositories; other settings are kept")
     cf.add_argument("--clear-cache", action="store_true",
                     help="remove every cache file (PR data, sizes, history); config stays")
     return p

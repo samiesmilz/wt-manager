@@ -149,8 +149,10 @@ def find_old(home: str) -> Tuple[List[Target], List[dict]]:
 
     About 15 seconds for 600,000 files, and several times that while something
     else is building, so it has a time of its own. Cut short, it says nothing."""
-    roots = [r for r in ws.load_config().get("roots") or [] if os.path.isdir(r)]
-    found = wsold.find(home, others=ws.find_repos(roots) if roots else (), deadline=time.monotonic() + 75)
+    cfg = ws.load_config()
+    roots = [r for r in cfg.get("roots") or [] if os.path.isdir(r)]
+    found = wsold.find(home, others=ws.find_repos(roots) if roots else (), deadline=time.monotonic() + 75,
+                       backups=cfg.get("backups") or ())
     return weigh_old(old_targets(found.builds, found.images), 30), found.work
 
 

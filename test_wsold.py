@@ -185,6 +185,99 @@ class OnlyHere(Home):
         self.assertIn("look yourself", wsold.say(self.find().work[0]))
 
 
+class Backups(Home):
+    """Copies of projects in a repository of their own. A bare one in the made-up
+    home plays the server."""
+    URL = "https://example.com/backups.git"
+
+    def setUp(self):
+        super().setUp()
+        self.git(".", "init", "-q", "--bare", "server.git")
+        config = self.put("gitconfig", f'[url "{self.home}/server.git"]\n\tinsteadOf = {self.URL}\n')
+        p = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": config})
+        p.start(); self.addCleanup(p.stop)
+
+    def work(self, **kw):
+        self.age()
+        with redirect_stderr(io.StringIO()) as self.said:
+            return [(w["commits"], w["files"]) for w in wsold.find(self.home, backups=[self.URL], **kw).work]
+
+    def save_files(self, rel, branch):
+        """A commit of what is there now, made elsewhere, as a backup does."""
+        shutil.copytree(f"{self.home}/{rel}", self.home + "/state/copy", ignore=shutil.ignore_patterns(".git"))
+        self.git("state/copy", "init", "-q"); self.git("state/copy", "add", "-A"); self.git("state/copy", "commit", "-qm", "saved")
+        self.git("state/copy", "push", "-q", self.URL, f"HEAD:refs/{branch}")
+        shutil.rmtree(self.home + "/state/copy")
+
+    def test_commits_on_a_backup_branch_or_tag_are_safe(self):
+        for n, ref in (("a", "heads/a/main"), ("b", "tags/backup/b")):
+            self.repo(f"{TASK}/{n}", push=False); self.put(f"{TASK}/{n}/{n}")
+            self.git(f"{TASK}/{n}", "add", "."); self.git(f"{TASK}/{n}", "commit", "-qm", n)
+            self.git(f"{TASK}/{n}", "push", "-q", self.URL, f"HEAD:refs/{ref}")
+        self.assertEqual(self.work(), [])
+        self.git(TASK + "/a", "commit", "--allow-empty", "-qm", "later")
+        self.assertEqual(self.work(), [(1, 0)])
+
+    def test_files_are_safe_only_as_they_were_saved(self):
+        self.git(".", "init", "-q", TASK + "/new")
+        for n in ("a", "sub/b é.txt", "c"):
+            self.put(f"{TASK}/new/{n}", n)
+        self.assertEqual(self.work(), [(0, 3)])
+        self.save_files(TASK + "/new", "heads/new")
+        self.assertEqual(self.work(), [])
+        self.put(TASK + "/new/a", "edited since"); self.put(TASK + "/new/elsewhere", "c")
+        self.assertEqual(self.work(), [(0, 2)])
+
+    def test_what_a_backup_cannot_show_still_counts(self):
+        rel = TASK + "/web"
+        self.repo(rel); self.put(rel + "/two", "committed"); self.put(rel + "/gone", "g")
+        self.git(rel, "add", "."); self.git(rel, "commit", "-qm", "two"); self.git(rel, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.put(rel + "/two", "staged"); self.git(rel, "add", "two"); self.put(rel + "/two", "edited")
+        os.symlink("two", f"{self.home}/{rel}/link")
+        self.save_files(rel, "heads/web")
+        os.unlink(f"{self.home}/{rel}/gone")
+        self.assertEqual(self.work(), [(0, 3)])
+
+    def test_a_branch_removed_from_the_backup_no_longer_counts(self):
+        self.repo(TASK + "/a", push=False); self.git(TASK + "/a", "push", "-q", self.URL, "HEAD:refs/heads/a")
+        self.assertEqual(self.work(), [])
+        self.git("server.git", "update-ref", "-d", "refs/heads/a")
+        self.assertEqual(self.work(), [(1, 0)])
+
+    def test_an_old_answer_is_not_trusted_for_long(self):
+        self.repo(TASK + "/a", push=False); self.git(TASK + "/a", "push", "-q", self.URL, "HEAD:refs/heads/a")
+        self.work()
+        os.rename(self.home + "/server.git", self.home + "/away.git")
+        heard = next(Path(self.home, "c/wt-manager/backups").glob("*.heard"))
+        os.utime(heard)
+        with redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(wsold.find(self.home, backups=[self.URL]).work, [])
+        self.assertIn("last answer is used", said.getvalue())
+        self.assertEqual(self.work(), [(1, 0)])         # `age` makes the answer 90 days old
+
+    def test_nothing_is_asked_when_nothing_is_left(self):
+        self.repo(TASK + "/web")
+        self.age()
+        with mock.patch.object(wsold, "saved_in", side_effect=AssertionError):
+            self.assertEqual(wsold.find(self.home, backups=[self.URL]).work, [])
+
+    def test_only_addresses_on_a_server(self):
+        for url in ("https://github.com/a/b.git", "ssh://git@host/a.git", "git@github.com:a/b.git"):
+            self.assertTrue(wsold.ws.is_backup_url(url), url)
+        for url in ("/Volumes/x", "file:///x", "ext::sh -c x", "--upload-pack=x", "-o@h:x", "https://a b", "../x", "ssh://-oProxyCommand=x/y"):
+            self.assertFalse(wsold.ws.is_backup_url(url), url)
+
+    def test_setting_it_keeps_the_rest_and_clearing_the_cache_removes_the_copy(self):
+        self.repo(TASK + "/a", push=False); self.work()
+        self.assertTrue(list(Path(self.home, "c/wt-manager/backups").iterdir()))
+        wsold.ws.write_roots([self.home])
+        wsold.ws.write_backups([self.URL, self.URL])
+        cfg = json.loads(wsold.ws.config_path().read_text())
+        self.assertEqual((cfg["roots"], cfg["backups"]), ([self.home], [self.URL]))
+        wsold.ws.clear_cache()
+        self.assertFalse(os.path.exists(self.home + "/c/wt-manager/backups"))
+
+
 class Clearing(Home):
     def cli(self, *args, **kw):
         out = io.StringIO()

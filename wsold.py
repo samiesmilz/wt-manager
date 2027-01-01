@@ -3,7 +3,8 @@
 Agent tasks in ~/Documents/Codex, and projects in Downloads, Documents or on
 the Desktop, each keep their own installed packages and build output long after
 the work ended. This finds the parts a tool can make again, and says which
-repositories hold work that is nowhere else. It only reads.
+repositories hold work that is nowhere else. It only reads; its one file of its
+own is a copy of each backup repository's history, kept with the caches.
 
 A name proves nothing: a website's `build` folder may be the website. A folder
 counts only when a tool's own marks are in it, git does not track any of it,
@@ -12,8 +13,10 @@ mentioned.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import time
@@ -198,7 +201,8 @@ def on_server(url: str) -> bool:
     return not url.startswith(("/", ".", "~", "file:"))
 
 
-def _lines(repo: str, args: Sequence[str], given: Iterable[str] = (), timeout: int = 60) -> Optional[List[str]]:
+def _lines(repo: str, args: Sequence[str], given: Iterable[str] = (), timeout: int = 60,
+           sep: str = "\n") -> Optional[List[str]]:
     """What git answers, line by line, or None when it could not."""
     try:
         p = subprocess.run(["git", *args], cwd=repo, input="\n".join(given) + "\n", stdout=subprocess.PIPE,
@@ -206,7 +210,7 @@ def _lines(repo: str, args: Sequence[str], given: Iterable[str] = (), timeout: i
                            env={**os.environ, **ws.GIT_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
-    return p.stdout.splitlines() if p.returncode == 0 else None
+    return [line for line in p.stdout.split(sep) if line] if p.returncode == 0 else None
 
 
 def not_sent(repo: str) -> Optional[Set[str]]:
@@ -231,7 +235,96 @@ def sent_from(repo: str, commits: Set[str]) -> Set[str]:
     return here - set(left) if left is not None else set()
 
 
-def work_in(repos: Sequence[str], others: Sequence[str], pool: ThreadPoolExecutor) -> List[dict]:
+# ── Repositories that hold backups of other projects ────────────────────────
+
+BACKUP_TRUSTED = 7 * 86400      # an answer older than this no longer says "it is safe there"
+
+
+@dataclass
+class Saved:
+    """What the backup repositories hold."""
+    commits: Set[str] = field(default_factory=set)
+    files: Set[Tuple[str, str]] = field(default_factory=set)        # (path, content id), newest of each branch or tag
+
+
+def backup_copy(url: str) -> str:
+    """A local copy of a backup repository's history, brought up to date.
+    Without file contents, where the server allows that. "" when there is none
+    recent enough to go by."""
+    path = str(ws.cache_dir() / "backups" / (hashlib.sha256(url.encode()).hexdigest()[:16] + ".git"))
+    heard = path + ".heard"
+    if os.path.isdir(path):
+        rc, _, why = ws.git(["fetch", "--quiet", "--prune", "origin"], gitdir=path, timeout=20)
+    else:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fresh = f"{path}.{os.getpid()}"
+        rc, _, why = ws.git(["clone", "--quiet", "--mirror", "--filter=blob:none", "--", url, fresh], timeout=60)
+        if rc == 0:
+            try:
+                os.rename(fresh, path)
+            except OSError:             # another run was first
+                rc = 1
+        shutil.rmtree(fresh, ignore_errors=True)
+    try:
+        if rc == 0:
+            with open(heard, "w"):
+                pass
+        recent = time.time() - os.stat(heard).st_mtime <= BACKUP_TRUSTED
+    except OSError:
+        recent = False
+    if rc:
+        ws.warn(f"could not ask {url} for its backups" + (", so its last answer is used" if recent else "") +
+                (f": {why.splitlines()[-1]}" if why else ""))
+    return path if recent and os.path.isdir(path) else ""
+
+
+def saved_in(urls: Sequence[str]) -> Saved:
+    out = Saved()
+    for url in urls:
+        if not (isinstance(url, str) and ws.is_backup_url(url)):
+            ws.warn(f"not a repository on a server, so not used for backups: {url}")
+            continue
+        path = backup_copy(url)
+        if not path:
+            continue
+        out.commits |= set(_lines(path, ["rev-list", "--all"]) or [])
+        for tip in set(_lines(path, ["for-each-ref", "--format=%(objectname)"]) or []):
+            for entry in _lines(path, ["ls-tree", "-r", "-z", tip], sep="\0") or []:
+                about, _, name = entry.partition("\t")
+                if about.split()[1:2] == ["blob"]:
+                    out.files.add((name, about.split()[2]))
+    return out
+
+
+def changed(repo: str) -> Optional[List[Tuple[str, str]]]:
+    """[(state, path)] of everything not committed, or None when git could not say."""
+    got = _lines(repo, ["status", "--porcelain", "-z", "--untracked-files=all"], sep="\0")
+    if got is None:
+        return None
+    out, entries = [], iter(got)
+    for e in entries:
+        out.append((e[:2], e[3:]))
+        if "R" in e[:2] or "C" in e[:2]:
+            next(entries, None)         # the old name
+    return out
+
+
+def not_saved(repo: str, files: List[Tuple[str, str]], saved: Saved) -> int:
+    """How many of these changes no backup has, by path and exact content.
+    A deletion, a link or a file staged in one version and edited into another
+    is never called saved: the backup would not show that."""
+    names = [p for state, p in files if state in ("??", " M", "M ", " A", "A ") and "\n" not in p
+             and os.path.isfile(os.path.join(repo, p)) and not os.path.islink(os.path.join(repo, p))]
+    if not names or not saved.files:
+        return len(files)
+    ids = _lines(repo, ["hash-object", "--stdin-paths"], names)
+    if ids is None or len(ids) != len(names):
+        return len(files)
+    return len(files) - sum(pair in saved.files for pair in zip(names, ids))
+
+
+def work_in(repos: Sequence[str], others: Sequence[str], pool: ThreadPoolExecutor,
+            backups: Sequence[str] = ()) -> List[dict]:
     """Work that is only on this Mac. Copies of one project often hold the
     same commits, so those are counted once and shown as one."""
     alone = dict(zip(repos, pool.map(not_sent, repos)))
@@ -239,13 +332,17 @@ def work_in(repos: Sequence[str], others: Sequence[str], pool: ThreadPoolExecuto
     copies = {os.path.realpath(p) for p in [*repos, *others]}
     copies |= {os.path.realpath(u) for r in repos for u in remotes(r).values() if u.startswith("/") and os.path.isdir(u)}
     sent = set().union(*pool.map(lambda r: sent_from(r, every), copies)) if copies else set()
-    status = dict(zip(repos, pool.map(lambda r: _lines(r, ["status", "--porcelain", "--untracked-files=all"]), repos)))
+    status = dict(zip(repos, pool.map(changed, repos)))
+    # The network is asked only when there is something to ask about.
+    saved = saved_in(backups) if backups and (every - sent or any(status.values())) else Saved()
+    sent |= saved.commits
+    unsaved = dict(zip(repos, pool.map(lambda r: not_saved(r, status[r] or [], saved), repos)))
 
     groups: List[dict] = []
     for repo in repos:
         has_head = ws.git(["rev-parse", "--verify", "--quiet", "HEAD"], cwd=repo)[0] == 0
         unclear = status[repo] is None or (has_head and alone[repo] is None)
-        commits, files = (alone[repo] or set()) - sent, len(status[repo] or [])
+        commits, files = (alone[repo] or set()) - sent, unsaved[repo]
         if not (commits or files or unclear):
             continue
         new = {"path": repo, "most": len(commits), "ids": commits, "files": files, "copies": 0, "unclear": unclear}
@@ -290,8 +387,10 @@ def holds_repo(path: str) -> bool:
     return False
 
 
-def find(home: str, now: Optional[float] = None, others: Sequence[str] = (), deadline: Optional[float] = None) -> Found:
-    """`others` are repositories elsewhere that may know a commit was pushed.
+def find(home: str, now: Optional[float] = None, others: Sequence[str] = (), deadline: Optional[float] = None,
+         backups: Sequence[str] = ()) -> Found:
+    """`others` are repositories elsewhere that may know a commit was pushed,
+    `backups` the addresses of repositories that hold copies of other projects.
     Raises TooSlow when the time runs out while reading folders."""
     now = time.time() if now is None else now
     tasks = os.path.join(home, TASKS)
@@ -311,7 +410,7 @@ def find(home: str, now: Optional[float] = None, others: Sequence[str] = (), dea
         images = [(p, project) for w in walks for p, project in w.images if quiet(w, project)]
         oks = pool.map(lambda i: image_ok(*i, repos), images)
         out.images = sorted(p for (p, _), ok in zip(images, oks) if ok)
-        out.work = work_in(repos, others, pool)
+        out.work = work_in(repos, others, pool, backups)
     return out
 
 
