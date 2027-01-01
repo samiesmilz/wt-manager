@@ -231,7 +231,7 @@ public struct Face: Decodable, Sendable {
     /// a cleanup the person just confirmed. Every other face is the engine's
     /// verdict on the disk; this one answers what they did.
     public static func cheer(freedKb: Int) -> Face {
-        Face(mood: "proud", meaning: "Freed \(DiskSize.human(freedKb))", eyes: "open",
+        Face(mood: "proud", meaning: "Freed at least \(DiskSize.human(freedKb))", eyes: "open",
              tint: "#3fb27f", bob: [0, 0, 1, 1], gauge: 0)
     }
 }

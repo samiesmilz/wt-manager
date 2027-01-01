@@ -202,6 +202,7 @@ final class Store: ObservableObject {
             self?.refresh(measureDisk: true)
         }
         refreshRunning()
+        readSpace(measure: false)
         Pulse.shared.start()
         if automaticUpdates { updates.check() }
         let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
@@ -339,6 +340,35 @@ final class Store: ObservableObject {
         error = nil
         countedAt = Date()
         announceMerges(); announceReviews(); announceDisk()
+    }
+
+    // MARK: - space
+
+    /// The whole-Mac report. Nil until one has ever been measured.
+    @Published private(set) var space: SpaceReport?
+    @Published private(set) var spaceLoaded = false
+    @Published private(set) var spaceError: String?
+    @Published private(set) var measuringSpace = false
+    @Published private(set) var spaceProgress: Engine.Progress?
+
+    /// Show the last report, or measure a new one. Measuring is only ever
+    /// asked for: it reads every folder on the Mac for about a minute, and
+    /// macOS may ask for permission to some of them.
+    func readSpace(measure: Bool) {
+        guard !measuringSpace else { return }
+        measuringSpace = measure
+        spaceError = nil
+        engine.space(last: !measure, progress: { [weak self] p in self?.spaceProgress = p }) { [weak self] result in
+            guard let self else { return }
+            if measure { self.measuringSpace = false; self.spaceProgress = nil }
+            self.spaceLoaded = true
+            switch result {
+            case .success(let data):
+                do { if let r = try JSONDecoder().decode(SpaceReport?.self, from: data) { self.space = r } }
+                catch { self.spaceError = "The report could not be read." }
+            case .failure(let e): self.spaceError = Store.lastLine(e.localizedDescription)
+            }
+        }
     }
 
     // MARK: - running
@@ -802,6 +832,9 @@ extension Store {
         var removed: Int = 0
         var completedPaths: [String] = []
         var freedKb: Int = 0
+        /// What comes back at the least: `kb` and `freedKb` count files shared
+        /// with other folders in full.
+        var backKb: Int = 0
         var failed: Int = 0
         var rc: Int = 0
         enum CodingKeys: String, CodingKey {
@@ -811,6 +844,7 @@ extension Store {
             case changesKeptIn = "changes_kept_in"
             case droppedUnknown = "dropped_unknown"
             case freedKb = "freed_kb"
+            case backKb = "back_kb"
             case completedPaths = "completed_paths"
             case keptIn = "kept_in"
             case keepsUnknown = "keeps_unknown"
@@ -839,6 +873,7 @@ extension Store {
             removed = try c.decodeIfPresent(Int.self, forKey: .removed) ?? 0
             completedPaths = try c.decodeIfPresent([String].self, forKey: .completedPaths) ?? []
             freedKb = try c.decodeIfPresent(Int.self, forKey: .freedKb) ?? 0
+            backKb = try c.decodeIfPresent(Int.self, forKey: .backKb) ?? 0
             failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
             rc = try c.decodeIfPresent(Int.self, forKey: .rc) ?? 0
         }
@@ -949,10 +984,10 @@ extension Store {
             if wasHidden, p.stage == .done, (p.result?.failed ?? 0) == 0 { self.plan = nil }
             if p.stage == .done, let r = p.result {
                 self.completion = p
-                if self.history.reward(id: p.id, done: r.done, completed: r.completedPaths.count, freedKb: r.freedKb) {
+                if self.history.reward(id: p.id, done: r.done, completed: r.completedPaths.count, freedKb: r.freedKb, backKb: r.backKb) {
                     self.saveHistory()
-                    if r.failed == 0, r.freedKb > 0 {
-                        let cheer = Face.cheer(freedKb: r.freedKb)
+                    if r.failed == 0, r.backKb > 0 {
+                        let cheer = Face.cheer(freedKb: r.backKb)
                         self.cheer = cheer
                         Task { @MainActor [weak self] in
                             try? await Task.sleep(nanoseconds: 6_000_000_000)

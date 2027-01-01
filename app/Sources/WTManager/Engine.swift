@@ -22,7 +22,11 @@ final class Engine {
     /// minute. Nothing on this one is slow, and nothing on it deletes files.
     private let liveQueue = DispatchQueue(label: "wtmanager.engine.live", qos: .userInitiated)
     private let liveChild = EngineChild()
-    func shutdown() { child.shutdown(); liveChild.shutdown() }
+    /// The whole-Mac report takes a minute, so it has a channel of its own:
+    /// neither a cleanup nor the running servers wait behind it.
+    private let spaceQueue = DispatchQueue(label: "wtmanager.engine.space", qos: .utility)
+    private let spaceChild = EngineChild()
+    func shutdown() { child.shutdown(); liveChild.shutdown(); spaceChild.shutdown() }
     /// Accessed exclusively on `queue`.
     private var lastReclaimKb: Int = 0
 
@@ -180,7 +184,19 @@ final class Engine {
     /// exited with: a refusal is an answer, written as JSON with exit 1.
     func live(_ args: [String], timeout: TimeInterval = 25,
               completion: @escaping (Result<Data, Error>) -> Void) {
-        liveQueue.async {
+        ask(args, on: liveQueue, liveChild, timeout: timeout, progress: nil, completion: completion)
+    }
+
+    /// The whole-Mac report (`ws space`): measured now, or the last one again.
+    func space(last: Bool, progress: ((Progress) -> Void)? = nil,
+               completion: @escaping (Result<Data, Error>) -> Void) {
+        ask(["--json"] + (last ? ["space", "--last"] : ["--progress", "space"]),
+            on: spaceQueue, spaceChild, timeout: last ? 25 : 120, progress: progress, completion: completion)
+    }
+
+    private func ask(_ args: [String], on queue: DispatchQueue, _ child: EngineChild, timeout: TimeInterval,
+                     progress: ((Progress) -> Void)?, completion: @escaping (Result<Data, Error>) -> Void) {
+        queue.async {
             guard let script = self.scriptURL, let python = self.pythonURL else {
                 DispatchQueue.main.async { completion(.failure(Err("The engine or Python 3 could not be found."))) }
                 return
@@ -192,12 +208,12 @@ final class Engine {
             let out = Pipe(), err = Pipe()
             task.standardOutput = out
             task.standardError = err
-            do { try self.liveChild.launch(task) } catch {
+            do { try child.launch(task) } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
                 return
             }
-            defer { self.liveChild.finished() }
-            let (data, errData, timedOut) = Self.drain(task, out, err, timeout: timeout)
+            defer { child.finished() }
+            let (data, errData, timedOut) = Self.drain(task, out, err, timeout: timeout, progress: progress)
             DispatchQueue.main.async {
                 if timedOut {
                     completion(.failure(Err("Timed out after \(Int(timeout)) s.")))

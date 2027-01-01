@@ -1456,6 +1456,28 @@ class Reap(unittest.TestCase):
         self.assertNotIn("node_modules/a/output.js", self.kept())
         self.assertEqual(plan["completed_paths"], [self.wt])
 
+    def test_the_plan_says_what_comes_back_apart_from_what_it_weighs(self):
+        out = os.path.join(self.wt, "node_modules", "big")
+        os.makedirs(os.path.dirname(out))
+        with open(out, "wb") as fh:
+            fh.write(os.urandom(3 << 20)); fh.flush(); os.fsync(fh.fileno())
+        store = os.path.join(self.fx.root, "store")
+        os.link(out, store)                     # as pnpm does
+        w = self.probe()
+        T.measure(w)
+        plan, args = {}, self.Args()
+        with contextlib.redirect_stdout(io.StringIO()):
+            T._reap([w], args, plan)
+        self.assertGreater(plan["kb"], 3000)
+        self.assertLess(plan["back_kb"], 1000)
+        os.remove(store)
+        args.yes = True
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(T._reap([w], args, plan), 0)
+        self.assertGreaterEqual(plan["back_kb"], 3000)
+        self.assertIn("at least 3", said.getvalue())
+
     def test_failed_removal_does_not_claim_completed_paths_or_disk_returned(self):
         args = self.Args()
         args.yes = True
@@ -1471,6 +1493,7 @@ class Reap(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(plan["completed_paths"], [])
         self.assertEqual(plan["freed_kb"], 0)
+        self.assertEqual(plan["back_kb"], 0)
         self.assertTrue(os.path.exists(self.wt))
 
     def test_locked_checkout_is_identified_before_the_remove_button_is_offered(self):

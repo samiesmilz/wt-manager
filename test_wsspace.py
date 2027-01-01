@@ -251,7 +251,7 @@ class OnlyAReport(Tree):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 S.main([flag])
 
-    def test_a_whole_run_writes_only_its_own_two_files(self):
+    def test_a_whole_run_writes_only_its_own_three_files(self):
         state = self.home.parent / "state"
         out = io.StringIO()
         roots = mock.patch.object(S, "ROOTS", ())
@@ -261,10 +261,33 @@ class OnlyAReport(Tree):
             self.assertEqual(S.main(["--seconds", "20", "--json"]), 0)
             self.assertEqual(S.main(["--seconds", "20", "--all"]), 0)
             self.assertEqual(self.listing(), before)
+            again = io.StringIO()
+            with contextlib.redirect_stdout(again), mock.patch.object(S, "build_report", side_effect=AssertionError):
+                self.assertEqual(S.main(["--last", "--json"]), 0)
         self.assertEqual(sorted(p.name for p in state.rglob("*") if p.is_file()),
-                         ["space-folders.json", "space-history.jsonl"])
+                         ["space-folders.json", "space-history.jsonl", "space-last.json"])
+        shown = json.loads(again.getvalue())
+        self.assertEqual(set(shown["previous"]), {"when", "age", "free_change", "changes"})
+        self.assertTrue(all({"name", "bytes"} == set(p) for r in shown["rows"] for p in r["shown_parts"]))
         self.assertIn("First run", out.getvalue().replace('"previous": null', "First run"))
         self.assertIn("Since ", out.getvalue())
+
+
+class LastReport(unittest.TestCase):
+    def test_no_report_yet_is_said_and_nothing_is_measured(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_STATE_HOME": d}), \
+                mock.patch.object(S, "build_report", side_effect=AssertionError):
+            for flags, want in (([], "No report yet"), (["--json"], "null")):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(S.main(["--last", *flags]), 0)
+                self.assertIn(want, out.getvalue())
+
+    def test_changes_get_names_for_the_app(self):
+        report = {"rows": [], "previous": {"when": "", "age": 1, "free_change": 0,
+                                           "changes": [[5, "Docker", [[4, "images"]]]]}}
+        self.assertEqual(S.for_clients(report)["previous"]["changes"],
+                         [{"name": "Docker", "bytes": 5, "parts": [{"name": "images", "bytes": 4}]}])
 
 
 if __name__ == "__main__":

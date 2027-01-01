@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -269,7 +270,24 @@ def queue_order(units: Sequence[Unit], known: Dict[str, dict], last_run: int) ->
 def measure(plan: Plan, deadline: float, workers: int, known: Dict[str, dict], last_run: int = 0) -> None:
     """Runs every unit and stops at the deadline. A folder that did not finish
     keeps the size an earlier run found, and is named either way."""
+    start, finished, lock = time.monotonic(), 0, threading.Lock()
+
+    def tick() -> None:
+        """The slowest folders run first, so a count alone sits at zero for most
+        of the run. Time used out of time allowed moves from the start."""
+        nonlocal finished
+        with lock:
+            finished += 1
+            share = max(finished / len(order), (time.monotonic() - start) / max(deadline - start, 0.1))
+            ws.progress(min(int(share * 100), 100), 100, "measuring this Mac")
+
     def run(unit: Unit) -> Tuple[Dict[str, int], str]:
+        try:
+            return size_up(unit)
+        finally:
+            tick()
+
+    def size_up(unit: Unit) -> Tuple[Dict[str, int], str]:
         left = deadline - time.monotonic()
         if left < 0.5:
             return {}, ""
@@ -589,7 +607,7 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
                 cache = parts_of_docker.get("Build Cache", (0, 0))[1]
                 if cache:
                     inside.append({"name": "Docker build cache", "bytes": cache, "kind": CLEAR,
-                                   "note": "already counted in Docker above; the next image builds are slower",
+                                   "note": "part of the Docker total; the next image builds are slower",
                                    "how": "docker builder prune", "shared": False, "unfinished": [], "older": []})
             else:
                 why = "it did not answer in time" if docker_rc == 124 else "it is not running"
@@ -634,7 +652,7 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
                        if snapshot["free"] is not None and previous.get("free") is not None else None)
         before = {"when": time.strftime("%d %b %H:%M", time.localtime(previous["at"])),
                   "age": now - previous["at"], "free_change": free_change, "changes": changes(previous, snapshot)}
-    return {"when": time.strftime("%d %b %Y %H:%M", time.localtime(now)), "seconds": time.monotonic() - began,
+    return {"at": int(now), "when": time.strftime("%d %b %Y %H:%M", time.localtime(now)), "seconds": time.monotonic() - began,
             "disk": boot, "rows": rows, "inside": inside, "problems": problems, "sum": total,
             "previous": before}, snapshot, new_memory
 
@@ -648,31 +666,70 @@ def _renamed(parts: Dict[str, int], names: Dict[str, str]) -> Dict[str, int]:
     return out
 
 
+def last_report_file() -> Path:
+    """The last report whole, so it can be shown again without measuring."""
+    return history_file().with_name("space-last.json")
+
+
+def load_last() -> Optional[dict]:
+    try:
+        report = json.loads(last_report_file().read_text())
+        return report if isinstance(report, dict) and isinstance(report.get("rows"), list) else None
+    except (OSError, ValueError):
+        return None
+
+
+def for_clients(report: dict) -> dict:
+    """The same report with named fields where the text form uses pairs."""
+    named = lambda pairs: [{"name": n, "bytes": b} for n, b in pairs]
+    out = dict(report, rows=[dict(r, shown_parts=named(r["shown_parts"])) for r in report["rows"]])
+    if report["previous"]:
+        out["previous"] = dict(report["previous"], changes=[
+            {"name": name, "bytes": delta, "parts": named((n, d) for d, n in parts)}
+            for delta, name, parts in report["previous"]["changes"]])
+    return out
+
+
+def run(seconds: int, everything: bool = False, as_json: bool = False, last: bool = False,
+        color: str = "auto", progress: bool = False) -> int:
+    if seconds < 1:
+        print("--seconds must be at least 1", file=sys.stderr)
+        return 2
+    if sys.platform != "darwin":
+        print("ws space reads macOS folders and only runs on a Mac", file=sys.stderr)
+        return 2
+    ws.C.setup({"always": True, "never": False}.get(color))
+    if last:
+        report = load_last()
+        if report is None:
+            print("null" if as_json else "No report yet. Run `ws space` to measure.")
+            return 0
+    else:
+        os.nice(5)              # a report must not slow down the work it reports on
+        if sys.stderr.isatty() and not progress:
+            print(f"measuring, up to {seconds} s…", file=sys.stderr)
+        ws.set_progress(progress)
+        report, snapshot, memory = build_report(seconds, WORKERS, last_snapshot(history_file()),
+                                                load_memory(memory_file()))
+        try:
+            save_snapshot(history_file(), snapshot)
+            ws._atomic_write(memory_file(), json.dumps(memory, separators=(",", ":")))
+            ws._atomic_write(last_report_file(), json.dumps(report, separators=(",", ":")))
+        except OSError as e:
+            report["problems"].append(f"this run's snapshot could not be saved: {e.strerror}")
+    print(json.dumps(for_clients(report), indent=2) if as_json else render(report, everything))
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="wsspace", description="Report what fills this Mac. Never deletes anything.")
     p.add_argument("--all", action="store_true", help="list every place, however small")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.add_argument("--last", action="store_true", help="show the last report again without measuring")
     p.add_argument("--seconds", type=int, default=DEFAULT_SECONDS, metavar="N",
                    help=f"stop measuring after N seconds (default {DEFAULT_SECONDS})")
     args = p.parse_args(argv)
-    if args.seconds < 1:
-        p.error("--seconds must be at least 1")
-    if sys.platform != "darwin":
-        print("wsspace reads macOS folders and only runs on a Mac", file=sys.stderr)
-        return 2
-    ws.C.setup()
-    os.nice(5)                  # a report must not slow down the work it reports on
-    if sys.stderr.isatty():
-        print(f"measuring, up to {args.seconds} s…", file=sys.stderr)
-    history = history_file()
-    report, snapshot, memory = build_report(args.seconds, WORKERS, last_snapshot(history), load_memory(memory_file()))
-    try:
-        save_snapshot(history, snapshot)
-        ws._atomic_write(memory_file(), json.dumps(memory, separators=(",", ":")))
-    except OSError as e:
-        report["problems"].append(f"this run's snapshot could not be saved: {e.strerror}")
-    print(json.dumps(report, indent=2) if args.json else render(report, args.all))
-    return 0
+    return run(args.seconds, args.all, args.json, args.last)
 
 
 if __name__ == "__main__":

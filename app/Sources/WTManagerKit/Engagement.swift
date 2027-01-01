@@ -34,15 +34,20 @@ public struct PublishedRelease: Codable, Equatable {
 /// Confirmed space freed across cleanups. Never inferred from a preview.
 public struct CleanupHistory: Codable {
     public private(set) var reclaimedKb: Int = 0
+    /// The least that really came back. `reclaimedKb` counted files shared
+    /// with other folders in full, so it is kept but no longer shown.
+    private var returned: Int?
+    public var returnedKb: Int { returned ?? 0 }
     public private(set) var cleanups: Int = 0
     private var rewarded: [UUID] = []
     public init() {}
 
     @discardableResult
-    public mutating func reward(id: UUID, done: Bool, completed: Int, freedKb: Int) -> Bool {
+    public mutating func reward(id: UUID, done: Bool, completed: Int, freedKb: Int, backKb: Int = 0) -> Bool {
         guard done, completed > 0, freedKb > 0, !rewarded.contains(id),
               reclaimedKb <= Int.max - freedKb else { return false }
         reclaimedKb += freedKb
+        returned = returnedKb + max(0, min(backKb, freedKb))
         cleanups += 1
         rewarded.append(id)
         rewarded = Array(rewarded.suffix(256))

@@ -69,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case "mascots"?: store.page = .mascots
         default: break
         }
+        // `WS_APP_MEASURE=1` presses "Measure this Mac" once the window is up.
+        if env["WS_APP_MEASURE"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.store.readSpace(measure: true) }
+        }
         // `WS_APP_FOCUS=/path/to/worktree` opens that folder's detail on
         // the Folders page.
         if let focus = env["WS_APP_FOCUS"], !focus.isEmpty {
@@ -383,7 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // A ceiling is not a default: comfortably under it, so there is room
         // to drag either way.
         let idealW = Swift.min(Swift.max(minW, 1040), maxW)
-        let idealH = Swift.min(Swift.max(minH, ceil(contentNeeds)), maxH)
+        let idealH = Swift.min(Swift.max(760, ceil(contentNeeds)), maxH)
         return Limits(min: NSSize(width: minW, height: minH),
                       max: NSSize(width: maxW, height: maxH),
                       ideal: NSSize(width: idealW, height: idealH))
@@ -544,6 +548,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if ProcessInfo.processInfo.environment["WS_APP_HIDDEN"] == "1", let w = window {
             w.alphaValue = 0
             w.ignoresMouseEvents = true
+            // A hidden window does not pick up the chosen theme by itself.
+            if store.theme == "dark" { w.appearance = NSAppearance(named: .darkAqua) }
             w.orderFront(nil)
             return
         }

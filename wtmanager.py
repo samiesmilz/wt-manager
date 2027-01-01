@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""work-state (`ws`, formerly wt-manager) — what am I in the middle of, and what is it costing me?
+"""work-state (`ws`, formerly wt-manager) — what is filling this Mac, and what can I clear without losing work?
 
 A read-only census of every git worktree on this machine: which are alive,
 which are finished, which you forgot, and how much disk each one is holding.
@@ -3338,6 +3338,26 @@ def plan_mismatch(kind: str, args, actual: str) -> bool:
     return True
 
 
+BACK_SECONDS = 8                # a review waits this long at most for the figure below
+
+
+def comes_back(jobs: Dict[str, Tuple[List[str], List[str]]]) -> Dict[str, int]:
+    """KB each folder gives back at the least: {folder: (what goes, what is
+    copied out first)}. Sizes elsewhere are `du`'s, which counts a file shared
+    with another folder in full though deleting one of them returns nothing."""
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import wsback
+    deadline = time.monotonic() + BACK_SECONDS
+    with futures.ThreadPoolExecutor(max_workers=4) as pool:
+        sizes = pool.map(lambda j: wsback.at_least(j[0], j[1], deadline), jobs.values())
+        return {path: n // 1024 for path, n in zip(jobs, sizes)}
+
+
+def back_words(kb: int) -> str:
+    return f"at least {human(kb)} comes back" if kb > 0 else \
+        "how much comes back is not known: its files are shared with other folders"
+
+
 KEEP_UNKNOWN_KB = 100 * 1024    # past this, unclassified files are refused, not copied
 
 
@@ -4201,6 +4221,11 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
     plan["kb"] = sum(w.size_kb for w in cands if w.size_kb > 0)
     if plan_mismatch("reap", args, plan["plan"]):
         return 3
+    back = comes_back({w.path: ([w.path], [os.path.join(w.path, e) for e in (
+        ([] if discard else list(w.precious_hits))
+        + ([] if discard_unknown or w.path in dropped else list(w.unknown_paths))
+        + (changes.get(w.path) or []))]) for w in cands})
+    plan["back_kb"] = sum(back.values())
     if not cands:
         print(f"{C.dim}nothing to reap.{C.off}")
         return 0
@@ -4247,7 +4272,8 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             verb = f"{C.yellow}discarding{C.off}" if discard_unknown else f"{C.cyan}keeping{C.off}"
             print(f"           {verb} {len(unknown)} unclassified ignored path"
                   f"{'s' if len(unknown) != 1 else ''} not recognised as build output: {shown}{C.off}")
-    print(f"\n{len(cands)} worktrees" + (f", {human(total)}" if total > 0 else ""))
+    print(f"\n{len(cands)} worktrees" + (f", {human(total)} on disk; {back_words(plan['back_kb'])}"
+                                         if total > 0 else ""))
     if plan["kept_in"] or plan["keeps_unknown"]:
         print(f"{C.dim}files git cannot give back are copied to {kept_root()} "
               f"first — --discard-precious and --discard-unknown delete them instead{C.off}")
@@ -4349,9 +4375,11 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             print(f"{C.red}failed{C.off}  {w.repo}/{w.name} {C.dim}{err[:90]}{C.off}")
     progress(len(cands), len(cands), "")
     save_size_cache()
-    plan.update(done=True, removed=removed, failed=failed, freed_kb=freed, completed_paths=completed)
+    plan.update(done=True, removed=removed, failed=failed, freed_kb=freed, completed_paths=completed,
+                back_kb=sum(back[path] for path in completed))
     print(f"\n{removed} removed" + (f", {failed} failed" if failed else "")
-          + (f", {human(freed)} returned" if removed and total > 0 else ""))
+          + (f", {human(freed)} off the disk count; {back_words(plan['back_kb'])}"
+             if removed and total > 0 else ""))
     return 1 if failed else 0
 
 
@@ -4582,6 +4610,9 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
     if not targets:
         print(f"{C.dim}nothing reclaimable under that filter.{C.off}")
         return 0
+    back = comes_back({w.path: ([os.path.join(w.path, rel) for rel in w.reclaim_paths], [])
+                       for w in targets})
+    plan["back_kb"] = sum(back.values())
 
     total = plan["kb"]
     for w in targets:
@@ -4594,7 +4625,8 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
             print(f"           {C.yellow}keeping{C.off} {C.dim}"
                   f"{', '.join(w.precious_hits[:5])}{C.off}")
 
-    print(f"\n{C.green}{human(total)}{C.off} reclaimable from {len(targets)} worktrees")
+    print(f"\n{C.green}{human(total)}{C.off} reclaimable from {len(targets)} worktrees; "
+          f"{back_words(plan['back_kb'])}")
     protected = sorted({p for w in targets for p in w.precious_hits})
     if protected:
         print(f"{C.dim}never touched: {', '.join(protected[:6])}"
@@ -4648,8 +4680,9 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
             print(f"{C.green}cleaned{C.off} {w.repo}/{w.name}")
     progress(len(targets), len(targets), "")
     save_size_cache()
-    plan.update(done=True, freed_kb=freed, failed=failed, completed_paths=completed)
-    print(f"\n{C.bold}{human(freed)}{C.off} returned"
+    plan.update(done=True, freed_kb=freed, failed=failed, completed_paths=completed,
+                back_kb=sum(back[path] for path in completed))
+    print(f"\n{C.bold}{human(freed)}{C.off} deleted; {back_words(plan['back_kb'])}"
           + (f", {failed} failures" if failed else ""))
     return 1 if failed else 0
 
@@ -5773,7 +5806,8 @@ HIDDEN_BY_DEFAULT = (MERGED, EMPTY, TRUNK)
 
 EPILOG = """\
 examples
-  ws                     what is in flight, here or everywhere
+  ws space               what fills this Mac, and what grew since last time
+  ws                     every worktree and where it stands
   ws --all               include finished, empty and trunk
   ws size                disk held per worktree, and what is reclaimable
   ws clean --stale       free build output from forgotten work (dry run)
@@ -5823,7 +5857,7 @@ def add_global_flags(p: argparse.ArgumentParser, after_verb: bool = False) -> No
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="ws", description="what am I in the middle of, and what is it costing me?",
+        prog="ws", description="what is filling this Mac, and what can I clear without losing work?",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"ws (work-state) {VERSION}")
     add_global_flags(p)
@@ -5913,6 +5947,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[after],
                    help="explain base-branch resolution per repo")
 
+    sp = sub.add_parser("space", parents=[after],
+                        help="what fills this whole Mac, what grew, and what is usually safe to clear")
+    sp.add_argument("--seconds", type=int, metavar="N", help="stop measuring after N seconds (default 60)")
+    sp.add_argument("--last", action="store_true", help="show the last report again without measuring")
     sub.add_parser("disk", parents=[after],
                    help="developer disk outside worktrees: simulators, Xcode, build and app caches")
     sub.add_parser("ports", parents=[after],
@@ -6042,7 +6080,7 @@ def disk_plan(home: str, sims: Optional[dict], env: Dict[str, str]) -> List[dict
     add("Build caches", "Gradle", h(".gradle", "caches"), REBUILDS,
         "dependency and build caches for every Gradle project", "delete ~/.gradle/caches (stop Gradle daemons first)")
     add("Build caches", "pnpm store", h("Library", "pnpm", "store"), REBUILDS,
-        "content-addressed packages every pnpm project links to", "pnpm store prune")
+        "packages every pnpm project links to; prune removes only the unused ones", "pnpm store prune")
     add("Build caches", "npm cache", h(".npm"), REBUILDS, "downloaded packages", "npm cache clean --force")
     add("Build caches", "SwiftPM", h("Library", "Caches", "org.swift.swiftpm"), REBUILDS,
         "Swift package checkouts and manifests", "")
@@ -6147,6 +6185,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "config":
         return cmd_config(args)
+
+    if args.cmd == "space":
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import wsspace
+        return wsspace.run(args.seconds or wsspace.DEFAULT_SECONDS, everything=args.all, as_json=args.json,
+                           last=args.last, color=args.color, progress=args.progress)
 
     global _SIZE_CACHE_TTL, _REPO_SCAN_TTL, _UNSEEN_TTL, _state_ignore_file
     if args.refresh:

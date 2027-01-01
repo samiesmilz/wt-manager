@@ -87,7 +87,7 @@ struct PlanSheet: View {
         .onAppear { remember() }
         .onChange(of: plan.stage) { stage in
             remember()
-            guard stage == .done, !reduceMotion, let kb = plan.result?.freedKb, kb > 0 else { return }
+            guard stage == .done, !reduceMotion, let kb = plan.result?.backKb, kb > 0 else { return }
             counted = 0
             withAnimation(.easeOut(duration: 0.8)) { counted = Double(kb) }
         }
@@ -239,7 +239,11 @@ struct PlanSheet: View {
         let noun: String = base + extra
         return HStack(alignment: .top, spacing: 36) {
             if p.kb > 0 {
-                figure(Store.human(p.kb), "returned to the disk", tint: Palette.safeInk)
+                if p.backKb > 0 {
+                    figure(Store.human(p.backKb), "comes back, at least", tint: Palette.safeInk)
+                }
+                figure(Store.human(p.kb), p.backKb > 0 ? "in size" : "in size, shared with other folders: little may come back",
+                       tint: Color.primary)
             }
             figure("\(n)", noun, tint: Color.primary)
             Spacer(minLength: 0)
@@ -250,16 +254,16 @@ struct PlanSheet: View {
     private func doneStats(_ r: Store.PlanResult) -> some View {
         let n: Int = max(r.completedPaths.count, r.removed)
         return HStack(alignment: .top, spacing: 36) {
-            if r.freedKb > 0 {
+            if r.backKb > 0 {
                 VStack(alignment: .leading, spacing: 2) {
-                    CountUp(kb: counted ?? Double(r.freedKb))
+                    CountUp(kb: counted ?? Double(r.backKb))
                         .font(.system(size: 30, weight: .bold)).monospacedDigit()
                         .foregroundStyle(Palette.safeInk)
-                    Text(kind == .reap ? "returned to the disk" : "of build output deleted")
+                    Text("came back, at least")
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Store.human(r.freedKb) + (kind == .reap ? " returned to the disk" : " of build output deleted"))
+                .accessibilityLabel("At least " + Store.human(r.backKb) + " came back")
             }
             if r.failed > 0 {
                 figure("\(r.failed)", r.failed == 1 ? "folder left in place" : "folders left in place",

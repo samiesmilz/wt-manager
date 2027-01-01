@@ -253,7 +253,7 @@ struct FoldersView: View {
         let total: Int = cacheKb - overlap + safeKb
         if total > 0 {
             VStack(alignment: .leading, spacing: 2) {
-                Text("You could free")
+                Text("You could clear up to")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 Text(Store.human(total))
                     .font(.system(size: 44, weight: .bold)).monospacedDigit()

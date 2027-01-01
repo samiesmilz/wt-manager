@@ -363,15 +363,21 @@ struct Header: View {
         guard let env = store.envelope else {
             return store.phase == "measuring disk" ? "Measuring disk…" : "Reading your repos…"
         }
+        if store.page == .space, let space = store.space, space.clearableBytes > 0 {
+            return "Up to \(SpaceReport.size(space.clearableBytes)) is usually safe to clear"
+        }
         if store.page == .running, let running = store.running { return running.headline }
         return env.headline
     }
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Button("Refresh") { store.refresh(measureDisk: true) }
-                .buttonStyle(.wt(.quiet))
-                .help("Refresh, measuring disk").disabled(store.busy)
+            // Space has its own button: this one reads the project folders.
+            if store.page != .space {
+                Button("Refresh") { store.refresh(measureDisk: true) }
+                    .buttonStyle(.wt(.quiet))
+                    .help("Refresh, measuring disk").disabled(store.busy)
+            }
         }
     }
 }
