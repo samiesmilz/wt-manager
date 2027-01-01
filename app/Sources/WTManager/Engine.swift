@@ -192,7 +192,7 @@ final class Engine {
     func space(last: Bool, gentle: Bool = false, progress: ((Progress) -> Void)? = nil,
                completion: @escaping (Result<Data, Error>) -> Void) {
         ask(["--json"] + (last ? ["space", "--last"] : ["--progress", "space"] + (gentle ? ["--gentle", "--seconds", "240"] : [])),
-            on: spaceQueue, spaceChild, timeout: last ? 25 : gentle ? 320 : 120, progress: progress, completion: completion)
+            on: spaceQueue, spaceChild, timeout: last ? 25 : gentle ? 440 : 240, progress: progress, completion: completion)
     }
 
     /// `ws clear`. On the report's channel: clearing and measuring at once

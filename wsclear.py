@@ -144,14 +144,14 @@ def weigh_old(ts: Sequence[Target], seconds: float) -> List[Target]:
     return [t for t in ts if t.bytes >= FLOOR]
 
 
-def find_old(home: str, seconds: float = 90) -> Tuple[List[Target], List[dict]]:
-    """A full search: what may go, and the work that is only on this Mac."""
-    began = time.monotonic()
+def find_old(home: str) -> Tuple[List[Target], List[dict]]:
+    """A full search: what may go, and the work that is only on this Mac.
+
+    About 15 seconds for 600,000 files, and several times that while something
+    else is building, so it has a time of its own. Cut short, it says nothing."""
     roots = [r for r in ws.load_config().get("roots") or [] if os.path.isdir(r)]
-    found = wsold.find(home, others=ws.find_repos(roots) if roots else (), deadline=began + seconds * 0.6)
-    left = began + seconds - time.monotonic()
-    # A size that ran out of time would read as nothing, so this has its own floor.
-    return weigh_old(old_targets(found.builds, found.images), max(left, 30)), found.work
+    found = wsold.find(home, others=ws.find_repos(roots) if roots else (), deadline=time.monotonic() + 75)
+    return weigh_old(old_targets(found.builds, found.images), 30), found.work
 
 
 def recall_old(home: str, saved: Dict[str, dict], thorough: bool) -> List[Target]:

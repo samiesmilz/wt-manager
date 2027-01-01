@@ -672,8 +672,9 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
     # After the folders, not beside them: twelve readers leave it no room, and
     # by now macOS remembers most of what it asks for.
     work: Optional[List[dict]]
+    ws.progress(99, 100, "looking through old projects")
     try:
-        left_behind, work = wsclear.find_old(home, max(deadline - time.monotonic(), 20))
+        left_behind, work = wsclear.find_old(home)
     except wsold.TooSlow:
         # What was known still stands, as far as a quick look can tell.
         known = recent_old()
