@@ -57,6 +57,16 @@ class Home(unittest.TestCase):
         self.put(rel + "/node_modules/.modules.yaml"); self.put(rel + "/node_modules/a/index.js")
         return f"{self.home}/{rel}/node_modules"
 
+    def swift(self, rel):
+        """What SwiftPM leaves: a bare copy of a package and a clone of that."""
+        self.put(rel + "/workspace-state.json")
+        self.repo("state/dep", push=False); self.git("state/dep", "tag", "1.0")
+        os.makedirs(f"{self.home}/{rel}/repositories"); os.makedirs(f"{self.home}/{rel}/checkouts")
+        self.git(rel, "clone", "-q", "--mirror", self.home + "/state/dep", "repositories/dep")
+        self.git(rel, "clone", "-q", "repositories/dep", "checkouts/dep"); self.git(rel + "/checkouts/dep", "checkout", "-q", "1.0")
+        shutil.rmtree(self.home + "/state/dep")
+        return f"{self.home}/{rel}", rel + "/checkouts/dep"
+
     def image(self, rel, inside="blobs/sha256/abc"):
         src = self.put("state/layer")
         Path(self.home, rel).parent.mkdir(parents=True, exist_ok=True)
@@ -89,8 +99,7 @@ class LeftBehind(Home):
         self.put(TASK + "/core/target/CACHEDIR.TAG", wsold.ws.CACHEDIR_SIGNATURE.decode())
         self.packages("Downloads/old"); self.put("Downloads/old/package.json")
         self.put(TASK + "/.pnpm-store/v10/files/a")
-        for n in ("checkouts/p/.git/HEAD", "repositories/p/HEAD", "workspace-state.json"):
-            self.put(TASK + "/ios/" + n)
+        self.swift(TASK + "/ios")
         self.age()
         self.both(made)
 
@@ -126,6 +135,24 @@ class LeftBehind(Home):
         self.repo(TASK + "/web"); path = self.packages(TASK + "/web")
         self.put(TASK + "/web/node_modules/fork/.git/HEAD"); self.age()
         self.assertEqual(wsold.again(self.home, [path], thorough=True), [])
+
+    def test_a_package_someone_edited_in_place_is_kept(self):
+        def edit(dep): self.put(dep + "/package.json", "mine")
+        def add(dep): self.put(dep + "/new.swift")
+        def commit(dep): self.git(dep, "commit", "--allow-empty", "-qm", "mine")
+        def tagged(dep): commit(dep); self.git(dep, "tag", "mine"); self.git(dep, "checkout", "-q", "1.0")
+        def stash(dep): edit(dep); self.git(dep, "stash")
+        def broken(dep): self.put(dep + "/.git/HEAD", "garbage")
+        for i, change in enumerate((None, edit, add, commit, tagged, stash, broken)):
+            with self.subTest(change and change.__name__):
+                path, dep = self.swift(f"{TASK}{i}/ios")
+                if change:
+                    change(dep)
+                self.age()
+                self.assertEqual(wsold.again(self.home, [path], thorough=True), [] if change else [path])
+                t = wsclear.Target("x", "x", "", [path])
+                self.assertEqual(wsclear.clear(t, self.home, lambda: [])[0], "skipped" if change else "cleared")
+                self.assertEqual(os.path.exists(f"{self.home}/{dep}"), bool(change))
 
     def test_someone_working_there_keeps_it(self):
         self.repo(TASK + "/web"); path = self.packages(TASK + "/web"); self.age()
@@ -190,6 +217,17 @@ class OnlyHere(Home):
         self.git(TASK + "/c", "add", "node_modules")                    # someone means to commit it
         self.age()
         self.assertEqual([(os.path.basename(w["path"]), w["files"]) for w in self.find().work], [("b", 1), ("c", 1)])
+
+    def test_a_folder_on_this_mac_is_not_a_server(self):
+        for url in ("https://h/a.git", "ssh://h/a", "git@h:a.git", "h:a/b", "git://h/a", "HTTPS://h/a"):
+            self.assertTrue(wsold.on_server(url), url)
+        for url in ("backup.git", "backups/a.git", "/a", "./a", "../a", "~/a", "file:///a", "FILE:///a", "a/b:c", "ext::sh x"):
+            self.assertFalse(wsold.on_server(url), url)
+        rel = TASK + "/web"
+        self.repo(rel, push=False); self.put(rel + "/.gitignore", "backup.git\n"); self.git(rel, "commit", "-qam", "two")
+        self.git(rel, "init", "-q", "--bare", "backup.git"); self.git(rel, "remote", "add", "origin", "backup.git")
+        self.git(rel, "push", "-q", "origin", "main"); self.age()
+        self.assertEqual([w["commits"] for w in self.find().work], [2])
 
     def test_a_repository_git_cannot_read_is_named(self):
         self.repo(TASK + "/web"); self.put(TASK + "/web/.git/HEAD", "garbage"); self.age()

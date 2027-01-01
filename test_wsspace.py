@@ -149,6 +149,24 @@ class Growth(unittest.TestCase):
         old, new = ({"areas": {"~/code": {**self.area(gb), "split": split}}} for gb, split in ((2, []), (5, ["/x"])))
         self.assertEqual(S.changes(old, new), [])
 
+    def test_folders_macos_starts_or_stops_refusing_are_not_growth(self):
+        def run(gb, refused): return {"areas": {"App data": {**self.area(gb), "unreadable": refused}}}
+        self.assertEqual(S.changes(run(2, 3), run(9, 0)), [])
+        self.assertEqual(S.changes({"areas": {"App data": self.area(2)}}, run(9, 3)), [])      # from before this was noted
+        self.assertEqual([c[0] for c in S.changes(run(2, 3), run(9, 3))], [7 * 10 ** 9])
+
+    def test_a_size_from_an_earlier_run_is_saved_as_incomplete(self):
+        def old(plan, *_):
+            for a in plan.areas:
+                a.bytes = 10 ** 9
+            plan.areas[0].older.append("/x")
+        none = mock.Mock(return_value=(1, "", ""))
+        with mock.patch.object(S, "measure", old), mock.patch.object(S.ws, "sh", none), mock.patch.object(S, "ROOTS", ()), \
+                mock.patch.object(S.wsclear, "survey", lambda *a: []), mock.patch.object(S.wsclear, "find_old", lambda h: ([], [])), \
+                tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home, "XDG_STATE_HOME": home}):
+            areas = S.build_report(5, 1, None, {"at": 0, "folders": {}, "slow": []})[1]["areas"].values()
+        self.assertEqual([a["complete"] for a in areas].count(False), 1)
+
     def test_history_survives_a_line_cut_off_mid_write(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "deep" / "history.jsonl"

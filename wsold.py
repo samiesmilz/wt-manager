@@ -198,7 +198,9 @@ def remotes(repo: str) -> Dict[str, str]:
 
 
 def on_server(url: str) -> bool:
-    return not url.startswith(("/", ".", "~", "file:"))
+    """Whether git would go over the network for it. A relative path like
+    `backup.git` is a folder on this Mac; `host:path` is not."""
+    return bool(re.match(r"(?!file:)[a-z][a-z0-9+.-]*://|[^/:]+:(?!:|//)", url, re.I))
 
 
 def _lines(repo: str, args: Sequence[str], given: Iterable[str] = (), timeout: int = 60,
@@ -391,6 +393,35 @@ def holds_repo(path: str) -> bool:
     return False
 
 
+# What a tool's own clone has in its history of moves. Anything else was a person.
+MOVES = ("clone:", "checkout:", "reset:", "fetch", "remote update", "branch: Created", "branch: Reset", "update by push",
+         "pull: Fast-forward", "pull --ff-only: Fast-forward")
+
+
+def worked_in(path: str) -> str:
+    """The first checkout in here that holds someone's own changes, commits or
+    stashes, or that git cannot vouch for. Tools download packages as git
+    clones, and people sometimes edit those in place. "" when there is none."""
+    def refuse(error: OSError) -> None:
+        raise error
+    try:
+        for top, dirs, files in os.walk(path, onerror=refuse):
+            if ".git" in dirs:
+                dirs.remove(".git")
+            elif ".git" not in files:
+                continue
+            # Without this, git would answer for a repository further up.
+            if ws.git(["rev-parse", "--show-toplevel"], cwd=top)[1] != os.path.realpath(top):
+                return top
+            moves = _lines(top, ["log", "--walk-reflogs", "--all", "--format=%gs"])
+            own = _lines(top, ["rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags", "--"])
+            if changed(top) != [] or own != [] or moves is None or not all(m.startswith(MOVES) for m in moves):
+                return top
+    except OSError as e:
+        return str(e.filename or path)
+    return ""
+
+
 def find(home: str, now: Optional[float] = None, others: Sequence[str] = (), deadline: Optional[float] = None,
          backups: Sequence[str] = ()) -> Found:
     """`others` are repositories elsewhere that may know a commit was pushed,
@@ -460,7 +491,7 @@ def again(home: str, paths: Sequence[str], now: Optional[float] = None, thorough
             if tracked(path):
                 return False
             names, beside = set(os.listdir(path)), set(os.listdir(os.path.dirname(path)))
-            return kind_of(path, names, beside) == "sources" or not holds_repo(path)
+            return not (worked_in(path) if kind_of(path, names, beside) == "sources" else holds_repo(path))
 
         return [p for p, ok in zip(left, pool.map(fine, left)) if ok]
 

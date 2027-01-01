@@ -412,13 +412,16 @@ def save_snapshot(path: Path, snap: dict) -> None:
 def changes(old: dict, new: dict, threshold: int = GREW) -> List[Tuple[int, str, List[Tuple[int, str]]]]:
     """[(bytes, area, [(bytes, part)])], biggest growth first. An area either
     run did not finish is left out, since half a number is not growth, and so
-    is one that was split differently, which can change a size by itself."""
+    is one that was split differently or where macOS refused more or fewer
+    folders, which can change a size by itself."""
     out = []
     for name in set(old["areas"]) | set(new["areas"]):
         a, b = old["areas"].get(name), new["areas"].get(name)
         if (a and not a["complete"]) or (b and not b["complete"]):
             continue
         if a and b and a.get("split") != b.get("split"):
+            continue
+        if (a or b).get("unreadable", 0) != (b or a).get("unreadable", 0):
             continue
         delta = (b["bytes"] if b else 0) - (a["bytes"] if a else 0)
         if abs(delta) < threshold:
@@ -734,7 +737,7 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
     snapshot = {
         "at": int(now),
         "free": boot["free"] if boot else None,
-        "areas": {r["name"]: {"bytes": r["bytes"], "complete": not r["unfinished"],
+        "areas": {r["name"]: {"bytes": r["bytes"], "complete": not r["unfinished"] and not r["older"], "unreadable": r["unreadable"],
                               "split": sorted(plan.opened.get(r["name"], [])),
                               "parts": {k: v for k, v in r["parts"].items() if v >= PART_KEPT}} for r in rows},
     }

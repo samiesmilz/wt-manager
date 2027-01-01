@@ -329,6 +329,9 @@ def clear(t: Target, home: str, procs: Optional[Callable] = None) -> Tuple[str, 
     for p in t.paths:
         if not ours(p, home):
             return "failed", "the folder moved since it was reviewed"
+        mine = wsold.worked_in(p)
+        if mine:
+            return "skipped", f"a checkout inside has changes of its own, or could not be checked: {mine}"
         left += empty(p)
     return ("partly", f"{left} item{'s' if left != 1 else ''} would not go") if left else ("cleared", "")
 
