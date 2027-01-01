@@ -12,9 +12,6 @@ import WTManagerKit
 /// it will signal before it does.
 struct RunningView: View {
     @ObservedObject var store: Store
-    /// One task's folder (the Focus pane's Servers tab): only its card, no
-    /// page title, no other apps' ports, no scroll view of its own.
-    var scope: String? = nil
     @State private var pending: Pending? = nil
     @State private var probe = WindowProbe.Box()
     /// Fast enough to feel live, slow enough that reading three process
@@ -29,28 +26,18 @@ struct RunningView: View {
     }
 
     var body: some View {
-        if scope != nil {
-            content.padding(0)
-        } else {
-            ScrollView { content.padding(28) }
-        }
+        ScrollView { content.padding(28) }
     }
 
     private var content: some View {
             VStack(alignment: .leading, spacing: 20) {
-                if scope == nil {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Running").font(.system(size: TypeScale.title, weight: .semibold))
                     Text("Dev servers listening on this Mac, under the worktree they were started in. Checked every few seconds while this page is open.")
                         .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                }
                 if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
-                if let note = store.taskNote {
-                    Banner(tone: .warning, symbol: "terminal", title: note, detail: "", outer: 0,
-                           onDismiss: { store.taskNote = nil }) { EmptyView() }
-                }
                 if let error = store.runningError {
                     Banner(tone: .error, symbol: "exclamationmark.triangle", title: "Running servers could not be read",
                            detail: error, outer: 0) {
@@ -58,7 +45,7 @@ struct RunningView: View {
                     }
                 }
                 if let running = store.running {
-                    let shown = running.worktrees.filter { scope == nil || $0.path == scope }
+                    let shown = running.worktrees
                     if shown.isEmpty {
                         CardBox {
                             VStack(alignment: .leading, spacing: 4) {
@@ -72,7 +59,7 @@ struct RunningView: View {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(shown) { wt in card(wt) }
                     }
-                    if scope == nil && !running.other.isEmpty { others(running.other) }
+                    if !running.other.isEmpty { others(running.other) }
                 } else if store.runningError == nil {
                     Text("Looking for listening ports…")
                         .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
@@ -117,13 +104,6 @@ struct RunningView: View {
                     subtitle(wt)
                 }
                 Spacer(minLength: 8)
-                if let task = wt.task {
-                    Button("Open terminal") { store.openTaskTerminal(task) }
-                        .buttonStyle(.wt(.quiet))
-                        .help("Attach to tmux session \(task.session) in a new terminal window")
-                    Button("Logs") { store.openTaskLog(task) }
-                        .buttonStyle(.wt(.quiet)).help(task.logPath)
-                }
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) }
                     .buttonStyle(.wt(.quiet)).help(wt.path)
             }
@@ -156,11 +136,6 @@ struct RunningView: View {
                 Text(label).font(.system(size: TypeScale.secondary))
                     .foregroundStyle(behind > 0 ? Palette.riskInk : Palette.muted)
                     .lineLimit(1)
-            }
-            if let task = wt.task {
-                Text(task.label).font(.system(size: TypeScale.secondary, design: .monospaced))
-                    .foregroundStyle(task.sessionAlive == false ? Palette.riskInk : Palette.muted)
-                    .lineLimit(1).truncationMode(.middle)
             }
         }
     }
