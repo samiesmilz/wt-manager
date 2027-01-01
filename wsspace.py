@@ -147,8 +147,9 @@ class Plan:
         self.home, self.areas = home, areas
         self.claims: Dict[str, Area] = {p.rstrip("/"): a for a in areas for p in a.paths}
         # How many levels to open below a path.
-        self.split: Dict[str, int] = {p: 1 for p in slow}
-        self.split.update({p.rstrip("/"): a.split for a in areas if a.split for p in a.paths})
+        self.split: Dict[str, int] = {p.rstrip("/"): a.split for a in areas if a.split for p in a.paths}
+        self.slow: Set[str] = set(slow)
+        self.opened: Dict[str, List[str]] = {}      # slow folders split, by row
         # Folders that must be opened because something under them has a row.
         self.ancestors: Set[str] = {home}
         for p in self.claims:
@@ -184,6 +185,14 @@ class Plan:
         if os.path.islink(path) or not os.path.isdir(path):
             return
         levels = max(levels, self.split.get(path, 0))
+        # `du` counts a hard-linked file once per call, so a folder measured in
+        # pieces can come out bigger than whole (conda: 4.7 GB became 7.2).
+        # Only rows already marked as counting shared files are split for speed.
+        if path in self.slow and not levels and path not in self.ancestors:
+            area = self.owner(path)[0]
+            if area.shared:
+                levels = 1
+                self.opened.setdefault(area.name, []).append(path)
         if path not in self.ancestors and not levels:
             self.units.append(Unit([path], self.owner(path)[0]))
             return
@@ -212,7 +221,7 @@ class Plan:
 
         # A folder with thousands of children is a cache of small things.
         deeper = len(folders) <= MAX_SEPARATE
-        opened = [p for p in folders if p in self.ancestors or p in self.split or (deeper and below(p) > 0)]
+        opened = [p for p in folders if p in self.ancestors or p in self.split or p in self.slow or (deeper and below(p) > 0)]
         whole = [p for p in folders if p not in set(opened)]
         for p in opened:
             self.add(p, below(p) if deeper else 0)
@@ -381,11 +390,14 @@ def save_snapshot(path: Path, snap: dict) -> None:
 
 def changes(old: dict, new: dict, threshold: int = GREW) -> List[Tuple[int, str, List[Tuple[int, str]]]]:
     """[(bytes, area, [(bytes, part)])], biggest growth first. An area either
-    run did not finish is left out: half a number is not growth."""
+    run did not finish is left out, since half a number is not growth, and so
+    is one that was split differently, which can change a size by itself."""
     out = []
     for name in set(old["areas"]) | set(new["areas"]):
         a, b = old["areas"].get(name), new["areas"].get(name)
         if (a and not a["complete"]) or (b and not b["complete"]):
+            continue
+        if a and b and a.get("split") != b.get("split"):
             continue
         delta = (b["bytes"] if b else 0) - (a["bytes"] if a else 0)
         if abs(delta) < threshold:
@@ -604,11 +616,12 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
         "at": int(now),
         "free": boot["free"] if boot else None,
         "areas": {r["name"]: {"bytes": r["bytes"], "complete": not r["unfinished"],
+                              "split": sorted(plan.opened.get(r["name"], [])),
                               "parts": {k: v for k, v in r["parts"].items() if v >= PART_KEPT}} for r in rows},
     }
     # A folder that was split stays split: its children are quick now, and
     # that is why.
-    slowest = sorted((u for u in plan.units if len(u.paths) == 1 and u.seconds >= SLOW_UNIT),
+    slowest = sorted((u for u in plan.units if len(u.paths) == 1 and u.area.shared and u.seconds >= SLOW_UNIT),
                      key=lambda u: -u.seconds)[:SLOW_PER_RUN]
     folders = {u.key: {"bytes": u.bytes, "seconds": round(u.seconds, 2), "at": int(now)}
                if u.done else memory["folders"][u.key]

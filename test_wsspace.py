@@ -68,10 +68,20 @@ class Counting(Tree):
         whole = int(subprocess.run(["du", "-sk", str(self.home)], stdout=subprocess.PIPE).stdout.split()[0])
         self.assertEqual(sum(self.sizes(self.measured()).values()) // 1024, whole)
 
-    def test_splitting_a_slow_folder_does_not_change_its_size(self):
+    def test_hard_links_are_not_counted_twice_because_a_folder_was_slow(self):
+        write(self.home / ".sometool/pkgs/lib", 900)
+        (self.home / ".sometool/envs").mkdir()
+        os.link(self.home / ".sometool/pkgs/lib", self.home / ".sometool/envs/lib")
         before = self.sizes(self.measured())
-        slow = [str(self.home / ".sometool"), str(self.home / "Library/Caches/Homebrew")]
-        self.assertEqual(self.sizes(self.measured(slow)), before)
+        self.assertEqual(self.sizes(self.measured([str(self.home / ".sometool")])), before)
+
+    def test_a_slow_folder_marked_as_shared_is_split_and_still_all_counted(self):
+        site = str(self.home / "code/site/app")
+        write(self.home / "code/site/app/lib/a", 40)
+        plan = self.measured([site])
+        self.assertEqual(plan.opened, {"~/code": [site]})
+        self.assertIn(site + "/lib", [u.key for u in plan.units])
+        self.assertEqual(self.sizes(plan), self.sizes(self.measured()))
 
     def test_many_children_are_batched_and_all_counted(self):
         for i in range(S.MAX_SEPARATE + 20):
@@ -134,6 +144,10 @@ class Growth(unittest.TestCase):
         whole, half = {"areas": {"Downloads": self.area(9)}}, {"areas": {"Downloads": self.area(2, False)}}
         self.assertEqual(S.changes(whole, half), [])
         self.assertEqual(S.changes(half, whole), [])
+
+    def test_a_folder_measured_another_way_is_not_growth(self):
+        old, new = ({"areas": {"~/code": {**self.area(gb), "split": split}}} for gb, split in ((2, []), (5, ["/x"])))
+        self.assertEqual(S.changes(old, new), [])
 
     def test_history_survives_a_line_cut_off_mid_write(self):
         with tempfile.TemporaryDirectory() as d:
