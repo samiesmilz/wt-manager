@@ -216,6 +216,15 @@ ws reap                       # preview eligible worktree removal
 ws ports                      # dev servers listening now, by worktree
 ```
 
+From a source checkout, see what fills the whole Mac, not only your repositories. It takes about a minute, and it only reports:
+
+```sh
+python3 wsspace.py            # biggest users, what grew, what is usually safe to clear
+python3 wsspace.py --all      # every place, however small
+```
+
+Sizes marked `*` may count shared (cloned) files more than once, so none of them is a promise of what deleting would give back.
+
 Explicitly act on a checkout after reviewing it:
 
 ```sh
