@@ -1,9 +1,10 @@
-"""Clear caches that come back by themselves, after showing exactly what goes.
+"""Clear what can be downloaded or built again, after showing exactly what goes.
 
 `ws clear` lists them. `ws clear NAME... --yes` clears the ones you name.
-Only what a tool downloads or builds again is ever on the list, each place is
-written out below, and anything a running program is using is left alone. The
-check is made again right before each one is cleared.
+Only what a tool downloads or builds again is ever on the list. Each cache is
+written out below; what old projects left behind is recognised by `wsold`.
+Anything a running program is using is left alone. The check is made again
+right before each one is cleared.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+import wsold
 import wtmanager as ws
 
 FLOOR = 100_000_000             # smaller is not worth a line
@@ -37,6 +39,8 @@ class Target:
     easy: bool = False                          # nobody would notice it is gone
     words: str = ""                             # busy while a command line matches
     up_to: bool = False                         # the tool decides how much goes
+    old: bool = False                           # left by old projects: the folders themselves go
+    careful: bool = False                       # never ticked for anyone
     bytes: int = 0
     busy: str = ""
 
@@ -118,6 +122,49 @@ def ours(path: str, home: str) -> bool:
             and want.startswith(base + os.sep) and len(os.path.relpath(want, base).split(os.sep)) >= 2)
 
 
+OLD = ("old-builds", "old-images")
+
+
+def old_targets(builds: Sequence[str], images: Sequence[str]) -> List[Target]:
+    out = [Target("old-builds", "Packages and build output in old projects",
+                  "only in projects untouched for a month; to work on one again, install or build it again",
+                  list(builds), up_to=True, old=True),
+           Target("old-images", "Old release images",
+                  "each is named after a commit that was pushed, so it can be built again",
+                  list(images), old=True, careful=True)]
+    return [t for t in out if t.paths]
+
+
+def weigh_old(ts: Sequence[Target], seconds: float) -> List[Target]:
+    deadline = time.monotonic() + seconds
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for t in ts:
+            t.bytes = sum(pool.map(lambda p: max(ws.du_kb(p, max(1, int(deadline - time.monotonic())), cache=False), 0) * 1024,
+                                   t.paths))
+    return [t for t in ts if t.bytes >= FLOOR]
+
+
+def find_old(home: str, seconds: float = 90) -> Tuple[List[Target], List[dict]]:
+    """A full search: what may go, and the work that is only on this Mac."""
+    began = time.monotonic()
+    roots = [r for r in ws.load_config().get("roots") or [] if os.path.isdir(r)]
+    found = wsold.find(home, others=ws.find_repos(roots) if roots else (), deadline=began + seconds * 0.6)
+    left = began + seconds - time.monotonic()
+    # A size that ran out of time would read as nothing, so this has its own floor.
+    return weigh_old(old_targets(found.builds, found.images), max(left, 30)), found.work
+
+
+def recall_old(home: str, saved: Dict[str, dict], thorough: bool) -> List[Target]:
+    """What the last report found, as far as it still holds."""
+    still = {i: wsold.again(home, saved[i]["paths"], thorough=thorough) for i in OLD if i in saved}
+    ts = old_targets(still.get("old-builds", []), still.get("old-images", []))
+    changed = [t for t in ts if t.paths != saved[t.id]["paths"]]
+    for t in ts:
+        t.bytes = saved[t.id]["bytes"]
+    gone = set(t.id for t in changed) - set(t.id for t in weigh_old(changed, 30))
+    return [t for t in ts if t.id not in gone]
+
+
 # ── Is anything using it ────────────────────────────────────────────────────
 
 def processes() -> Optional[List[Tuple[str, str]]]:
@@ -193,7 +240,7 @@ def plan_of(ts: Sequence[Target]) -> str:
 
 
 def as_dict(t: Target) -> dict:
-    return {"id": t.id, "name": t.name, "bytes": t.bytes, "up_to": t.up_to, "after": t.after, "easy": t.easy, "busy": t.busy,
+    return {"id": t.id, "name": t.name, "bytes": t.bytes, "up_to": t.up_to, "after": t.after, "easy": t.easy, "busy": t.busy, "careful": t.careful,
             "paths": t.paths, "command": " ".join(t.command)}
 
 
@@ -238,12 +285,41 @@ def empty(path: str) -> int:
     return left
 
 
+def remove(path: str) -> int:
+    """Takes a folder or a file away whole. Returns how many things would not go."""
+    try:
+        if os.path.isfile(path):
+            os.unlink(path)
+            return 0
+        left = empty(path)
+        if not left:
+            os.rmdir(path)
+        return left
+    except OSError:
+        return int(os.path.lexists(path))
+
+
+def clear_old(t: Target, home: str) -> Tuple[str, str]:
+    """Each place is asked everything again. One that changed is left alone
+    and does not hold up the others."""
+    fine = [p for p in wsold.again(home, t.paths, thorough=True) if ours(p if os.path.isdir(p) else os.path.dirname(p), home)]
+    if not fine:
+        return "skipped", "these projects changed or are in use"
+    left, kept = sum(remove(p) for p in fine), len(t.paths) - len(fine)
+    why = [f"{left} item{'s' if left != 1 else ''} would not go"] if left else []
+    if kept:
+        why.append(f"{kept} place{'s' if kept != 1 else ''} changed or came into use, so they were left alone")
+    return ("partly", "; ".join(why)) if why else ("cleared", "")
+
+
 def clear(t: Target, home: str, procs: Optional[Callable] = None) -> Tuple[str, str]:
     """(cleared | partly | skipped | failed, why). Checks again first: the
     review may be minutes old."""
     why = busy_with(t, (procs or processes)())
     if why:
         return "skipped", why
+    if t.old:
+        return clear_old(t, home)
     if t.command:
         rc, out, err = ws.sh(t.command, timeout=600)
         return ("cleared", "") if rc == 0 else ("failed", (err or out or "it did not say why").splitlines()[-1][:200])
@@ -266,7 +342,15 @@ def run(names: Sequence[str], yes: bool, plans: Sequence[str] = (), as_json: boo
         print("ws clear knows macOS caches and only runs on a Mac", file=sys.stderr)
         return 2
     home = os.path.realpath(os.path.expanduser("~"))
-    found = survey(home, known=wsspace.recent_clear(), only=names)
+    saved = wsspace.recent_old()
+    builtin = [n for n in names if n not in OLD]
+    found = survey(home, known=wsspace.recent_clear(), only=names) if builtin or not names else []
+    if not names or set(names) & set(OLD):
+        try:
+            old = find_old(home)[0] if saved is None else recall_old(home, saved, thorough=bool(names))
+        except wsold.TooSlow:
+            old = []
+        found = sorted(found + [t for t in old if not names or t.id in names], key=lambda t: -t.bytes)
     unknown = [n for n in names if n not in {t.id for t in found}]
     if unknown and not as_json:
         print(f"nothing to clear called {', '.join(unknown)}; `ws clear` lists the names", file=sys.stderr)

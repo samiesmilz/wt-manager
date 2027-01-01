@@ -9,7 +9,8 @@ final class SpaceCareTests: XCTestCase {
         try JSONDecoder().decode(ClearReview.self, from: Data(#"""
         {"items":[{"id":"npm","name":"npm","bytes":2000000000,"easy":true,"busy":"","plan":"a"},
                   {"id":"gradle","name":"Gradle","bytes":8000000000,"easy":false,"busy":"","plan":"b"},
-                  {"id":"yarn","name":"Yarn","bytes":1000000000,"easy":true,"busy":"an install is running","plan":"c","up_to":true}]}
+                  {"id":"yarn","name":"Yarn","bytes":1000000000,"easy":true,"busy":"an install is running","plan":"c","up_to":true},
+                  {"id":"old-images","name":"Old release images","bytes":9000000000,"careful":true,"busy":"","plan":"d"}]}
         """#.utf8)).items
     }
     private func memory(short: Bool, sims: Int = 0) throws -> MemoryReport {

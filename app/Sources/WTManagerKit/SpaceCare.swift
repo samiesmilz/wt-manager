@@ -1,6 +1,6 @@
 import Foundation
 
-/// One cache that comes back by itself, as `ws --json clear` lists it.
+/// One thing that can be downloaded or built again, as `ws --json clear` lists it.
 public struct Clearable: Decodable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
@@ -11,6 +11,8 @@ public struct Clearable: Decodable, Equatable, Identifiable, Sendable {
     public let after: String
     /// Nobody would notice it is gone.
     public let easy: Bool
+    /// Never ticked for anyone: making it again is work.
+    public let careful: Bool
     /// Why it has to wait, or empty.
     public let busy: String
     public let paths: [String]
@@ -18,7 +20,7 @@ public struct Clearable: Decodable, Equatable, Identifiable, Sendable {
     /// Names exactly what was reviewed; the engine refuses if that changed.
     public let plan: String
 
-    enum CodingKeys: String, CodingKey { case id, name, bytes, after, easy, busy, paths, command, plan, upTo = "up_to" }
+    enum CodingKeys: String, CodingKey { case id, name, bytes, after, easy, careful, busy, paths, command, plan, upTo = "up_to" }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -27,6 +29,7 @@ public struct Clearable: Decodable, Equatable, Identifiable, Sendable {
         upTo = try c.decodeIfPresent(Bool.self, forKey: .upTo) ?? false
         after = try c.decodeIfPresent(String.self, forKey: .after) ?? ""
         easy = try c.decodeIfPresent(Bool.self, forKey: .easy) ?? false
+        careful = try c.decodeIfPresent(Bool.self, forKey: .careful) ?? false
         busy = try c.decodeIfPresent(String.self, forKey: .busy) ?? ""
         paths = try c.decodeIfPresent([String].self, forKey: .paths) ?? []
         command = try c.decodeIfPresent(String.self, forKey: .command) ?? ""
@@ -39,7 +42,7 @@ public struct Clearable: Decodable, Equatable, Identifiable, Sendable {
     /// What is ticked before anyone chooses: what nobody would notice, or
     /// everything ready once the disk is nearly full.
     public static func suggested(_ items: [Clearable], diskLow: Bool) -> Set<String> {
-        Set(items.filter { $0.ready && ($0.easy || diskLow) }.map(\.id))
+        Set(items.filter { $0.ready && !$0.careful && ($0.easy || diskLow) }.map(\.id))
     }
 }
 
@@ -50,6 +53,14 @@ public struct Suggestion: Decodable, Equatable, Identifiable, Sendable {
     public let detail: String
     public let bytes: Int
     public let path: String
+    /// The places it is about, when there is more than one.
+    public let items: [Item]?
+    public struct Item: Decodable, Equatable, Identifiable, Sendable {
+        public let name: String
+        public let detail: String
+        public let path: String
+        public var id: String { path }
+    }
 }
 
 public struct ClearReview: Decodable, Equatable, Sendable {
@@ -162,7 +173,7 @@ public struct SpaceWatch: Codable, Equatable, Sendable {
 
         if current != nil || said.values.contains(where: { now - $0 < Self.day }) { return nil }
         func quiet(_ k: Kind) -> Bool { now - (said[k.rawValue] ?? -1e12) < (k == .low ? 1 : 7) * Self.day }
-        let help = ready >= 1_000_000_000 ? "Up to \(SpaceReport.size(ready)) of caches can go, and comes back only as you need it."
+        let help = ready >= 1_000_000_000 ? "Up to \(SpaceReport.size(ready)) can go, and is downloaded or built again only when you need it."
             : "Open Space to see what is filling it."
         var found: Nudge?
         if low, !quiet(.low) {
@@ -172,8 +183,8 @@ public struct SpaceWatch: Codable, Equatable, Sendable {
         } else if let memory, memory.short, let advice = memory.advice, !quiet(.memory) {
             found = Nudge(kind: .memory, title: "This Mac is short of memory, so it runs slower", detail: advice)
         } else if ready >= max(20_000_000_000, size / 50), !quiet(.pile) {
-            found = Nudge(kind: .pile, title: "\(SpaceReport.size(ready)) of caches have piled up",
-                          detail: "They come back only as you need them. Clear them when it suits you.")
+            found = Nudge(kind: .pile, title: "\(SpaceReport.size(ready)) can be cleared",
+                          detail: "Caches and old build output have piled up. They come back only as you need them.")
         }
         if let found { said[found.kind.rawValue] = now; current = found }
         return found

@@ -10,6 +10,8 @@ struct SpaceView: View {
     /// Nil until someone ticks or unticks; the suggestion stands until then.
     @State private var picked: Set<String>?
     @State private var showAll = false
+    /// Suggestions whose list is open. `WS_APP_OPEN=only-here` opens one for a picture.
+    @State private var opened = Set((ProcessInfo.processInfo.environment["WS_APP_OPEN"] ?? "").split(separator: ",").map(String.init))
 
     var body: some View {
         ScrollView {
@@ -76,7 +78,7 @@ struct SpaceView: View {
                 if !r.clear.isEmpty {
                     HStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Caches come back by themselves when something needs them.")
+                            Text("Nothing here is your work. It can all be downloaded or built again.")
                                 .font(.system(size: TypeScale.body, weight: .medium))
                             Text(picked == nil ? "Ticked: the ones you would not notice." : "You see exactly what goes before anything is deleted.")
                                 .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
@@ -145,6 +147,24 @@ struct SpaceView: View {
         }
     }
 
+    private func places(_ items: [Suggestion.Item]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(items) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.detail.prefix(1).uppercased() + item.detail.dropFirst())
+                            .font(.system(size: TypeScale.secondary, weight: .medium))
+                        Text(item.name).font(.system(size: TypeScale.caption, design: .monospaced)).foregroundStyle(Palette.muted)
+                            .lineLimit(1).truncationMode(.middle).help(item.path)
+                    }
+                    Spacer(minLength: 8)
+                    show(item.path, item.name).buttonStyle(.wt(.quiet))
+                }
+            }
+        }
+        .padding(.leading, 110).padding(.trailing, 20).padding(.bottom, 12)
+    }
+
     /// In use right now, so they are only named.
     @ViewBuilder
     private func waiting(_ items: [Clearable]) -> some View {
@@ -187,8 +207,11 @@ struct SpaceView: View {
                 ForEach(Array(r.suggest.enumerated()), id: \.element.id) { i, s in
                     if i > 0 { Hairline().padding(.horizontal, 20) }
                     line(amount: s.bytes > 0 ? SpaceReport.size(s.bytes) : "", title: s.title, detail: s.detail) {
-                        if !s.path.isEmpty { show(s.path, s.title) }
+                        if let items = s.items, !items.isEmpty {
+                            Button(opened.contains(s.id) ? "Hide list" : "See which") { opened.formSymmetricDifference([s.id]) }
+                        } else if !s.path.isEmpty { show(s.path, s.title) }
                     }
+                    if let items = s.items, opened.contains(s.id) { places(items) }
                 }
             }
         }

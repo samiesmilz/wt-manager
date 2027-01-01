@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import wsclear
+import wsold
 import wtmanager as ws
 
 CLEAR, LOOK, IN_USE = "clear", "look", "in use"
@@ -603,7 +604,7 @@ def days_left(path: Path, now: float, free: Optional[int]) -> Optional[int]:
     return int(free / a_day) if a_day >= GREW else None
 
 
-def suggest(rows: Sequence[dict], home: str, now: float, left: Optional[int]) -> List[dict]:
+def suggest(rows: Sequence[dict], home: str, now: float, left: Optional[int], work: Sequence[dict] = ()) -> List[dict]:
     """Things only a person can decide, each with why it is worth a look."""
     out: List[dict] = []
     by_name = {r["name"]: r for r in rows}
@@ -619,7 +620,13 @@ def suggest(rows: Sequence[dict], home: str, now: float, left: Optional[int]) ->
         old = [n for p, n in codex["parts"].items() if re.fullmatch(r"\d{4}-\d\d-\d\d", p) and p < month_ago]
         if sum(old) >= SHOW:
             add("codex", f"{len(old)} days of Codex work from over a month ago",
-                "They may hold work that was never pushed, so check before you delete.", sum(old), codex["paths"][0])
+                "What can be made again is offered for clearing. The rest may be the only copy, so check before you delete.",
+                sum(old), codex["paths"][0])
+    if work:
+        n = sum(w["copies"] + 1 for w in work)
+        add("only-here", f"{n} old project folder{'s hold' if n != 1 else ' holds'} work that is only on this Mac",
+            "Push it or copy it somewhere before you delete them. Going by what git last heard from the server.", 0, "")
+        out[-1]["items"] = [{"name": os.path.relpath(w["path"], home), "detail": wsold.say(w), "path": w["path"]} for w in work]
     for name in ("Your temporary folder", "Shared temporary folder"):
         row = by_name.get(name)
         for part, n in (row["shown_parts"] if row else []):
@@ -635,7 +642,7 @@ def suggest(rows: Sequence[dict], home: str, now: float, left: Optional[int]) ->
     trash = by_name.get("Trash")
     if trash and trash["bytes"] >= SHOW:
         add("trash", "The Trash is holding space", "It comes back when you empty it in Finder.", trash["bytes"], trash["paths"][0])
-    return sorted(out, key=lambda s: (s["id"] != "trend", -s["bytes"]))
+    return sorted(out, key=lambda s: (s["id"] not in ("trend", "only-here"), s["id"] != "trend", -s["bytes"]))
 
 
 def build_report(seconds: int, workers: int, previous: Optional[dict], memory: dict) -> Tuple[dict, dict, dict]:
@@ -662,6 +669,18 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
         names = simulator_names(sims.result()[1])
         swap_bytes = parse_swap(swap.result()[1])
         ready = [wsclear.as_dict(t) for t in ready.result()]
+    # After the folders, not beside them: twelve readers leave it no room, and
+    # by now macOS remembers most of what it asks for.
+    work: Optional[List[dict]]
+    try:
+        left_behind, work = wsclear.find_old(home, max(deadline - time.monotonic(), 20))
+    except wsold.TooSlow:
+        # What was known still stands, as far as a quick look can tell.
+        known = recent_old()
+        left_behind = wsclear.recall_old(home, known or {}, False)
+        work = (load_last() or {}).get("work") if known is not None else None
+        problems.append("old projects: they took too long to read" + ("" if work is None else ", so the last answer is used"))
+    ready += [wsclear.as_dict(t) for t in left_behind]
 
     boot, data = df.get("/"), df.get("/System/Volumes/Data")
     if not boot:
@@ -734,8 +753,8 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
         before = {"when": time.strftime("%d %b %H:%M", time.localtime(previous["at"])),
                   "age": now - previous["at"], "free_change": free_change, "changes": changes(previous, snapshot)}
     return {"at": int(now), "when": time.strftime("%d %b %Y %H:%M", time.localtime(now)), "seconds": time.monotonic() - began,
-            "clear": ready,
-            "suggest": suggest(rows, home, now, days_left(history_file(), now, snapshot["free"])),
+            "clear": ready, **({} if work is None else {"work": work}),
+            "suggest": suggest(rows, home, now, days_left(history_file(), now, snapshot["free"]), work or ()),
             "disk": boot, "rows": rows, "inside": inside, "problems": problems, "sum": total,
             "previous": before}, snapshot, new_memory
 
@@ -768,6 +787,15 @@ def recent_clear(max_age: float = 2 * 86400) -> Dict[str, int]:
     if not report or time.time() - report.get("at", 0) > max_age:
         return {}
     return {c["id"]: c["bytes"] for c in report.get("clear") or []}
+
+
+def recent_old(max_age: float = 2 * 86400) -> Optional[Dict[str, dict]]:
+    """What old projects were found to have left behind, or None when no
+    recent report looked."""
+    report = load_last()
+    if not report or "work" not in report or time.time() - report.get("at", 0) > max_age:
+        return None
+    return {c["id"]: c for c in report.get("clear") or [] if c["id"] in wsclear.OLD}
 
 
 def note_cleared(ids: Sequence[str], free: int) -> None:

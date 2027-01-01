@@ -212,7 +212,7 @@ Add `~/.local/bin` to your `PATH`, then:
 ```sh
 ws space                      # what fills this Mac, and what grew (about a minute)
 ws space --last               # the last report again, without measuring
-ws clear                      # caches that can go now (lists only)
+ws clear                      # caches, and old projects' packages and builds, that can go now (lists only)
 ws clear npm homebrew --yes   # clear the ones you name
 ws memory                     # what uses this Mac's memory
 ws                            # worktrees across watched repositories
