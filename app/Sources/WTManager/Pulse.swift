@@ -18,7 +18,12 @@ import Foundation
 final class Pulse: ObservableObject {
     static let shared = Pulse()
 
-    @Published private(set) var tick = 0
+    private(set) var tick = 0
+    /// Who in the window is looking. The menu bar and the desktop companion
+    /// draw themselves from `tickNote`; views redraw only when told, and a
+    /// closed window is not told.
+    enum Audience { case nobody, everyPicture, everyTick }
+    var audience: () -> Audience = { .everyTick }
     private var timer: Timer?
 
     static let interval: TimeInterval = 0.22
@@ -77,7 +82,13 @@ final class Pulse: ObservableObject {
         guard wanted, !dark, !away, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.tick += 1
+                guard let self else { return }
+                let before = (self.wag, self.blinking)
+                self.tick += 1
+                let seen = self.audience()
+                if seen == .everyTick || seen == .everyPicture && before != (self.wag, self.blinking) {
+                    self.objectWillChange.send()
+                }
                 NotificationCenter.default.post(name: Pulse.tickNote, object: nil)
             }
         }

@@ -58,13 +58,13 @@ final class Store: ObservableObject {
         if let data = try? JSONEncoder().encode(history) { UserDefaults.standard.set(data, forKey: historyKey) }
     }
     func prepareToQuit() -> Bool {
-        guard plan?.stage != .committing else { return false }
+        guard !working else { return false }
         timers.forEach { $0.invalidate() }
         engine.shutdown()
         return true
     }
     func quit() {
-        guard plan?.stage != .committing else { return }
+        guard !working else { return }
         NSApplication.shared.terminate(nil)
     }
 
@@ -90,7 +90,19 @@ final class Store: ObservableObject {
     /// The sheet put away while its work carries on. The plan itself stays:
     /// it is what the result lands in, and what keeps Quit off.
     @Published var planHidden = false
+    /// Say so when space or memory runs low. The key is from when this was
+    /// only about the disk.
     @AppStorage("wtmanager.diskNotifications") var diskNotifications = true
+    /// Measure again once a day, slowly, when the Mac has power to spare.
+    @AppStorage("wtmanager.quietMeasure") var quietMeasure = true
+    @Published var watch = SpaceWatch()
+    @Published var clearRun: ClearRun?
+    @Published var memory: MemoryReport?
+    @Published var memoryNote: String?
+    @Published var shuttingDown: Set<String> = []
+    @Published var freeNow: Int? = Store.diskNow()?.free
+    var readingMemory = false
+    @Published var checkingClearable = false
     /// Opt-in: a banner in Notification Center when a pull request merges
     /// while the window is not in front.
     @AppStorage("wtmanager.systemNotifications") var systemNotifications = false
@@ -202,7 +214,14 @@ final class Store: ObservableObject {
             self?.refresh(measureDisk: true)
         }
         refreshRunning()
+        loadWatch()
         readSpace(measure: false)
+        // Once the first scan is out of the way.
+        let soon = Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["WS_APP_HIDDEN"] == "1" ? 3 : 60,
+                                        repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookAfter() }
+        }
+        timers.append(soon)
         Pulse.shared.start()
         if automaticUpdates { updates.check() }
         let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
@@ -217,6 +236,7 @@ final class Store: ObservableObject {
         let disk = Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refresh(measureDisk: true)
+                self?.lookAfter()
             }
         }
         disk.tolerance = 120
@@ -339,32 +359,33 @@ final class Store: ObservableObject {
         envelope = env
         error = nil
         countedAt = Date()
-        announceMerges(); announceReviews(); announceDisk()
+        announceMerges(); announceReviews()
     }
 
     // MARK: - space
 
     /// The whole-Mac report. Nil until one has ever been measured.
-    @Published private(set) var space: SpaceReport?
+    @Published var space: SpaceReport?
     @Published private(set) var spaceLoaded = false
     @Published private(set) var spaceError: String?
     @Published private(set) var measuringSpace = false
-    @Published private(set) var spaceProgress: Engine.Progress?
+    @Published var spaceProgress: Engine.Progress?
 
-    /// Show the last report, or measure a new one. Measuring is only ever
-    /// asked for: it reads every folder on the Mac for about a minute, and
-    /// macOS may ask for permission to some of them.
-    func readSpace(measure: Bool) {
-        guard !measuringSpace else { return }
+    /// Show the last report, or measure a new one. macOS may ask for
+    /// permission to some folders, so the first measure is always asked for.
+    func readSpace(measure: Bool, gentle: Bool = false) {
+        guard !measuringSpace, !clearing else { return }
         measuringSpace = measure
         spaceError = nil
-        engine.space(last: !measure, progress: { [weak self] p in self?.spaceProgress = p }) { [weak self] result in
+        engine.space(last: !measure, gentle: gentle, progress: { [weak self] p in self?.spaceProgress = p }) { [weak self] result in
             guard let self else { return }
             if measure { self.measuringSpace = false; self.spaceProgress = nil }
             self.spaceLoaded = true
+            self.freeNow = Self.diskNow()?.free
             switch result {
             case .success(let data):
-                do { if let r = try JSONDecoder().decode(SpaceReport?.self, from: data) { self.space = r } }
+                do { if let r = try JSONDecoder().decode(SpaceReport?.self, from: data) { self.space = r }
+                    if measure { self.noteMeasuredHere() } else { self.checkClearable() } }
                 catch { self.spaceError = "The report could not be read." }
             case .failure(let e): self.spaceError = Store.lastLine(e.localizedDescription)
             }

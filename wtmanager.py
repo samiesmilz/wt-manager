@@ -587,6 +587,14 @@ def sh(args: Sequence[str], cwd: Optional[str] = None, timeout: int = 30,
         return 126, "", str(e)
 
 
+def stay_in_background() -> None:
+    """macOS's own background setting for this process and what it starts:
+    efficiency cores, and the disk only when nothing else wants it."""
+    import ctypes
+    with contextlib.suppress(Exception):
+        ctypes.CDLL(None).setpriority(4, 0, 0x1000)     # PRIO_DARWIN_PROCESS, this one, PRIO_DARWIN_BG
+
+
 def git(args: Sequence[str], cwd: Optional[str] = None, gitdir: Optional[str] = None,
         timeout: int = 30) -> Tuple[int, str, str]:
     pre = ["git"]
@@ -2718,7 +2726,8 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
         head_rc, head, _ = git(["rev-parse", "HEAD"], cwd=path)
         if head_rc != 0 or not head:
             head = ""
-            w.uncertain = w.uncertain or "cannot read HEAD commit"
+            unborn = git(["symbolic-ref", "-q", "HEAD"], cwd=path)[0] == 0
+            w.uncertain = w.uncertain or (NO_COMMITS if unborn else "cannot read HEAD commit")
         w.landed = bool(merged) and landed(gitdir, head, merged_oid, merge_oid)
         if base and head and ref_exists(gitdir, base):
             rc, ab, _ = git(["rev-list", "--left-right", "--count", f"{base}...{head}"],
@@ -2923,7 +2932,7 @@ def gather(cfg: dict, roots: Sequence[str], sizes: bool, detail: bool = True,
         save_size_cache()
 
     for w in wts:
-        if w.uncertain:
+        if w.uncertain and w.uncertain != NO_COMMITS:      # a new repo is not a fault
             NOTICES.append(("local", w.repo, f"{w.name}: {w.uncertain}"))
     wts.sort(key=lambda w: (ORDER.index(w.status) if w.status in ORDER else 99,
                             -w.last_commit))
@@ -5434,6 +5443,9 @@ def cmd_doctor(wts: List[Worktree]) -> int:
     return 0
 
 
+NO_COMMITS = "it has no commits yet"
+
+
 def notice_lines() -> List[str]:
     """The tuples `NOTICES` collects, as sentences a reader can act on."""
     seen = list(dict.fromkeys(NOTICES))
@@ -5951,6 +5963,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="what fills this whole Mac, what grew, and what is usually safe to clear")
     sp.add_argument("--seconds", type=int, metavar="N", help="stop measuring after N seconds (default 60)")
     sp.add_argument("--last", action="store_true", help="show the last report again without measuring")
+    sp.add_argument("--gentle", action="store_true", help="measure slowly, out of the way of other work")
+    cr = sub.add_parser("clear", parents=[after],
+                        help="clear caches that come back by themselves (lists them first; --yes clears those you name)")
+    cr.add_argument("names", nargs="*", metavar="NAME", help="from the list `ws clear` prints")
+    cr.add_argument("--yes", action="store_true", help="really clear them")
+    cr.add_argument("--plan", action="append", default=[], metavar="HASH", help="only if it is still what was reviewed")
+    me = sub.add_parser("memory", parents=[after], help="what is using this Mac's memory")
+    me.add_argument("--shutdown", metavar="UDID", help="switch off one running iPhone simulator; its apps stay")
     sub.add_parser("disk", parents=[after],
                    help="developer disk outside worktrees: simulators, Xcode, build and app caches")
     sub.add_parser("ports", parents=[after],
@@ -6190,7 +6210,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         import wsspace
         return wsspace.run(args.seconds or wsspace.DEFAULT_SECONDS, everything=args.all, as_json=args.json,
-                           last=args.last, color=args.color, progress=args.progress)
+                           last=args.last, color=args.color, progress=args.progress, gentle=args.gentle)
+    if args.cmd in ("clear", "memory"):
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        if args.cmd == "clear":
+            import wsclear
+            return wsclear.run(args.names, args.yes, args.plan, as_json=args.json, progress=args.progress)
+        import wsmemory
+        return wsmemory.shut_down(args.shutdown, args.json) if args.shutdown else wsmemory.run(args.json)
 
     global _SIZE_CACHE_TTL, _REPO_SCAN_TTL, _UNSEEN_TTL, _state_ignore_file
     if args.refresh:

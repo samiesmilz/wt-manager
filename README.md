@@ -10,7 +10,7 @@ A native macOS menu-bar app for developers whose disk fills up with worktrees, s
 
 [Install](#install) · [How it works](#your-first-five-minutes) · [Safety](#cleanup-with-a-review-first) · [CLI](#the-same-tool-in-your-terminal)
 
-![The Space page, with example sizes: free space, what grew, and what is usually safe to clear](docs/images/overview.png)
+![The Space page, with example sizes: free space, caches you can clear now, and what is worth a look](docs/images/overview.png)
 
 </div>
 
@@ -18,9 +18,10 @@ A Git worktree is another checkout of a repository, with its own files and branc
 
 Worktrees are only part of it. Docker, simulators, emulators, package stores and old agent sessions fill a disk just as fast, and no single tool adds them up.
 
-work-state answers three questions:
+work-state answers four questions:
 
 - **Where did my space go?** Measure the whole Mac in about a minute, see the biggest users, and see what grew since last time.
+- **Why is this Mac slow?** See what holds its memory, and switch off simulators you forgot.
 - **What can I safely clear?** Review the exact paths first. Work that exists only on this Mac stays. Protected files are kept before a folder goes.
 - **How much will I really get back?** Folders share files, so their sizes overstate it. Cleanup says the least that comes back, not what the folder weighs.
 
@@ -63,7 +64,7 @@ The app and CLI share the engine inside the installed bundle, so they use the sa
 ## Your first five minutes
 
 1. **Choose watched folders.** Select a parent such as `~/dev`. work-state searches up to three directory levels deep for repositories.
-2. **Press Measure this Mac.** The **Space** page shows free space, what grew, what is usually safe to clear and the biggest users. It only reports, and runs only when you ask.
+2. **Press Measure this Mac.** The **Space** page shows free space, what you can clear now, what is worth a look, what grew and the biggest users. Tick some caches and press **Review**; nothing goes before you confirm.
 3. **Read the Clean up page.** Every worktree folder, its size, and one verdict: safe to delete, in progress, unsaved work, or kept. The header says how much you could free. The first full scan can take a few minutes; counts appear first and disk measurement runs behind them.
 4. **Pick a cleanup.** **Clean caches** removes rebuildable output in every checkout, main ones included. **Delete N safe** removes every folder that loses nothing. Each row has its own **clean** link and delete button.
 5. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
@@ -77,11 +78,19 @@ Folders answers what can go. It replaced the old status lists (All worktrees, Ne
 
 **Space** is the first page. It measures the whole startup disk, not only your repositories: Docker, simulators, emulators, app data, caches, old agent sessions, temporary folders and swap.
 
-- **Nothing on it deletes.** A row that is usually safe to clear offers its own tool's command to copy, such as `docker builder prune`. Finished project folders link to **Clean up**.
+- **You can clear now** lists caches that come back by themselves: package downloads, build caches, browser caches, leftover app updates. The ones you would not notice are ticked. **Review** shows the exact folders, or the tool's own command such as `docker builder prune`. These are deleted, not moved to the Trash.
+- **Anything in use waits.** A browser that is open, a build or an install that is running keeps its cache. This is checked again just before clearing.
+- **Worth a look** points at things only you can decide on, such as old agent work, leftover temporary folders and installers. work-state never deletes these.
 - **Since last time** lists what grew or shrank by 500 MB or more.
 - **It stops after about a minute.** On a busy Mac, folders it did not reach show their last known size, and the page says so.
 - **Sizes marked `*`** may count files shared with other folders more than once.
 - **macOS may ask for permission** to some folders. Ones you refuse are left out.
+
+## Speaking up, and measuring by itself
+
+At most once a day, work-state says when the disk is nearly full, when space went quickly, when caches piled up or when memory is short, and what would help. The message is in the window and the menu-bar menu, and in Notification Center if you turn that on.
+
+Once you have measured, it measures again once a day: slowly, in the background, and only on power. After an update it waits until you measure yourself, because macOS may ask for folder permissions again. Both have a switch in **Settings → This Mac**.
 
 ## Cleanup with a review first
 
@@ -203,6 +212,9 @@ Add `~/.local/bin` to your `PATH`, then:
 ```sh
 ws space                      # what fills this Mac, and what grew (about a minute)
 ws space --last               # the last report again, without measuring
+ws clear                      # caches that can go now (lists only)
+ws clear npm homebrew --yes   # clear the ones you name
+ws memory                     # what uses this Mac's memory
 ws                            # worktrees across watched repositories
 ws --all                      # include finished and primary checkouts
 ws --here                     # just the current repository

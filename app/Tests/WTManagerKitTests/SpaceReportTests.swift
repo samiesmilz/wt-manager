@@ -19,8 +19,7 @@ final class SpaceReportTests: XCTestCase {
     func testDecodesAndSortsWhatTheEngineSends() throws {
         let r = try JSONDecoder().decode(SpaceReport.self, from: Data(json.utf8))
         XCTAssertEqual(r.biggest.map(\.name), ["Docker", "pnpm store"])
-        XCTAssertEqual(r.clearable.map(\.name), ["Docker build cache", "pnpm store"])
-        XCTAssertEqual(r.clearableBytes, 33_000_000_000)
+        XCTAssertTrue(r.clear.isEmpty && r.suggest.isEmpty, "a report from an older engine still opens")
         XCTAssertEqual(r.rows[0].partsLine, "images 90 GB")
         XCTAssertEqual(r.rows[1].label, "≥ 12 GB*")
         XCTAssertTrue(r.usedEarlierSizes)

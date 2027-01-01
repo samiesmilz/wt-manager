@@ -75,16 +75,27 @@ public struct SpaceReport: Decodable, Equatable, Sendable {
     public let inside: [Row]
     public let problems: [String]
     public let previous: Previous?
+    /// Caches `ws clear` can empty, as they were when this was measured.
+    public var clear: [Clearable]
+    public let suggest: [Suggestion]
+
+    enum CodingKeys: String, CodingKey { case at, disk, rows, inside, problems, previous, clear, suggest }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        at = try c.decode(Int.self, forKey: .at)
+        disk = try c.decodeIfPresent(Disk.self, forKey: .disk)
+        rows = try c.decode([Row].self, forKey: .rows)
+        inside = try c.decodeIfPresent([Row].self, forKey: .inside) ?? []
+        problems = try c.decodeIfPresent([String].self, forKey: .problems) ?? []
+        previous = try c.decodeIfPresent(Previous.self, forKey: .previous)
+        clear = try c.decodeIfPresent([Clearable].self, forKey: .clear) ?? []
+        suggest = try c.decodeIfPresent([Suggestion].self, forKey: .suggest) ?? []
+    }
 
     public static let floor = 1_000_000_000
 
     public var biggest: [Row] { Array(rows.filter { $0.bytes >= Self.floor }.prefix(15)) }
-    /// Usually safe to clear, biggest first. Small ones are left out.
-    public var clearable: [Row] {
-        (inside + rows).filter { $0.kind == "clear" && $0.bytes >= Self.floor / 5 }.sorted { $0.bytes > $1.bytes }
-    }
-    /// Each row is its own folder, so this counts nothing twice but shared files.
-    public var clearableBytes: Int { clearable.reduce(0) { $0 + $1.bytes } }
+    public var clearBytes: Int { clear.reduce(0) { $0 + $1.bytes } }
     public var usedEarlierSizes: Bool { rows.contains { $0.fromEarlier } }
     public var anyShared: Bool { (rows + inside).contains { $0.shared } }
 

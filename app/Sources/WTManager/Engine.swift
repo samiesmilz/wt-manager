@@ -188,10 +188,18 @@ final class Engine {
     }
 
     /// The whole-Mac report (`ws space`): measured now, or the last one again.
-    func space(last: Bool, progress: ((Progress) -> Void)? = nil,
+    /// `gentle` stays out of the way of other work, and so takes longer.
+    func space(last: Bool, gentle: Bool = false, progress: ((Progress) -> Void)? = nil,
                completion: @escaping (Result<Data, Error>) -> Void) {
-        ask(["--json"] + (last ? ["space", "--last"] : ["--progress", "space"]),
-            on: spaceQueue, spaceChild, timeout: last ? 25 : 120, progress: progress, completion: completion)
+        ask(["--json"] + (last ? ["space", "--last"] : ["--progress", "space"] + (gentle ? ["--gentle", "--seconds", "240"] : [])),
+            on: spaceQueue, spaceChild, timeout: last ? 25 : gentle ? 320 : 120, progress: progress, completion: completion)
+    }
+
+    /// `ws clear`. On the report's channel: clearing and measuring at once
+    /// would make both wrong.
+    func clear(_ args: [String], progress: ((Progress) -> Void)?, completion: @escaping (Result<Data, Error>) -> Void) {
+        ask(["--json"] + (progress == nil ? [] : ["--progress"]) + args,
+            on: spaceQueue, spaceChild, timeout: 1800, progress: progress, completion: completion)
     }
 
     private func ask(_ args: [String], on queue: DispatchQueue, _ child: EngineChild, timeout: TimeInterval,

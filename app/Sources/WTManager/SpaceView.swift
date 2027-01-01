@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 import WTManagerKit
 
-/// The first page: what fills this Mac, what grew, and what is usually safe
-/// to clear. A report. The only thing it deletes is nothing: each row says how
-/// its own tool clears it, and project folders are cleared on Clean up.
+/// The first page: how much room there is, what can go now, what is worth a
+/// look, and what fills the rest. Ticked caches go through `ClearSheet`;
+/// project folders are cleared on Clean up.
 struct SpaceView: View {
     @ObservedObject var store: Store
-    @State private var copied: String?
+    /// Nil until someone ticks or unticks; the suggestion stands until then.
+    @State private var picked: Set<String>?
+    @State private var showAll = false
 
     var body: some View {
         ScrollView {
@@ -34,6 +36,7 @@ struct SpaceView: View {
             .padding(28)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onAppear { store.checkClearable() }
     }
 
     private var top: some View {
@@ -46,50 +49,168 @@ struct SpaceView: View {
             Spacer(minLength: 12)
             if store.measuringSpace {
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text("Measuring, about a minute").font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                    Text("Measuring, usually about a minute").font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
                     Bar(fraction: store.spaceProgress?.fraction, tint: Palette.brand).frame(width: 160)
                 }
             } else {
                 Button(store.space == nil ? "Measure this Mac" : "Measure again") { store.readSpace(measure: true) }
-                    .buttonStyle(.wt(.primary))
+                    .buttonStyle(.wt(store.space == nil ? .primary : .secondary))
+                    .disabled(store.clearing)
             }
         }
     }
 
+    private func chosen(_ r: SpaceReport) -> Set<String> {
+        let low = r.disk.map { SpaceWatch.isLow(free: $0.free, size: $0.size) } ?? false
+        return (picked ?? Clearable.suggested(r.clear, diskLow: low)).intersection(r.clear.map(\.id))
+    }
+
+    /// Caches to tick, then the two things Clean up does for projects.
     @ViewBuilder
-    private func page(_ r: SpaceReport) -> some View {
-        if let disk = r.disk { free(disk) }
-        if let p = r.previous { changed(p) }
-        if !r.clearable.isEmpty || store.safeFolderCount > 0 {
-            section("Usually safe to clear") {
-                if store.safeFolderCount > 0 {
-                    line(amount: nil, title: Store.count(store.safeFolderCount, "finished project folder"),
-                         detail: "Checked for unsaved and unpushed work.") {
-                        Button("Open Clean up") { store.verdictFilter = "safe"; store.page = .folders }
+    private func clearCard(_ r: SpaceReport) -> some View {
+        let on = chosen(r)
+        let total = r.clear.filter { on.contains($0.id) }.reduce(0) { $0 + $1.bytes }
+        let projects = store.freeable.map { $0.totalKb } ?? 0
+        if !r.clear.isEmpty || projects > 0 {
+            section("You can clear now") {
+                if !r.clear.isEmpty {
+                    HStack(spacing: 14) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Caches come back by themselves when something needs them.")
+                                .font(.system(size: TypeScale.body, weight: .medium))
+                            Text(picked == nil ? "Ticked: the ones you would not notice." : "You see exactly what goes before anything is deleted.")
+                                .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                        }
+                        Spacer(minLength: 8)
+                        Button(on.isEmpty ? "Nothing ticked" : "Review up to \(SpaceReport.size(total))…") {
+                            store.reviewClear(r.clear.map(\.id).filter(on.contains))
+                        }
+                        .buttonStyle(.wt(.primary)).disabled(on.isEmpty || store.measuringSpace || store.clearRun != nil)
                     }
-                    if !r.clearable.isEmpty { Hairline().padding(.horizontal, 20) }
+                    .padding(.horizontal, 20).padding(.vertical, 14)
+                    let ready = r.clear.filter(\.ready)
+                    let fold = ready.count > 6 && !showAll
+                    ForEach(fold ? Array(ready.prefix(5)) : ready) { c in
+                        Hairline().padding(.horizontal, 20)
+                        Toggle(isOn: Binding(get: { on.contains(c.id) }, set: { tick in
+                            picked = tick ? on.union([c.id]) : on.subtracting([c.id])
+                        })) {
+                            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(c.name).font(.system(size: TypeScale.body, weight: .medium))
+                                    Text(c.after.prefix(1).uppercased() + c.after.dropFirst())
+                                        .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                                }
+                                Spacer(minLength: 8)
+                                Text(c.label).font(.system(size: TypeScale.body, weight: .semibold)).monospacedDigit()
+                            }
+                            .padding(.leading, 6).contentShape(Rectangle())
+                        }
+                        .toggleStyle(.checkbox)
+                        .padding(.horizontal, 20).padding(.vertical, 8)
+                    }
+                    if fold {
+                        Hairline().padding(.horizontal, 20)
+                        let rest = ready.dropFirst(5)
+                        let ticked = rest.filter { on.contains($0.id) }.count
+                        HStack {
+                            Button("Show \(rest.count) smaller ones") { showAll = true }.buttonStyle(.wt(.quiet))
+                            if ticked > 0 {
+                                Text("\(ticked) of them ticked").font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                            }
+                            Spacer(minLength: 8)
+                            Text(SpaceReport.size(rest.reduce(0) { $0 + $1.bytes }))
+                                .font(.system(size: TypeScale.body, weight: .semibold)).monospacedDigit()
+                        }
+                        .padding(.horizontal, 20).padding(.vertical, 8)
+                    }
+                    waiting(r.clear.filter { !$0.ready })
                 }
-                rows(r.clearable, safe: true)
+                if projects > 0 {
+                    if !r.clear.isEmpty { Hairline().padding(.horizontal, 20) }
+                    HStack(alignment: .firstTextBaseline, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Build output and finished folders in your projects").font(.system(size: TypeScale.body, weight: .medium))
+                            Text("Checked for unsaved and unpushed work first.")
+                                .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Open Clean up") { store.verdictFilter = nil; store.page = .folders }.buttonStyle(.wt(.quiet))
+                        Text("up to " + SpaceReport.size(projects * 1024))
+                            .font(.system(size: TypeScale.body, weight: .semibold)).monospacedDigit()
+                    }
+                    .padding(.horizontal, 20).padding(.vertical, 11)
+                }
             }
         }
-        section("Biggest users of space") { rows(r.biggest, safe: false) }
+    }
+
+    /// In use right now, so they are only named.
+    @ViewBuilder
+    private func waiting(_ items: [Clearable]) -> some View {
+        if !items.isEmpty {
+            Hairline().padding(.horizontal, 20)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("In use, so they wait").font(.system(size: TypeScale.body, weight: .medium))
+                ForEach(items) { c in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(c.name)
+                        Text(c.busy.prefix(1).uppercased() + c.busy.dropFirst()).foregroundStyle(Palette.muted)
+                        Spacer(minLength: 8)
+                        Text(c.label).monospacedDigit().foregroundStyle(Palette.muted)
+                    }
+                    .font(.system(size: TypeScale.secondary))
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 12)
+        }
+    }
+
+    private func show(_ path: String, _ name: String) -> some View {
+        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+            .help("Show \(path) in Finder").accessibilityLabel("Show \(name) in Finder")
+    }
+
+    @ViewBuilder
+    private func page(_ r: SpaceReport) -> some View {
+        if let disk = r.disk { free(size: disk.size, free: store.freeNow ?? disk.free) }
+        if r.clear.isEmpty && store.checkingClearable {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking what can go…").font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
+            }
+        }
+        clearCard(r)
+        if !r.suggest.isEmpty {
+            section("Worth a look") {
+                ForEach(Array(r.suggest.enumerated()), id: \.element.id) { i, s in
+                    if i > 0 { Hairline().padding(.horizontal, 20) }
+                    line(amount: s.bytes > 0 ? SpaceReport.size(s.bytes) : "", title: s.title, detail: s.detail) {
+                        if !s.path.isEmpty { show(s.path, s.title) }
+                    }
+                }
+            }
+        }
+        if let p = r.previous { changed(p) }
+        section("Biggest users of space") { rows(r.biggest) }
         VStack(alignment: .leading, spacing: 4) {
             ForEach(r.problems, id: \.self) { Text("Could not measure " + $0 + ".") }
             if r.usedEarlierSizes { Text("The Mac was busy, so some sizes are from an earlier measure. Measuring again starts with those.") }
             if r.rows.contains(where: \.tooLow) { Text("≥ some of it was not measured in time.") }
             if r.anyShared { Text("* may count files shared with other folders more than once.") }
-            Text("Sizes are what folders weigh, not a promise of what deleting them gives back.")
+            Text("Sizes are what folders weigh. Deleting one can give back less.")
         }
         .font(.system(size: TypeScale.caption)).foregroundStyle(Palette.muted)
     }
 
-    private func free(_ disk: SpaceReport.Disk) -> some View {
-        let used = Double(disk.size - disk.free) / Double(max(disk.size, 1))
+    private func free(size: Int, free: Int) -> some View {
+        let used = Double(size - free) / Double(max(size, 1))
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(SpaceReport.size(disk.free)).font(.system(size: 44, weight: .bold)).monospacedDigit()
+                Text(SpaceReport.size(free)).font(.system(size: 44, weight: .bold)).monospacedDigit()
                     .foregroundStyle(used > 0.9 ? Palette.riskInk : Color.primary)
-                Text("free of \(SpaceReport.size(disk.size))")
+                Text("free of \(SpaceReport.size(size))")
                     .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
             }
             GeometryReader { geo in
@@ -101,7 +222,7 @@ struct SpaceView: View {
             .frame(height: 8)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(SpaceReport.size(disk.free)) free of \(SpaceReport.size(disk.size))")
+        .accessibilityLabel("\(SpaceReport.size(free)) free of \(SpaceReport.size(size))")
     }
 
     private func changed(_ p: SpaceReport.Previous) -> some View {
@@ -139,29 +260,16 @@ struct SpaceView: View {
         }
     }
 
-    private func rows(_ rows: [SpaceReport.Row], safe: Bool) -> some View {
+    private func rows(_ rows: [SpaceReport.Row]) -> some View {
         ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
             if i > 0 { Hairline().padding(.horizontal, 20) }
-            line(amount: r.label, title: r.name,
-                 detail: safe || r.partsLine.isEmpty ? r.note : r.partsLine,
-                 hint: safe && Self.command(r) == nil ? r.how : "") {
-                if safe, let command = Self.command(r) {
-                    Button(copied == r.id ? "Copied" : "Copy command") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(command, forType: .string)
-                        copied = r.id
-                    }
-                    .help(command)
-                } else if let path = r.paths.first(where: { FileManager.default.fileExists(atPath: $0) }) {
-                    Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
-                        .help("Show \(path) in Finder")
-                        .accessibilityLabel("Show \(r.name) in Finder")
-                }
+            line(amount: r.label, title: r.name, detail: r.partsLine.isEmpty ? r.note : r.partsLine) {
+                if let path = r.paths.first(where: { FileManager.default.fileExists(atPath: $0) }) { show(path, r.name) }
             }
         }
     }
 
-    private func line<B: View>(amount: String?, title: String, detail: String, hint: String = "",
+    private func line<B: View>(amount: String?, title: String, detail: String,
                                @ViewBuilder button: () -> B) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(amount ?? "").font(.system(size: TypeScale.body, weight: .semibold)).monospacedDigit()
@@ -172,21 +280,11 @@ struct SpaceView: View {
                     Text(detail).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if !hint.isEmpty {
-                    Text("How: " + hint).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             Spacer(minLength: 8)
             button().buttonStyle(.wt(.quiet))
         }
         .padding(.horizontal, 20).padding(.vertical, 11)
-    }
-
-    /// `how` is a command for some tools and a sentence for others.
-    static func command(_ r: SpaceReport.Row) -> String? {
-        let tools = ["docker ", "pnpm ", "npm ", "pod ", "brew ", "xcrun "]
-        return tools.contains { r.how.hasPrefix($0) } ? r.how : nil
     }
 
     private static func when(_ at: Int) -> String {

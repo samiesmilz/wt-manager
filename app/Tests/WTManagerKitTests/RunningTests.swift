@@ -40,7 +40,8 @@ final class RunningTests: XCTestCase {
         XCTAssertEqual(wt.servers.first?.stoppable, false)
         XCTAssertNil(wt.servers.first?.url)
         XCTAssertTrue(env.other.isEmpty)
-        XCTAssertEqual(env.headline, "1 server running in 1 worktree")
+        XCTAssertEqual(env.headline, "Nothing is running in your worktrees", "what cannot be stopped is an agent's, not a server")
+        XCTAssertEqual(env.agentPlaces.map(\.name), ["a"])
     }
 
     func testStopCarriesTheWholeIdentityNotJustThePid() throws {

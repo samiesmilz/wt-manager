@@ -14,6 +14,10 @@ struct KeptFilesView: View {
         let summary: String
         let isRescueRecord: Bool
         var id: String { url.path }
+        /// The folder's own name, without the time the engine adds to it.
+        var title: String {
+            name.replacingOccurrences(of: #"-\d{8}-\d{6}(-\d+)?$"#, with: "", options: .regularExpression)
+        }
     }
 
     private static let relativeDate: RelativeDateTimeFormatter = {
@@ -42,7 +46,7 @@ struct KeptFilesView: View {
                 HStack(alignment: .bottom, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Kept files").font(.system(size: 20, weight: .semibold))
-                        Text("Files git could not give back, copied and verified before a folder was deleted. They stay until you remove them or they expire.")
+                        Text("Files git could not give back, copied here before their folder was deleted.")
                             .font(.system(size: 13)).foregroundStyle(Palette.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -125,29 +129,29 @@ struct KeptFilesView: View {
         }
     }
 
+    /// Only once it is close: every row saying "in 30 days" says nothing.
     private func expiry(_ set: KeptSet) -> String {
         guard keptDays > 0, set.date != Date.distantPast else { return "" }
         let left: Int = keptDays - Int(Date().timeIntervalSince(set.date) / 86400)
-        return " · expires in " + Store.count(max(left, 0), "day")
+        return left > 7 ? "" : " · goes to the Trash in " + Store.count(max(left, 0), "day")
     }
 
     private func row(_ set: KeptSet) -> some View {
         let when: String = Self.relativeDate.localizedString(for: set.date, relativeTo: Date())
         return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(set.name).font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle)
+                Text(set.title).font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle).help(set.name)
                 Text(set.summary).font(.system(size: 12)).foregroundStyle(Palette.muted)
                     .lineLimit(1).truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Kept " + when + expiry(set)).font(.system(size: 12)).foregroundStyle(Palette.muted)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(when + expiry(set)).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                .lineLimit(1).fixedSize()
             Text(Store.human(set.kb)).font(.system(size: 13)).monospacedDigit().fixedSize()
             Button("Restore…") { restore(set) }.buttonStyle(.wt(.quiet))
-            Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([set.url]) }
-                .buttonStyle(.wt(.quiet))
+            Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([set.url]) }
+                .buttonStyle(.wt(.quiet)).help("Show in Finder")
             Button { pending = set } label: { Image(systemName: "trash").font(.system(size: 12)) }
                 .buttonStyle(TrashButtonStyle(side: 30))
             .accessibilityLabel("Move \(set.name) to the Trash")

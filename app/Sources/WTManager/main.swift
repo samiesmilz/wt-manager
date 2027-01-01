@@ -45,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         store.onPetMascot = { [weak self] in self?.petFloating() }
         store.onStrollNow = { [weak self] in self?.strollFloating() }
         store.onResetMascotPosition = { [weak self] in self?.resetFloating() }
+        Pulse.shared.audience = { [weak self] in
+            guard let self, let w = self.window, w.isVisible, w.occlusionState.contains(.visible) else { return .nobody }
+            return self.store.page == .mascots ? .everyTick : .everyPicture
+        }
         installKeyboardShortcuts()
         Notifier.center?.delegate = self
         store.start()
@@ -73,6 +77,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if env["WS_APP_MEASURE"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.store.readSpace(measure: true) }
         }
+        // `WS_APP_CLEAR=npm,yarn` opens the review for those caches, and
+        // `WS_APP_SETTINGS=1` opens Settings.
+        if let names = env["WS_APP_CLEAR"], !names.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.store.reviewClear(names.split(separator: ",").map(String.init))
+            }
+            // `WS_APP_CLEAR_YES=1` then really clears them: made-up homes only.
+            if env["WS_APP_CLEAR_YES"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self] in self?.store.commitClear() }
+            }
+        }
+        if env["WS_APP_SETTINGS"] == "1" { store.showingSettings = true }
         // `WS_APP_FOCUS=/path/to/worktree` opens that folder's detail on
         // the Folders page.
         if let focus = env["WS_APP_FOCUS"], !focus.isEmpty {
@@ -284,6 +300,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             menu.addItem(m)
             menu.addItem(.separator())
         }
+        if store.diskNotifications, let nudge = store.watch.current {
+            let m = item(nudge.title, #selector(followNudge), key: "")
+            menu.addItem(m)
+            menu.addItem(.separator())
+        }
         if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
             let name: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
             menu.addItem(item("PR #\(nudge.number) merged · \(name) · Review", #selector(openWindow), key: ""))
@@ -319,10 +340,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         menu.addItem(.separator())
         let quitItem = item("Quit", #selector(quitApp), key: "q")
-        quitItem.isEnabled = store.plan?.stage != .committing
+        quitItem.isEnabled = !store.working
         menu.addItem(quitItem)
     }
 
+    @objc private func followNudge() { openWindow(); store.watch.current.map(store.follow) }
     @objc private func toggleFloating() { store.floatingMascot.toggle(); floating?.sync() }
     @objc private func toggleWandering() { store.mascotWanders.toggle(); floating?.sync() }
     @objc private func petFloating() { store.floatingMascot = true; floating?.pet() }
@@ -548,6 +570,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if ProcessInfo.processInfo.environment["WS_APP_HIDDEN"] == "1", let w = window {
             w.alphaValue = 0
             w.ignoresMouseEvents = true
+            // `WS_APP_TALL=1`: the whole page in one picture.
+            if ProcessInfo.processInfo.environment["WS_APP_TALL"] == "1" {
+                w.contentMaxSize = NSSize(width: 1040, height: 2600)
+                w.setContentSize(NSSize(width: 1040, height: 2600))
+            }
             // A hidden window does not pick up the chosen theme by itself.
             if store.theme == "dark" { w.appearance = NSAppearance(named: .darkAqua) }
             w.orderFront(nil)

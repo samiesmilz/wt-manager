@@ -44,6 +44,9 @@ struct RootView: View {
                              set: { if $0 == nil && !store.planHidden { store.plan = nil } })) {
             PlanSheet(store: store, plan: $0).tint(Palette.action)
         }
+        .sheet(item: Binding(get: { store.clearRun }, set: { if $0 == nil && !store.clearing { store.clearRun = nil } })) { _ in
+            if let run = store.clearRun { ClearSheet(store: store, run: run).tint(Palette.action) }
+        }
         .sheet(isPresented: $store.showingSettings) { SettingsSheet(store: store).tint(Palette.action) }
     }
 
@@ -58,6 +61,9 @@ struct RootView: View {
                 ChipBar(store: store)
             }
             UpdateBanner(store: store, updates: store.updates)
+            if store.diskNotifications, let nudge = store.watch.current, !store.unconfigured, !(nudge.kind == .memory && store.page == .running) {
+                NudgeBanner(store: store, nudge: nudge).padding(.bottom, 14)
+            }
             if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
                 MergeSpeechBanner(store: store, nudge: nudge)
             } else if store.mergeNudges, let review = store.prLifecycle.pendingReviews.first {
@@ -323,7 +329,7 @@ struct Header: View {
                     Button("Check for updates…") { store.updates.check(manual: true) }
                     Divider()
                     Button("Quit work-state") { store.quit() }
-                        .disabled(store.plan?.stage == .committing)
+                        .disabled(store.working)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(headline)
@@ -363,11 +369,13 @@ struct Header: View {
         guard let env = store.envelope else {
             return store.phase == "measuring disk" ? "Measuring disk…" : "Reading your repos…"
         }
-        if store.page == .space, let space = store.space, space.clearableBytes > 0 {
-            return "Up to \(SpaceReport.size(space.clearableBytes)) is usually safe to clear"
-        }
         if store.page == .running, let running = store.running { return running.headline }
-        return env.headline
+        let safe = store.safeFolderCount
+        if store.page == .folders, safe > 0 { return Store.count(safe, "folder") + " can go, nothing would be lost" }
+        // The engine's own sentence is about work in progress; only a fault
+        // in it is worth this line.
+        if !env.notices.isEmpty && store.page == .folders { return env.headline }
+        return store.freeNow.map { SpaceReport.size($0) + " free on this Mac" } ?? env.headline
     }
 
     private var controls: some View {

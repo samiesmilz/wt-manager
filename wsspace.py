@@ -19,6 +19,7 @@ upper limit, never a promise of what deleting would return.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+import wsclear
 import wtmanager as ws
 
 CLEAR, LOOK, IN_USE = "clear", "look", "in use"
@@ -522,6 +524,8 @@ def render(report: dict, everything: bool = False) -> str:
             out.append(f"  {size(sum(r['bytes'] for r in rest)):>8}  {len(rest)} smaller places (--all lists them)")
 
     section(CLEAR, "Usually safe to clear (rebuilt or downloaded again when needed)", small // 5)
+    if report.get("clear"):
+        out.append(f"  {c.dim}`ws clear` lists what it can clear for you{c.off}")
     section(LOOK, "Look inside first (may hold real work or data)", small)
     section(IN_USE, "In use (listed so the total makes sense)", small)
 
@@ -565,6 +569,75 @@ def render(report: dict, everything: bool = False) -> str:
 
 # ── The run ─────────────────────────────────────────────────────────────────
 
+INSTALLER = re.compile(r".*\.(dmg|pkg|xip|iso)$", re.I)
+
+
+def installers(folder: str) -> Tuple[int, int]:
+    """How many downloaded installers, and their bytes."""
+    n = total = 0
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if INSTALLER.match(e.name) and e.is_file(follow_symlinks=False):
+                    n, total = n + 1, total + e.stat(follow_symlinks=False).st_blocks * 512
+    except OSError:
+        pass
+    return n, total
+
+
+def days_left(path: Path, now: float, free: Optional[int]) -> Optional[int]:
+    """Days until the disk is full at the pace of the last weeks. None unless
+    the record spans three days and the disk really is filling."""
+    points = []
+    try:
+        for line in path.read_text().splitlines():
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                snap = json.loads(line)
+                if snap["free"] is not None and now - snap["at"] <= 30 * 86400:
+                    points.append((snap["at"], snap["free"]))
+    except OSError:
+        return None
+    if free is None or not points or now - points[0][0] < 3 * 86400:
+        return None
+    a_day = (points[0][1] - free) / ((now - points[0][0]) / 86400)
+    return int(free / a_day) if a_day >= GREW else None
+
+
+def suggest(rows: Sequence[dict], home: str, now: float, left: Optional[int]) -> List[dict]:
+    """Things only a person can decide, each with why it is worth a look."""
+    out: List[dict] = []
+    by_name = {r["name"]: r for r in rows}
+
+    def add(ident: str, title: str, detail: str, n: int, path: str) -> None:
+        out.append({"id": ident, "title": title, "detail": detail, "bytes": n, "path": path})
+
+    if left is not None and left <= 60:
+        add("trend", f"This disk fills up in about {left} days", "At the pace of the last weeks.", 0, "")
+    codex = by_name.get("Codex folders in Documents")
+    if codex:
+        month_ago = time.strftime("%Y-%m-%d", time.localtime(now - 30 * 86400))
+        old = [n for p, n in codex["parts"].items() if re.fullmatch(r"\d{4}-\d\d-\d\d", p) and p < month_ago]
+        if sum(old) >= SHOW:
+            add("codex", f"{len(old)} days of Codex work from over a month ago",
+                "They may hold work that was never pushed, so check before you delete.", sum(old), codex["paths"][0])
+    for name in ("Your temporary folder", "Shared temporary folder"):
+        row = by_name.get(name)
+        for part, n in (row["shown_parts"] if row else []):
+            m = re.match(r"(\d+) × (.+)\*$", part)
+            if m and int(m.group(1)) >= 3 and n >= SHOW:
+                add("temp:" + m.group(2), f"{m.group(1)} leftover folders named {m.group(2).rstrip('.-_')}…",
+                    "Something leaves one behind each time it runs. Check that it is not running now.", n, row["paths"][0])
+    downloads = os.path.join(home, "Downloads")
+    n, total = installers(downloads)
+    if total >= SHOW:
+        add("installers", f"{n} installer{'s' if n != 1 else ''} in Downloads",
+            "Not needed once the app is installed.", total, downloads)
+    trash = by_name.get("Trash")
+    if trash and trash["bytes"] >= SHOW:
+        add("trash", "The Trash is holding space", "It comes back when you empty it in Finder.", trash["bytes"], trash["paths"][0])
+    return sorted(out, key=lambda s: (s["id"] != "trend", -s["bytes"]))
+
+
 def build_report(seconds: int, workers: int, previous: Optional[dict], memory: dict) -> Tuple[dict, dict, dict]:
     began = time.monotonic()
     deadline = began + seconds
@@ -575,7 +648,9 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
     problems: List[str] = []
 
     limit = max(1, min(20, seconds))
-    with ThreadPoolExecutor(max_workers=4) as side:
+    with ThreadPoolExecutor(max_workers=5) as side:
+        # pnpm's store is measured below as a row of its own, and it is slow.
+        ready = side.submit(wsclear.survey, home, None, max(5, seconds * 0.8), {"pnpm": wsclear.FLOOR})
         docker = side.submit(ws.sh, ["docker", "system", "df", "--format", "{{json .}}"], None, limit)
         sims = side.submit(ws.sh, ["xcrun", "simctl", "list", "devices", "-j"], None, limit)
         swap = side.submit(ws.sh, ["sysctl", "-n", "vm.swapusage"], None, limit)
@@ -586,6 +661,7 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
         docker_rc, docker_text, _ = docker.result()
         names = simulator_names(sims.result()[1])
         swap_bytes = parse_swap(swap.result()[1])
+        ready = [wsclear.as_dict(t) for t in ready.result()]
 
     boot, data = df.get("/"), df.get("/System/Volumes/Data")
     if not boot:
@@ -629,6 +705,11 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
         total = {"measured": measured, "swap": swap_volume, "system": max(system, 0),
                  "gap": data["used"] - measured}
 
+    for c in ready:
+        if c["id"] == "pnpm":
+            c["bytes"] = next((r["bytes"] for r in rows if r["name"] == "pnpm store"), c["bytes"])
+    ready.sort(key=lambda c: -c["bytes"])
+
     now = time.time()
     snapshot = {
         "at": int(now),
@@ -653,6 +734,8 @@ def build_report(seconds: int, workers: int, previous: Optional[dict], memory: d
         before = {"when": time.strftime("%d %b %H:%M", time.localtime(previous["at"])),
                   "age": now - previous["at"], "free_change": free_change, "changes": changes(previous, snapshot)}
     return {"at": int(now), "when": time.strftime("%d %b %Y %H:%M", time.localtime(now)), "seconds": time.monotonic() - began,
+            "clear": ready,
+            "suggest": suggest(rows, home, now, days_left(history_file(), now, snapshot["free"])),
             "disk": boot, "rows": rows, "inside": inside, "problems": problems, "sum": total,
             "previous": before}, snapshot, new_memory
 
@@ -679,6 +762,28 @@ def load_last() -> Optional[dict]:
         return None
 
 
+def recent_clear(max_age: float = 2 * 86400) -> Dict[str, int]:
+    """Sizes the last report found for what can be cleared, if it is recent."""
+    report = load_last()
+    if not report or time.time() - report.get("at", 0) > max_age:
+        return {}
+    return {c["id"]: c["bytes"] for c in report.get("clear") or []}
+
+
+def note_cleared(ids: Sequence[str], free: int) -> None:
+    """The saved report stops offering what was just cleared."""
+    report = load_last()
+    if not report or not ids:
+        return
+    report["clear"] = [c for c in report.get("clear") or [] if c["id"] not in ids]
+    if report.get("disk"):
+        report["disk"]["free"] = free
+    try:
+        ws._atomic_write(last_report_file(), json.dumps(report, separators=(",", ":")))
+    except OSError:
+        pass                    # the next measure puts it right
+
+
 def for_clients(report: dict) -> dict:
     """The same report with named fields where the text form uses pairs."""
     named = lambda pairs: [{"name": n, "bytes": b} for n, b in pairs]
@@ -691,7 +796,7 @@ def for_clients(report: dict) -> dict:
 
 
 def run(seconds: int, everything: bool = False, as_json: bool = False, last: bool = False,
-        color: str = "auto", progress: bool = False) -> int:
+        color: str = "auto", progress: bool = False, gentle: bool = False) -> int:
     if seconds < 1:
         print("--seconds must be at least 1", file=sys.stderr)
         return 2
@@ -706,10 +811,12 @@ def run(seconds: int, everything: bool = False, as_json: bool = False, last: boo
             return 0
     else:
         os.nice(5)              # a report must not slow down the work it reports on
+        if gentle:
+            ws.stay_in_background()
         if sys.stderr.isatty() and not progress:
             print(f"measuring, up to {seconds} s…", file=sys.stderr)
         ws.set_progress(progress)
-        report, snapshot, memory = build_report(seconds, WORKERS, last_snapshot(history_file()),
+        report, snapshot, memory = build_report(seconds, 3 if gentle else WORKERS, last_snapshot(history_file()),
                                                 load_memory(memory_file()))
         try:
             save_snapshot(history_file(), snapshot)

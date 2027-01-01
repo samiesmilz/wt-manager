@@ -131,6 +131,8 @@ public struct RunningWorktree: Decodable, Identifiable, Equatable, Sendable {
         servers = try c.decodeIfPresent([RunningServer].self, forKey: .servers) ?? []
     }
 
+    public var devServers: [RunningServer] { servers.filter(\.stoppable) }
+
     /// "3 behind origin/main · as of last fetch". The qualifier is not
     /// decoration: the app never fetches on its own, so the number is a fact
     /// about the last time something did.
@@ -148,7 +150,10 @@ public struct RunningEnvelope: Decodable, Equatable, Sendable {
     public let other: [RunningServer]
     public let error: String?
 
-    public var serverCount: Int { worktrees.reduce(0) { $0 + $1.servers.count } }
+    /// A coding agent's own port is a session, not a server.
+    public var serverCount: Int { worktrees.reduce(0) { $0 + $1.devServers.count } }
+    public var withServers: [RunningWorktree] { worktrees.filter { !$0.devServers.isEmpty } }
+    public var agentPlaces: [RunningWorktree] { worktrees.filter { $0.servers.contains { !$0.stoppable } } }
 
     enum CodingKeys: String, CodingKey { case worktrees, other, error }
     public init(from d: Decoder) throws {
@@ -162,7 +167,7 @@ public struct RunningEnvelope: Decodable, Equatable, Sendable {
     public var headline: String {
         let n = serverCount
         if n == 0 { return "Nothing is running in your worktrees" }
-        let places = worktrees.count
+        let places = withServers.count
         return "\(n) server\(n == 1 ? "" : "s") running in \(places) worktree\(places == 1 ? "" : "s")"
     }
 }
