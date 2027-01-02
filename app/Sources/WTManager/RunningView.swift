@@ -27,49 +27,34 @@ struct RunningView: View {
     }
 
     var body: some View {
-        ScrollView { content.padding(28) }
-    }
-
-    private var content: some View {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Running").font(.system(size: TypeScale.title, weight: .semibold))
-                    Text("What uses this Mac's memory, and the dev servers you have on.")
-                        .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
-                if let error = store.runningError {
-                    Banner(tone: .error, symbol: "exclamationmark.triangle", title: "Running servers could not be read",
-                           detail: error, outer: 0) {
-                        Button("Try again") { store.refreshRunning() }
-                    }
-                }
-                if let memory = store.memory { MemoryCard(store: store, memory: memory) }
-                if let running = store.running {
-                    let shown = running.withServers
-                    GroupLabel("Dev servers").padding(.bottom, -12)
-                    if shown.isEmpty {
-                        CardBox {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("No dev servers are on").font(.system(size: TypeScale.body, weight: .semibold))
-                                Text("Start a dev server in any worktree and it appears here with its port.")
-                                    .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-                            }
-                            .padding(.horizontal, 20).padding(.vertical, 16)
-                        }
-                    }
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(shown) { wt in card(wt) }
-                    }
-                    if !running.agentPlaces.isEmpty { agents(running.agentPlaces) }
-                    if !running.other.isEmpty { others(running.other) }
-                } else if store.runningError == nil {
-                    Text("Looking for listening ports…")
-                        .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
+        PageFit { wide, _ in
+            switch store.tab {
+            case .memory: memoryLead
+            case .others: othersLead
+            default: lead
+            }
+            if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
+            if let error = store.runningError, store.tab != .memory {
+                Banner(tone: .error, symbol: "exclamationmark.triangle", title: "Running servers could not be read",
+                       detail: error, outer: 0) {
+                    Button("Try again") { store.refreshRunning() }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            switch store.tab {
+            case .memory:
+                if let memory = store.memory { MemoryCard(store: store, memory: memory, wide: wide) }
+            case .others:
+                if let running = store.running {
+                    Columns(wide: wide) {
+                        if !running.agentPlaces.isEmpty { agents(running.agentPlaces) }
+                        if !running.other.isEmpty { others(running.other) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            default:
+                if let running = store.running { servers(running.withServers, wide) }
+            }
+        }
         .background(WindowProbe(box: probe))
         .onAppear { store.refreshRunning(); store.readMemory() }
         .onReceive(slowTick) { _ in if probe.visible { store.readMemory() } }
@@ -95,136 +80,99 @@ struct RunningView: View {
         (ask.force ? "Force " : "Stop ") + ask.server.command + " on " + ask.server.portLabel + "?"
     }
 
-    // MARK: one worktree
+    // MARK: the servers
 
-    private func card(_ wt: RunningWorktree) -> some View {
-        CardBox {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(wt.name).font(.system(size: TypeScale.section, weight: .semibold))
-                            .lineLimit(1).truncationMode(.middle)
-                        if wt.primary { tag("main checkout", Palette.status("trunk")) }
-                    }
-                    subtitle(wt)
+    private var lead: some View {
+        let list = store.running?.withServers ?? []
+        let n = list.reduce(0) { $0 + $1.devServers.count }
+        return PageLead(title: store.running == nil ? "Running" : n == 0 ? "No servers" : Store.count(n, "server"),
+                        unit: store.running == nil ? "" : n == 0 ? "running" : "on, in " + Store.count(list.count, "folder"),
+                        detail: store.running == nil && store.runningError == nil ? "Looking for listening ports…"
+                            : "Dev servers started in your worktrees.") { EmptyView() }
+    }
+
+    private var memoryLead: some View {
+        let m = store.memory
+        return PageLead(title: m.map { MemoryReport.size($0.ram) } ?? "Memory", unit: m == nil ? "" : "of memory",
+                        detail: m.map { $0.short ? "Short: \(MemoryReport.size($0.swap)) has moved to the disk, which is much slower. Closing something big helps most."
+                            : "Enough for what is open." } ?? "Reading what uses it…",
+                        tint: m?.short == true ? Palette.riskInk : .primary) { EmptyView() }
+    }
+
+    private var othersLead: some View {
+        let n = store.running?.agentPlaces.count ?? 0, ports = store.running?.other.count ?? 0
+        return PageLead(title: store.running == nil ? "Agents and ports" : n == 0 ? Store.count(ports, "port") : Store.count(n, "folder"),
+                        unit: store.running == nil ? "" : n == 0 ? "in use by other apps" : n == 1 ? "has an agent open" : "have an agent open",
+                        detail: "Shown so you know what is there. Nothing on this page is stopped from here.") { EmptyView() }
+    }
+
+    /// A server and the worktree it runs in.
+    private struct Spot: Identifiable {
+        let wt: RunningWorktree
+        let server: RunningServer
+        var id: String { server.id }
+    }
+
+    /// A card each, so the port is the first thing read.
+    @ViewBuilder
+    private func servers(_ list: [RunningWorktree], _ wide: Bool) -> some View {
+        let all = list.flatMap { wt in wt.devServers.map { Spot(wt: wt, server: $0) } }
+        if all.isEmpty {
+            GridCard {
+                Text("Start a dev server in any worktree and it appears here with its port.")
+                    .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            PagedCards(store: store, items: all, across: wide ? 3 : 2, height: 196, noun: "server") { spot in
+                ServerCard(wt: spot.wt, server: spot.server, behind: store.behind(of: spot.wt.path),
+                           memory: store.memory?.pids[String(spot.server.pid)], busy: store.stopping.contains(spot.server.id)) {
+                    pending = Pending(server: spot.server, worktree: spot.wt.name)
                 }
-                Spacer(minLength: 8)
-                Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) }
-                    .buttonStyle(.wt(.quiet)).help("Show \(wt.path) in Finder")
-            }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-            ForEach(wt.devServers) { server in
-                Hairline().padding(.horizontal, 20)
-                ServerRow(server: server, memory: store.memory?.pids[String(server.pid)], busy: store.stopping.contains(server.id)) {
-                    pending = Pending(server: server, worktree: wt.name)
-                }
-            }
-            let missing = wt.env.filter { !$0.complete }
-            if !missing.isEmpty {
-                Hairline().padding(.horizontal, 20)
-                envLine(missing)
             }
         }
-    }
-
-    /// The repo and branch, then how far behind its base it is, on a line of its own.
-    private func subtitle(_ wt: RunningWorktree) -> some View {
-        let fresher: Int? = store.behind(of: wt.path)
-        let behind: Int = fresher ?? wt.behind ?? 0
-        var lead: [String] = []
-        if !wt.repo.isEmpty && wt.repo != wt.name { lead.append(wt.repo) }
-        lead.append(wt.branch ?? "detached")
-        let label: String? = wt.behindLabel(fresher)
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(lead.joined(separator: " · ")).font(.system(size: TypeScale.secondary, design: .monospaced))
-                .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-            if behind > 0, let label {
-                Text(label).font(.system(size: TypeScale.secondary))
-                    .foregroundStyle(Palette.riskInk)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    /// `Env files   web ✓   admin ✗ missing .env.local`: names, never contents.
-    private func envLine(_ env: [EnvFolder]) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            GroupLabel("Env files")
-            FlowRow(spacing: 14) {
-                ForEach(env) { e in envMark(e) }
-            }
-        }
-        .padding(.horizontal, 20).padding(.vertical, 11)
-    }
-
-    private func envMark(_ e: EnvFolder) -> some View {
-        let missing: String = e.missing.joined(separator: ", ")
-        let place: String = e.folder.isEmpty ? "The top folder" : e.folder
-        let help: String = e.complete ? place + " has " + e.present.joined(separator: ", ")
-            : "The main checkout has " + missing + " here and this worktree does not"
-        let spoken: String = e.label + (e.complete ? ", env files present" : ", missing " + missing)
-        return HStack(spacing: 5) {
-            Image(systemName: e.complete ? "checkmark" : "xmark")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(e.complete ? Palette.safeInk : Palette.danger)
-                .accessibilityHidden(true)
-            Text(e.label).font(.system(size: TypeScale.secondary, weight: .medium))
-            if !e.complete {
-                Text("missing " + missing)
-                    .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.danger)
-            }
-        }
-        .help(help)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(spoken)
     }
 
     // MARK: everything else
 
     /// Where coding agents are open. They are ended in their own windows.
     private func agents(_ places: [RunningWorktree]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            GroupLabel("Agent sessions")
-            CardBox {
-                FlowRow(spacing: 14) {
-                    ForEach(places) { wt in
-                        HStack(spacing: 7) {
-                            Circle().fill(Palette.brand).frame(width: 7, height: 7).accessibilityHidden(true)
-                            Text(wt.name).font(.system(size: TypeScale.secondary)).lineLimit(1).truncationMode(.middle)
-                                .frame(maxWidth: 260, alignment: .leading).fixedSize()
-                        }
-                        .help(wt.path)
+        GridCard(title: "Agent sessions", fact: "\(places.count)") {
+            FlowRow(spacing: 18, lineSpacing: 9) {
+                ForEach(places) { wt in
+                    HStack(spacing: 7) {
+                        Circle().fill(Palette.brand).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text(wt.name).font(.system(size: TypeScale.secondary)).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 220, alignment: .leading).fixedSize()
                     }
+                    .help(wt.path)
                 }
-                .padding(.horizontal, 20).padding(.vertical, 13)
             }
+            note("End a session from its own window.")
         }
     }
 
     private func others(_ rows: [RunningServer]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            GroupLabel("Not in a worktree")
-            CardBox {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, server in
-                    if i > 0 { Hairline().padding(.horizontal, 20) }
-                    HStack(spacing: 12) {
-                        Circle().fill(Palette.faint).frame(width: 8, height: 8).accessibilityHidden(true)
-                        Text(server.portLabel).font(.system(size: TypeScale.body, design: .monospaced))
-                            .lineLimit(1).truncationMode(.tail)
-                            .frame(minWidth: 64, alignment: .leading)
-                        Text(server.command).font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
-                            .lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 8)
-                        Text("pid \(String(server.pid))").font(.system(size: TypeScale.secondary, design: .monospaced))
-                            .foregroundStyle(Palette.muted)
+        GridCard(title: "Other ports in use", fact: "\(rows.count)") {
+            FlowRow(spacing: 22, lineSpacing: 9) {
+                ForEach(rows) { server in
+                    HStack(spacing: 7) {
+                        Text(server.portLabel).font(.system(size: TypeScale.secondary, design: .monospaced))
+                            .lineLimit(1).truncationMode(.tail).frame(maxWidth: 150).fixedSize()
+                        Text(server.command).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 170).fixedSize()
                     }
-                    .padding(.horizontal, 20).padding(.vertical, 9)
+                    .help("\(server.portLabel) \(server.command), pid \(String(server.pid))")
+                    .accessibilityElement(children: .combine)
                 }
             }
-            Text("Apps and system services. They are listed so a port clash can be explained, and are never stopped from here.")
-                .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            note("Apps and system services, listed so a port clash can be explained.")
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
     }
 
     @ViewBuilder
@@ -243,56 +191,71 @@ struct RunningView: View {
             }
         }
     }
-
-    private func tag(_ text: String, _ tint: Color) -> some View {
-        Text(text).font(.system(size: TypeScale.caption, weight: .semibold))
-            .foregroundStyle(Palette.ink(tint))
-            .padding(.horizontal, 6).padding(.vertical, 1.5)
-            .background(Capsule().fill(Palette.wash(tint)))
-    }
 }
 
-/// One listening process: a live dot, its port, what it is, where it sits.
-private struct ServerRow: View {
+/// One listening process: its port, whose it is, what it is, and its two actions.
+private struct ServerCard: View {
+    let wt: RunningWorktree
     let server: RunningServer
+    let behind: Int?
     let memory: Int?
     let busy: Bool
     let onStop: () -> Void
-    @State private var hovering = false
+
+    private var place: String {
+        wt.primary ? "main checkout" : (wt.branch ?? "detached")
+    }
+    private var what: String {
+        [server.command, server.folder, memory.map(MemoryReport.size) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    /// What is wrong with it, worst first: names of files, never contents.
+    private var trouble: [String] {
+        let env = wt.env.filter { !$0.complete }.map { ($0.folder.isEmpty ? "" : $0.label + ": ") + $0.missing.joined(separator: ", ") + " missing" }
+        let late = (behind ?? wt.behind ?? 0) > 0 ? wt.behindLabel(behind) : nil
+        return env + (late.map { [$0] } ?? [])
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(Palette.reclaim).frame(width: 8, height: 8).accessibilityHidden(true)
-            Text(server.portLabel).font(.system(size: TypeScale.body, weight: .semibold, design: .monospaced))
-                .lineLimit(1).truncationMode(.tail)
-                .frame(minWidth: 64, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(server.command).font(.system(size: TypeScale.body)).lineLimit(1).truncationMode(.middle)
-                let detail = [server.folder, memory.map(MemoryReport.size) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !detail.isEmpty { Text(detail).font(.system(size: TypeScale.secondary))
-                    .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.head) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if busy {
-                ProgressView().controlSize(.small)
-                Text("Stopping…").font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-            } else {
-                if server.stoppable, let url = server.url {
-                    Button("Open") { NSWorkspace.shared.open(url) }
-                        .buttonStyle(.wt(.quiet)).help(url.absoluteString)
+        GridCard {
+            HStack(spacing: 8) {
+                Circle().fill(Palette.reclaim).frame(width: 9, height: 9).accessibilityHidden(true)
+                Text(server.portLabel).font(.system(size: 22, weight: .bold, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.6)
+                Spacer(minLength: 4)
+                Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) } label: {
+                    Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(Palette.muted).frame(width: 28, height: 26)
                 }
-                if server.stoppable {
-                    Button("Stop", action: onStop).buttonStyle(.wt(.quiet))
-                        .help("Stop \(server.command) (pid \(String(server.pid)))")
+                .buttonStyle(RowButtonStyle()).help("Show \(wt.path) in Finder").accessibilityLabel("Show \(wt.name) in Finder")
+            }
+            Text(wt.name).font(.system(size: TypeScale.body, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                .help(wt.path).padding(.top, 8)
+            Text(place).font(.system(size: TypeScale.secondary, design: .monospaced)).foregroundStyle(Palette.muted)
+                .lineLimit(1).truncationMode(.middle).padding(.top, 2)
+            Text(what).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                .lineLimit(1).truncationMode(.middle).help(what).padding(.top, 6)
+            if !trouble.isEmpty {
+                let said = trouble.joined(separator: " · ")
+                Text(said).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.riskInk)
+                    .lineLimit(1).truncationMode(.tail).help(said).padding(.top, 2)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 8) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                    Text("Stopping…").font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                } else if server.stoppable {
+                    if let url = server.url {
+                        Button("Open") { NSWorkspace.shared.open(url) }.help(url.absoluteString)
+                            .accessibilityLabel("Open \(server.portLabel)")
+                    }
+                    Button("Stop…", action: onStop).help("Stop \(server.command) (pid \(String(server.pid)))")
+                        .accessibilityLabel("Stop \(server.command) on \(server.portLabel)")
                 } else {
                     Text("Agent session").font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
                         .help("A coding agent's own port. End the session from its window.")
                 }
             }
+            .frame(minHeight: 28).buttonStyle(.wt(.quiet))
         }
-        .padding(.horizontal, 20).padding(.vertical, 11)
-        .background(hovering ? Color.primary.opacity(0.04) : .clear)
-        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
     }
 }

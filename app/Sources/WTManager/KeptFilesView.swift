@@ -5,6 +5,7 @@ import WTManagerKit
 /// give back. Read straight from the folder the engine copies them into, so
 /// the page is true even for sets kept by a version that listed nothing.
 struct KeptFilesView: View {
+    @ObservedObject var store: Store
     struct KeptSet: Identifiable, Hashable, Sendable {
         let url: URL
         let repo: String
@@ -41,54 +42,29 @@ struct KeptFilesView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .bottom, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Kept files").font(.system(size: 20, weight: .semibold))
-                        Text("Files git could not give back, copied here before their folder was deleted.")
-                            .font(.system(size: 13)).foregroundStyle(Palette.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 12)
-                    HStack(spacing: 8) {
-                        Text("Expire after").font(.system(size: 12)).foregroundStyle(Palette.muted)
-                            .fixedSize()
-                        Picker("Expire after", selection: $keptDays) {
-                            Text("90 days").tag(90); Text("30 days").tag(30); Text("Never").tag(0)
-                        }
-                        .labelsHidden().pickerStyle(.menu).fixedSize()
-                        .onChange(of: keptDays) { _ in load() }
-                    }
+        PageFit { wide, _ in
+            PageLead(title: sets.isEmpty ? "Kept files" : Store.count(sets.count, "set"),
+                     unit: sets.isEmpty ? "" : "kept, " + Store.human(sets.reduce(0) { $0 + $1.kb }),
+                     detail: "Files git could not give back, copied here before their folder was deleted. Stored only on this Mac.") {
+                Picker("Keep them for", selection: $keptDays) {
+                    Text("Keep for 90 days").tag(90); Text("Keep for 30 days").tag(30); Text("Keep forever").tag(0)
                 }
-                if let note {
-                    Text(note).font(.system(size: 12)).foregroundStyle(Palette.muted)
-                }
-                if !loaded {
-                    Text("Reading…").font(.system(size: 13)).foregroundStyle(Palette.muted)
-                } else if sets.isEmpty {
-                    CardBox {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Nothing has been set aside yet").font(.system(size: 13, weight: .semibold))
-                            Text("When a deleted folder holds files git cannot give back, they are copied here first.")
-                                .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                        }
-                        .padding(.horizontal, 20).padding(.vertical, 16)
-                    }
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(repos, id: \.self) { repo in card(repo) }
-                    }
-                    HStack {
-                        Text(Store.count(sets.count, "set") + " · " + Store.human(sets.reduce(0) { $0 + $1.kb }))
-                        Spacer()
-                        Text("Stored only on this Mac")
-                    }
-                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+                .onChange(of: keptDays) { _ in load() }
             }
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if let note {
+                Text(note).font(.system(size: 12)).foregroundStyle(Palette.muted).textSelection(.enabled)
+            }
+            if !loaded {
+                Text("Reading…").font(.system(size: 13)).foregroundStyle(Palette.muted)
+            } else if sets.isEmpty {
+                GridCard(title: "Nothing has been set aside yet") {
+                    Text("When a deleted folder holds files git cannot give back, they are copied here first.")
+                        .font(.system(size: 13)).foregroundStyle(Palette.muted)
+                }
+            } else {
+                PagedCards(store: store, items: sets, across: wide ? 3 : 2, height: 156, noun: "set") { card($0) }
+            }
         }
         .onAppear(perform: load)
         .confirmationDialog("Move these kept files to the Trash?",
@@ -104,60 +80,41 @@ struct KeptFilesView: View {
         }
     }
 
-    private var repos: [String] {
-        var seen: [String] = []
-        for s in sets where !seen.contains(s.repo) { seen.append(s.repo) }
-        return seen
-    }
-
-    private func card(_ repo: String) -> some View {
-        let mine: [KeptSet] = sets.filter { $0.repo == repo }
-        let total: Int = mine.reduce(0) { $0 + $1.kb }
-        let where_: String = (Self.root.appendingPathComponent(repo).path as NSString).abbreviatingWithTildeInPath
-        return CardBox {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(repo).font(.system(size: 15, weight: .semibold))
-                (Text(where_).font(.system(size: 12, design: .monospaced))
-                 + Text(" · " + Store.count(mine.count, "set") + " · " + Store.human(total)).font(.system(size: 12)))
-                    .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-            }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-            ForEach(mine) { set in
-                Hairline().padding(.horizontal, 20)
-                row(set)
-            }
-        }
-    }
-
     /// Only once it is close: every row saying "in 30 days" says nothing.
     private func expiry(_ set: KeptSet) -> String {
         guard keptDays > 0, set.date != Date.distantPast else { return "" }
         let left: Int = keptDays - Int(Date().timeIntervalSince(set.date) / 86400)
-        return left > 7 ? "" : " · goes to the Trash in " + Store.count(max(left, 0), "day")
+        return left > 7 ? "" : "Goes to the Trash in " + Store.count(max(left, 0), "day")
     }
 
-    private func row(_ set: KeptSet) -> some View {
+    private func card(_ set: KeptSet) -> some View {
         let when: String = Self.relativeDate.localizedString(for: set.date, relativeTo: Date())
-        return HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(set.title).font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle).help(set.name)
-                Text(set.summary).font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    .lineLimit(1).truncationMode(.tail)
+        let soon: String = expiry(set)
+        return GridCard {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(set.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(set.name)
+                Spacer(minLength: 4)
+                Text(Store.human(set.kb)).font(.system(size: 13, weight: .semibold)).monospacedDigit().fixedSize()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(when + expiry(set)).font(.system(size: 12)).foregroundStyle(Palette.muted)
-                .lineLimit(1).fixedSize()
-            Text(Store.human(set.kb)).font(.system(size: 13)).monospacedDigit().fixedSize()
-            Button("Restore…") { restore(set) }.buttonStyle(.wt(.quiet))
-            Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([set.url]) }
-                .buttonStyle(.wt(.quiet)).help("Show in Finder")
-            Button { pending = set } label: { Image(systemName: "trash").font(.system(size: 12)) }
-                .buttonStyle(TrashButtonStyle(side: 30))
-            .accessibilityLabel("Move \(set.name) to the Trash")
-            .help("Move to the Trash")
+            Text(set.repo + " · " + when).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                .lineLimit(1).truncationMode(.middle).padding(.top, 2)
+            Text(set.summary).font(.system(size: 13)).lineLimit(soon.isEmpty ? 2 : 1).truncationMode(.tail)
+                .help(set.summary).padding(.top, 12)
+            if !soon.isEmpty { Text(soon).font(.system(size: 12)).foregroundStyle(Palette.riskInk).padding(.top, 2) }
+            Spacer(minLength: 12)
+            HStack(spacing: 4) {
+                Button("Restore…") { restore(set) }.buttonStyle(.wt(.quiet)).accessibilityLabel("Restore \(set.title)")
+                Spacer(minLength: 4)
+                Button { NSWorkspace.shared.activateFileViewerSelecting([set.url]) } label: {
+                    Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(Palette.muted).frame(width: 30, height: 28)
+                }
+                .buttonStyle(RowButtonStyle()).help("Show in Finder").accessibilityLabel("Show \(set.title) in Finder")
+                Button { pending = set } label: { Image(systemName: "trash").font(.system(size: 12)) }
+                    .buttonStyle(TrashButtonStyle(side: 28))
+                    .accessibilityLabel("Move \(set.title) to the Trash").help("Move to the Trash")
+            }
         }
-        .padding(.horizontal, 20).padding(.vertical, 13)
+        .accessibilityElement(children: .contain)
     }
 
     private func load() {

@@ -1,29 +1,39 @@
 import SwiftUI
 import WTManagerKit
 
+/// Clean up's second tab.
+struct LeftoversView: View {
+    @ObservedObject var store: Store
+    var body: some View {
+        let items = store.leftovers, kb = items.reduce(0) { $0 + max($1.kb, 0) }
+        PageFit { _, _ in
+            PageLead(title: items.isEmpty ? "No leftovers" : Store.count(items.count, "leftover"),
+                     unit: kb > 0 ? Store.human(kb) : "",
+                     detail: store.envelope == nil ? "Reading your repos…"
+                         : items.isEmpty ? "Folders git has lost track of show up here. There are none."
+                         : "Git and the disk disagree about these. They are not counted as worktrees.") { EmptyView() }
+            // A prune or a delete here is answered here.
+            if let note = store.commandNote {
+                Text(note).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted).textSelection(.enabled)
+            }
+            if !items.isEmpty {
+                PagedCards(store: store, items: items, across: 1, height: 64, gap: 10, noun: "leftover") { LeftoversCard(store: store, item: $0) }
+            }
+        }
+    }
+}
+
 /// Folders and registrations git and the disk disagree about. Shown, with the
 /// way to look at each. Only `residue`, a folder of nothing but unmistakable
 /// build output, can be deleted here, after a confirmation, and the engine
 /// checks it again before it does.
 struct LeftoversCard: View {
     @ObservedObject var store: Store
-    let items: [Leftover]
+    let item: Leftover
     @State private var pendingDelete: Leftover?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Leftovers git no longer tracks")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("\(items.count) found · not counted as worktrees")
-                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
-            }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-            ForEach(items) { item in
-                Hairline().padding(.horizontal, 20)
-                row(item)
-            }
-        }
+        row(item).frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
         .confirmationDialog("Delete this leftover folder?",

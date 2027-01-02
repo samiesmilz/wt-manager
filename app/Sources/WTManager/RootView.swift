@@ -1,38 +1,15 @@
 import SwiftUI
 import WTManagerKit
 
-/// The window: the sidebar and one page.
-///
-/// One surface, laid out by hand. `NavigationSplitView` gives its sidebar and
-/// its detail separate materials, and in a transparent window each rounds its
-/// own corners — which reads as two windows taped together rather than one app.
-/// Everything here is drawn clear on top of the single backdrop the window
-/// owns, so the whole thing is continuous by construction.
+/// The window: the places down the left, what is inside the one you are in
+/// across the top, and the page. Drawn by hand on the window's single
+/// backdrop, so it is one surface from edge to edge.
 struct RootView: View {
     @ObservedObject var store: Store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let compactBelow: CGFloat = 780
-    @State private var width: CGFloat = 1000
-    /// The sidebar's width, dragged and remembered.
-    @AppStorage("wtmanager.pane.tasks") private var railWidth: Double = Double(Sidebar.railWidth) + 38
-
     var body: some View {
-        let compact: Bool = width < RootView.compactBelow
-        return HStack(spacing: 0) {
-            if !compact {
-                Sidebar(store: store)
-                    .frame(width: CGFloat(railWidth))
-                    .background(Palette.rail)
-                PaneDivider(width: $railWidth, range: 200...380, label: "Resize the sidebar")
-            }
-            page(compact: compact).background(Palette.ground)
-        }
-        .background(GeometryReader { geo in
-            Color.clear
-                .onAppear { width = geo.size.width }
-                .onChange(of: geo.size.width) { width = $0 }
-        })
+        page
         // The window enforces the minimum via contentMinSize. Declaring it here
         // too makes the hosting view demand a size the window may not have yet,
         // and the overflow is clipped at both edges rather than scrolled.
@@ -50,26 +27,34 @@ struct RootView: View {
         .sheet(isPresented: $store.showingSettings) { SettingsSheet(store: store).tint(Palette.action) }
     }
 
-    /// The header, banners, the folder list and the inventory strip.
-    private func page(compact: Bool) -> some View {
+    private var page: some View {
         VStack(spacing: 0) {
-            // With no rail, the header sits under the window's own buttons.
-            if compact { Color.clear.frame(height: 24) }
-            Header(store: store)
-            if compact {
-                Rectangle().fill(Palette.line).frame(height: 1)
-                ChipBar(store: store)
+            TopBar(store: store)
+            HStack(spacing: 0) {
+                Rail(store: store)
+                column
             }
+        }
+        .background(Palette.ground)
+    }
+
+    /// What wants saying, and the page.
+    private var column: some View {
+        VStack(spacing: 0) {
             UpdateBanner(store: store, updates: store.updates)
-            if store.diskNotifications, let nudge = store.watch.current, !store.unconfigured, !(nudge.kind == .memory && store.page == .running) {
-                NudgeBanner(store: store, nudge: nudge).padding(.bottom, 14)
+            // Not on the page that already shows it.
+            if store.diskNotifications, let nudge = store.watch.current, !store.unconfigured,
+               nudge.kind == .memory ? store.tab != .memory : store.page != .space {
+                NudgeBanner(store: store, nudge: nudge)
             }
-            if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
-                MergeSpeechBanner(store: store, nudge: nudge)
-            } else if store.mergeNudges, let review = store.prLifecycle.pendingReviews.first {
-                ReviewSpeechBanner(store: store, nudge: review)
+            // A finished pull request is about a folder, so it waits on Clean up.
+            if store.page == .folders, store.mergeNudges {
+                if let nudge = store.prLifecycle.pending.first {
+                    MergeSpeechBanner(store: store, nudge: nudge)
+                } else if let review = store.prLifecycle.pendingReviews.first {
+                    ReviewSpeechBanner(store: store, nudge: review)
+                }
             }
-            Rectangle().fill(Palette.line).frame(height: 1)
             if store.planHidden, let working = store.plan, working.stage == .committing {
                 Banner(tone: .info, symbol: "arrow.triangle.2.circlepath",
                        title: (working.action.kind == .reap ? "Deleting " : "Cleaning ")
@@ -83,9 +68,8 @@ struct RootView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             content
-            Rectangle().fill(Palette.line).frame(height: 1)
-            StatusBar(store: store)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -97,323 +81,304 @@ struct RootView: View {
         } else {
             switch store.page {
             case .space: SpaceView(store: store)
-            case .folders: FoldersView(store: store, open: store.focusPath)
+            case .folders:
+                if store.tab == .leftovers { LeftoversView(store: store) } else { FoldersView(store: store) }
             case .running: RunningView(store: store)
-            case .kept: KeptFilesView()
+            case .kept: KeptFilesView(store: store)
             case .mascots: MascotsView(store: store)
             }
         }
     }
 }
 
-// MARK: - pane divider
+// MARK: - the bar
 
-/// A hairline that resizes the pane beside it; the width is remembered.
-struct PaneDivider: View {
-    @Binding var width: Double
-    let range: ClosedRange<Double>
-    let label: String
-    @State private var start: Double?
-
-    var body: some View {
-        Rectangle().fill(Palette.line).frame(width: 1)
-            .overlay(
-                Color.clear.frame(width: 9).contentShape(Rectangle())
-                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { g in
-                            let s = start ?? width
-                            start = s
-                            let dx = Double(g.translation.width)
-                            width = min(max(s + dx, range.lowerBound), range.upperBound)
-                        }
-                        .onEnded { _ in start = nil })
-            )
-            .accessibilityElement()
-            .accessibilityLabel(label)
-            .accessibilityValue("\(Int(width)) points")
-            .accessibilityAdjustableAction { dir in
-                switch dir {
-                case .increment: width = min(width + 20, range.upperBound)
-                case .decrement: width = max(width - 20, range.lowerBound)
-                @unknown default: break
-                }
-            }
-    }
-}
-
-// MARK: - sidebar
-
-struct Sidebar: View {
-    /// The rail, hairline included. Named because the window's width ceiling
-    /// is measured against it: half the screen is promised to the content, and
-    /// the rail is added on top of that rather than taken out of it.
-    static let railWidth: CGFloat = 194
-    /// One entry, ground included: 12.5pt text on 5.5pt of padding either side,
-    /// plus the half-point that separates it from its neighbour.
-    static let rowHeight: CGFloat = 28
-
+/// Where you are, what it is doing, and nothing else. Its height is the
+/// window's title bar (`AppDelegate.seatButtons`), so the window's own buttons
+/// sit on the same line.
+struct TopBar: View {
     @ObservedObject var store: Store
+    static let height: CGFloat = 50
+    /// The window's three buttons end here.
+    static let buttons: CGFloat = 84
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // The traffic lights end 23pt down — measured, not guessed — and
-            // only the sidebar owes them anything, since they sit entirely
-            // within its width. But clearing them by a hair is not the same as
-            // looking clear of them: 24pt puts the first row's tint directly
-            // under the green button. A whole row's height of air above the
-            // first row reads as deliberate, and the header keeps its own
-            // tighter padding because nothing overlaps it.
-            Color.clear.frame(height: 34)
-            (Text("work-").foregroundColor(Palette.rust) + Text("state"))
-                .font(.system(size: 15, weight: .bold, design: .monospaced))
-                .accessibilityLabel("work-state")
-                .padding(.horizontal, 19).padding(.bottom, 18)
-
-            let ready = store.envelope != nil && !store.unconfigured
-            entry("Space", "internaldrive", nil, tint: Palette.reclaim, on: store.page == .space) {
-                store.page = .space
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    let safe = store.safeFolderCount
-                    entry("Clean up", "trash", ready && safe > 0 ? "\(safe)" : nil,
-                          tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil) {
-                        store.page = .folders
-                        store.verdictFilter = nil
-                    }
-                    if store.page == .folders && ready && !(store.folderRows.isEmpty && store.emptyLocations.isEmpty) {
-                        cleanupFilters
-                    }
-                    entry("Kept files", "archivebox", nil, tint: Palette.muted, on: store.page == .kept) {
-                        store.page = .kept
-                    }
-                    entry("Running", "dot.radiowaves.left.and.right", store.runningCount > 0 ? "\(store.runningCount)" : nil,
-                          tint: Palette.reclaim, on: store.page == .running) {
-                        store.page = .running
-                    }
-                }
-            }
-            .scrollIndicators(.never)
-
-            Spacer(minLength: 12)
-            entry("Mascots", "pawprint", nil, tint: Palette.muted, on: store.page == .mascots) {
-                store.page = .mascots
-            }
-            entry("Settings", "gearshape", nil, tint: Palette.muted, on: false) {
-                store.showingSettings = true
-            }
-            Color.clear.frame(height: 12)
+        ViewThatFits(in: .horizontal) {
+            bar(words: true)
+            bar(words: false)
+            bar(words: false, tight: true)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-
-    /// The folder list's filters (verdict, who made it), under Clean up
-    /// while that page is open: a filter is where you are.
-    private var cleanupFilters: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            let scoped = store.folderRows.filter(store.inScope)
-            ForEach(FoldersView.Verdict.allCases, id: \.self) { v in
-                // Empty leftover folders are safe by definition.
-                let n = scoped.filter { $0.folder?.verdict == v.rawValue }.count
-                    + (v == .safe && store.query.isEmpty ? store.emptyLocations.count : 0)
-                let on = store.page == .folders && store.verdictFilter == v.rawValue
-                if n > 0 || on {
-                    entry(v.label, nil, n == 0 ? nil : "\(n)", dot: v.tint, tint: v.tint, on: on, dim: n == 0 && !on) {
-                        store.page = .folders
-                        store.verdictFilter = on ? nil : v.rawValue
-                    }
-                    .padding(.leading, 12)
-                }
-            }
-            let makers: [String] = Store.makers.filter { maker in
-                store.madeByFilter == maker || store.folderRows.contains { Store.madeBy($0.path) == maker }
-            }
-            if makers.count > 1 {
-                ForEach(makers, id: \.self) { maker in
-                    let n: Int = store.folderRows.filter { Store.madeBy($0.path) == maker }.count
-                    let on: Bool = store.page == .folders && store.madeByFilter == maker
-                    entry(maker, Sidebar.makerSymbol(maker), n == 0 ? nil : "\(n)", tint: Palette.muted, on: on) {
-                        store.page = .folders
-                        store.madeByFilter = on ? nil : maker
-                    }
-                    .padding(.leading, 12)
-                }
+        .frame(height: Self.height)
+        .frame(maxWidth: .infinity)
+        .background(Palette.rail)
+        .overlay(alignment: .bottom) {
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Palette.line).frame(height: 1)
+                if store.phase != nil { Underline(fraction: done) }
             }
         }
     }
 
-    /// One row, in the system's own sidebar idiom.
-    ///
-    /// The selected row used to be a saturated accent slab with white text on
-    /// it, which is a *button*, not a selection — it shouted louder than
-    /// anything in the content it was pointing at, and it made the rail the
-    /// loudest thing on the window. A pale accent ground with accent ink is
-    /// what every sidebar on this machine does, and it reads as selected
-    /// without competing.
-    static func makerSymbol(_ maker: String) -> String {
-        switch maker {
-        case "Claude Code": return "sparkle"
-        case "Codex": return "chevron.left.forwardslash.chevron.right"
-        default: return "hand.point.up.left"
-        }
-    }
-
-    /// `symbol` or `dot`: an icon for a place, the verdict's colour for a
-    /// filter. Each entry carries its own colour on the mark, the count and,
-    /// when selected, the ground; the words stay ink so they read in both
-    /// appearances.
-    private func entry(_ title: String, _ symbol: String?, _ badge: String?, dot: Color? = nil,
-                       tint: Color, on: Bool, dim: Bool = false, alert: Bool = false,
-                       action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func bar(words: Bool, tight: Bool = false) -> some View {
+        HStack(spacing: 0) {
             HStack(spacing: 9) {
-                // A dot where the entry is a verdict, a line icon otherwise:
-                // both sit in the same 16pt column so the words line up.
-                if let dot {
-                    Circle().fill(dim ? Palette.faint : dot).frame(width: 8, height: 8)
-                        .frame(width: 16)
-                } else if let symbol {
-                    Image(systemName: symbol).font(.system(size: 12, weight: on ? .semibold : .regular))
-                        .foregroundStyle(on ? Color.primary : Palette.muted)
-                        .frame(width: 16).accessibilityHidden(true)
-                }
-                Text(title).font(.system(size: 13, weight: on ? .semibold : .regular))
-                    .foregroundStyle(dim ? Palette.muted : Color.primary)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 4)
-                if let badge {
-                    Text(badge).font(.system(size: 11, weight: .semibold, design: .rounded))
-                        // Filled means "needs you"; a plain number means "exists".
-                        .foregroundStyle(alert ? Color.white : Palette.muted).monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1.5)
-                        .background(Capsule().fill(alert ? Palette.badge : Color.clear))
-                }
-            }
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            // Selected is a raised neutral card, the same for every entry. It
-            // was each entry's own colour, which made the rail three accents.
-            .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.cardFill : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(on ? Palette.line : Color.clear, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(RowButtonStyle())
-        .disabled(dim)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .padding(.horizontal, 9).padding(.vertical, 1)
-    }
-}
-
-// MARK: - header
-
-struct Header: View {
-    @ObservedObject var store: Store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Keep status and direct character selection available above the scrolling content.
-    /// Unique facts remain a compact final row.
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 13) {
                 Button { store.page = .mascots } label: {
                     WityView(store: store, height: 32).frame(width: 32, height: 32)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Choose a character")
-                .help("Choose a character")
+                .accessibilityLabel("Choose a character").help(store.face?.meaning ?? "Choose a character")
                 .contextMenu {
                     Button("Next character") { store.nextCharacter() }
                     Button("Change coat") { store.nextSkin() }.disabled(store.usingOwnImage)
                     Button("Check for updates…") { store.updates.check(manual: true) }
                     Divider()
-                    Button("Quit work-state") { store.quit() }
-                        .disabled(store.working)
+                    Button("Quit work-state") { store.quit() }.disabled(store.working)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(headline)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .lineLimit(1).truncationMode(.tail)
-                        .help(store.face?.meaning ?? "")
-                    if let phase = store.phase {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini).scaleEffect(0.55)
-                            Text(phase).lineLimit(1).fixedSize()
-                            if let p = store.scanProgress {
-                                Bar(fraction: p.fraction, step: p.step, steps: p.steps, tint: Palette.brand)
-                                    .frame(width: 92)
-                                    .accessibilityLabel(p.label)
-                            }
-                        }
-                        .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                        .fixedSize()
-                    }
-                }
-                .layoutPriority(1)
-                Spacer(minLength: 8)
-                if store.page == .folders && !store.unconfigured && store.envelope != nil {
-                    FilterBar(store: store, compact: true).frame(minWidth: 120, idealWidth: 220, maxWidth: 220)
-                }
-                controls
+                if words { name.frame(maxWidth: 190, alignment: .leading).fixedSize() }
             }
+            .padding(.leading, Self.buttons)
+            .frame(minWidth: words ? 300 : nil, maxWidth: .infinity, alignment: .leading)
+            tabs(tight)
+            HStack(spacing: 4) {
+                if words, let phase = store.phase {
+                    Text(phase + (count.map { " · " + $0 } ?? "")).font(.system(size: TypeScale.caption)).monospacedDigit()
+                        .foregroundStyle(Palette.muted).lineLimit(1).fixedSize().padding(.trailing, 6)
+                }
+                // Space has a button of its own: this one reads the project folders.
+                if store.page != .space && store.page != .mascots {
+                    icon("arrow.clockwise", "Refresh, measuring disk (⌘R)") { store.refresh(measureDisk: true) }
+                        .disabled(store.busy)
+                }
+            }
+            .padding(.trailing, 14)
+            .frame(minWidth: words ? 300 : nil, maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 20).padding(.top, 9).padding(.bottom, 9)
     }
 
-    /// The engine's sentence, verbatim. Before an envelope exists there is
-    /// nothing to derive it from, so the only honest lines are about the wait.
-    private var headline: String {
-        if let cheer = store.cheer { return cheer.meaning }
-        if store.error != nil { return "Something could not be read" }
-        guard let env = store.envelope else {
-            return store.phase == "measuring disk" ? "Measuring disk…" : "Reading your repos…"
+    /// The name, or for a moment something better to say.
+    @ViewBuilder private var name: some View {
+        if let cheer = store.cheer {
+            Text(cheer.meaning).font(.system(size: TypeScale.secondary, weight: .semibold)).lineLimit(1)
+        } else if store.error != nil {
+            Text("Something could not be read").font(.system(size: TypeScale.secondary, weight: .semibold))
+                .foregroundStyle(Palette.riskInk).lineLimit(1)
+        } else {
+            (Text("work-").foregroundColor(Palette.rust) + Text("state"))
+                .font(.system(size: 14, weight: .bold, design: .monospaced)).accessibilityLabel("work-state")
         }
-        if store.page == .running, let running = store.running { return running.headline }
-        let safe = store.safeFolderCount
-        if store.page == .folders, safe > 0 { return Store.count(safe, "folder") + " can go, nothing would be lost" }
-        // The engine's own sentence is about work in progress; only a fault
-        // in it is worth this line.
-        if !env.notices.isEmpty && store.page == .folders { return env.headline }
-        return store.freeNow.map { SpaceReport.size($0) + " free on this Mac" } ?? env.headline
     }
 
-    private var controls: some View {
-        HStack(spacing: 8) {
-            // Space has its own button: this one reads the project folders.
-            if store.page != .space {
-                Button("Refresh") { store.refresh(measureDisk: true) }
-                    .buttonStyle(.wt(.quiet))
-                    .help("Refresh, measuring disk").disabled(store.busy)
+    /// What is inside this place, or its name when it is one page.
+    @ViewBuilder private func tabs(_ tight: Bool) -> some View {
+        if store.page.tabs.isEmpty {
+            Text("Kept files").font(.system(size: 13, weight: .semibold)).fixedSize()
+                .accessibilityAddTraits(.isHeader)
+        } else {
+            HStack(spacing: 2) { ForEach(store.shownTabs, id: \.self) { tab($0, tight) } }
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Palette.track))
+                .fixedSize()
+        }
+    }
+
+    private func words(_ t: Store.Tab) -> (title: String, count: Int) {
+        switch t {
+        case .overview: return ("Overview", 0)
+        case .look: return ("Worth a look", store.space?.suggest.count ?? 0)
+        case .folders: return ("All", store.folderRows.count)
+        case .safe: return ("Safe", store.folders(t))
+        case .unsaved: return ("Unsaved", store.folders(t))
+        case .busy: return ("In progress", store.folders(t))
+        case .agent: return ("Agent", store.folders(t))
+        case .kept: return ("Kept", store.folders(t))
+        case .leftovers: return ("Leftovers", store.leftovers.count)
+        case .servers: return ("Servers", store.runningCount)
+        case .memory: return ("Memory", 0)
+        case .others: return ("Agents and ports", 0)
+        case .cast: return ("Characters", 0)
+        case .coat: return ("Look", 0)
+        case .behaviour: return ("Behaviour", 0)
+        }
+    }
+
+    private func tab(_ t: Store.Tab, _ tight: Bool) -> some View {
+        let on = store.tab == t, (title, n) = words(t)
+        return Button { store.go(store.page, t) } label: {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 13, weight: on ? .semibold : .medium))
+                if n > 0 && !tight {
+                    Text("\(n)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.muted)
+                }
             }
+            .foregroundStyle(on ? Color.primary : Palette.muted)
+            .padding(.horizontal, tight ? 7 : 12).frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 7).fill(on ? Palette.cardFill : Color.clear)
+                .shadow(color: Color.black.opacity(on ? 0.10 : 0), radius: 1.5, y: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func icon(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.muted).frame(width: 30, height: 28)
+        }
+        .buttonStyle(RowButtonStyle()).help(label).accessibilityLabel(label)
+    }
+
+    private var count: String? {
+        guard let p = store.scanProgress, p.total > 0 else { return nil }
+        return "\(p.done) of \(p.total)"
+    }
+    /// How far through every pass, not only this one.
+    private var done: Double? {
+        guard let p = store.scanProgress, let f = p.fraction else { return nil }
+        return (Double(max(p.step, 1) - 1) + f) / Double(max(p.steps, 1))
+    }
+}
+
+/// Progress as the bar's own lower edge: there when something is being read,
+/// gone when it is not, and never moving the page.
+private struct Underline: View {
+    let fraction: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle().fill(Palette.brand).frame(width: geo.size.width * min(max(fraction ?? 0.04, 0.04), 1))
+        }
+        .frame(height: 2)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: fraction)
+        .accessibilityElement().accessibilityLabel("Progress")
+        .accessibilityValue(fraction.map { "\(Int($0 * 100)) percent" } ?? "In progress")
+    }
+}
+
+// MARK: - the grid every page uses
+
+/// Cards side by side, as wide as their weights say (equal without any) and as
+/// tall as the tallest, so a row starts and ends on one line.
+struct Across: Layout {
+    var weights: [CGFloat] = []
+    var gap: CGFloat = 16
+    /// Takes all the height it is offered, not only what the tallest needs.
+    var fills = false
+
+    private func widths(_ total: CGFloat, _ n: Int) -> [CGFloat] {
+        let w = weights.count == n ? weights : Array(repeating: 1, count: n)
+        let room = total - gap * CGFloat(max(n - 1, 0)), sum = max(w.reduce(0, +), 0.001)
+        return w.map { max(0, (room * $0 / sum).rounded(.down)) }
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? 900
+        let h = zip(subviews, widths(w, subviews.count)).map { $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height }.max() ?? 0
+        let offered = proposal.height ?? 0
+        return CGSize(width: w, height: fills && offered.isFinite ? max(h, offered) : h)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (view, w) in zip(subviews, widths(bounds.width, subviews.count)) {
+            view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: w, height: bounds.height))
+            x += w + gap
         }
     }
 }
 
-/// Inventory: what there is, not what to do about it. It lives down here and
-/// not in the header because it is the least urgent thing on the window, and
-/// it was in both places at once — "57 worktrees" twice, "330G" twice.
-struct StatusBar: View {
-    @ObservedObject var store: Store
+/// Side by side when there is room, one under the other when there is not.
+struct Columns<Content: View>: View {
+    let wide: Bool
+    var weights: [CGFloat] = []
+    @ViewBuilder let content: () -> Content
     var body: some View {
-        HStack(spacing: 4) {
-            if store.unconfigured {
-                // Not "0 worktrees · 0 repos". Nothing has been counted, and
-                // an inventory of zero reads as a finding.
-                Text("no folders being watched yet")
-            } else if let env = store.envelope {
-                Text(Store.count(store.folderRows.count, "folder"))
-                Text("· " + Store.count(Set(env.worktrees.map(\.repo)).count, "repo"))
-                if store.filtering {
-                    Text("· showing \(store.folderRows.filter { store.inScope($0) && (store.verdictFilter == nil || $0.folder?.verdict == store.verdictFilter) }.count)")
+        if wide { Across(weights: weights) { content() } } else { VStack(alignment: .leading, spacing: 16) { content() } }
+    }
+}
+
+/// A card in a grid: a title, one fact beside it, and what it holds.
+struct GridCard<Content: View>: View {
+    var title = ""
+    var fact = ""
+    var factInk: Color = Palette.muted
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !title.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).font(.system(size: TypeScale.section, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    if !fact.isEmpty {
+                        Text(fact).font(.system(size: TypeScale.secondary, weight: .medium)).monospacedDigit().foregroundStyle(factInk)
+                    }
+                }
+                .padding(.bottom, 10)
+            }
+            content()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: Radius.card).fill(Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card).strokeBorder(Palette.line, lineWidth: 1))
+    }
+}
+
+/// What it is, a few words on it, and how much: the one row every card uses.
+struct CardLine<Trailing: View>: View {
+    let title: String
+    var detail = ""
+    var amount = ""
+    var ink: Color = .primary
+    @ViewBuilder let trailing: () -> Trailing
+    var body: some View {
+        VStack(spacing: 0) {
+            Hairline()
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: TypeScale.body, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    if !detail.isEmpty {
+                        Text(detail.prefix(1).uppercased() + detail.dropFirst()).font(.system(size: TypeScale.secondary))
+                            .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 4)
+                trailing().buttonStyle(.wt(.quiet))
+                if !amount.isEmpty {
+                    Text(amount).font(.system(size: TypeScale.body, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(ink).lineLimit(1).fixedSize()
                 }
             }
-            Spacer()
-            if let d = store.disk {
-                Text("\(Store.human(d.total)) on disk")
-            }
+            .padding(.vertical, 9)
         }
-        .font(.system(size: 11)).foregroundStyle(Palette.muted)
-        .padding(.horizontal, 28).padding(.vertical, 9)
+    }
+}
+extension CardLine where Trailing == EmptyView {
+    init(title: String, detail: String = "", amount: String = "", ink: Color = .primary) {
+        self.init(title: title, detail: detail, amount: amount, ink: ink) { EmptyView() }
+    }
+}
+
+/// The one thing a page is about, said large, with the one action beside it.
+struct PageLead<Actions: View>: View {
+    let title: String
+    var unit = ""
+    let detail: String
+    var tint: Color = .primary
+    @ViewBuilder let actions: () -> Actions
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).font(.system(size: 32, weight: .bold)).monospacedDigit().foregroundStyle(tint)
+                    if !unit.isEmpty { Text(unit).font(.system(size: TypeScale.section)).foregroundStyle(Palette.muted) }
+                }
+                if !detail.isEmpty {
+                    Text(detail).font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            actions()
+        }
     }
 }

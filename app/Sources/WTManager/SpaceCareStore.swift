@@ -139,7 +139,7 @@ extension Store {
 
     /// Where a message leads.
     func follow(_ nudge: SpaceWatch.Nudge) {
-        page = nudge.kind == .memory ? .running : .space
+        if nudge.kind == .memory { go(.running, .memory) } else { go(.space, .overview) }
         dismissNudge()
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WTManagerKit
 
@@ -125,10 +126,50 @@ final class Store: ObservableObject {
     @Published private(set) var focusFilter = 0
 
     /// ⌘F. The filter lives on the folder list, so asking for it there.
-    func focusTheFilter() { page = .folders; focusFilter += 1 }
+    func focusTheFilter() { go(.folders, .folders); focusFilter += 1 }
 
-    enum Page { case space, folders, running, kept, mascots }
-    /// The sidebar's third filter: who made the folder, nil for all.
+    /// A place in the window, picked on the rail.
+    enum Page { case space, folders, running, kept, mascots
+        /// What is inside it, picked in the top bar; empty when it is one page.
+        var tabs: [Tab] {
+            switch self {
+            case .space: return [.overview, .look]
+            case .folders: return [.folders, .safe, .unsaved, .busy, .agent, .kept, .leftovers]
+            case .running: return [.servers, .memory, .others]
+            case .kept: return []
+            case .mascots: return [.cast, .coat, .behaviour]
+            }
+        }
+    }
+    enum Tab: String {
+        case overview, look
+        /// Every folder, then one for each verdict, by the engine's own name.
+        case folders, safe, unsaved, busy, agent, kept, leftovers
+        case servers, memory, others
+        case cast, coat, behaviour
+    }
+    /// Each place opens where it was left.
+    @Published private var tabs: [Page: Tab] = [:]
+    var tab: Tab? { tabs[page] ?? page.tabs.first }
+    /// How many folders have each verdict.
+    func folders(_ verdict: Tab) -> Int { folderRows.reduce(0) { $0 + ($1.folder?.verdict == verdict.rawValue ? 1 : 0) } }
+    /// The tabs worth showing: the rarer verdicts only when something has one.
+    var shownTabs: [Tab] {
+        page.tabs.filter { t in
+            switch t {
+            case .agent, .kept: return t == tab || folders(t) > 0
+            case .leftovers: return t == tab || !leftovers.isEmpty
+            default: return true
+            }
+        }
+    }
+    /// ← and →: the list on the page turns.
+    let turn = PassthroughSubject<Int, Never>()
+    func go(_ to: Page, _ tab: Tab? = nil) {
+        if let tab { tabs[to] = tab }
+        if page != to { page = to }
+    }
+    /// The list's second filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
     /// Whose convention put a folder where it is, read from its path.
@@ -139,8 +180,11 @@ final class Store: ObservableObject {
     }
     var leftovers: [Leftover] { envelope?.leftovers ?? [] }
     @Published var page: Page = .space
-    /// The sidebar's verdict filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
-    @Published var verdictFilter: String?
+    /// The verdict tab on Clean up (`safe`, `busy`, `unsaved`, `kept`), nil for all.
+    var verdictFilter: String? {
+        get { tabs[.folders].flatMap { [.folders, .leftovers].contains($0) ? nil : $0.rawValue } }
+        set { tabs[.folders] = newValue.flatMap(Tab.init(rawValue:)) ?? .folders }
+    }
 
     /// Every worktree folder the engine judged, main checkouts excluded.
     var folderRows: [Worktree] { (envelope?.worktrees ?? []).filter { $0.folder != nil } }
@@ -169,7 +213,7 @@ final class Store: ObservableObject {
         envelope?.emptyLocations.removeAll { gone.contains($0) }
     }
 
-    /// Search filter: what a verdict count in the sidebar counts over.
+    /// Search filter: what a verdict tile counts over.
     func inScope(_ w: Worktree) -> Bool { passes(w) }
 
     let mascot: Mascot?
@@ -404,7 +448,7 @@ final class Store: ObservableObject {
     @Published var stopOutcome: (result: StopResult, server: RunningServer)?
     private var readingRunning = false
 
-    /// Dev servers in worktrees: the sidebar's count.
+    /// Dev servers in worktrees: the count on the Running tab.
     var runningCount: Int { running?.serverCount ?? 0 }
 
     /// The full scan's figure for a worktree, which knows about its PR's
@@ -538,7 +582,7 @@ final class Store: ObservableObject {
     func showFreeable() {
         query = ""
         madeByFilter = nil
-        page = .folders
+        go(.folders, .folders)
         let hasSafe = folderRows.contains { $0.folder?.verdict == "safe" } || !emptyLocations.isEmpty
         verdictFilter = hasSafe ? "safe" : nil
     }
@@ -638,7 +682,7 @@ final class Store: ObservableObject {
     func show(_ w: Worktree) {
         query = ""
         verdictFilter = nil
-        page = .folders
+        go(.folders, .folders)
         focusPath = w.path
     }
 
@@ -1077,7 +1121,7 @@ extension Store {
         }
         // Keep the envelope internally consistent, or half the window updates
         // and half does not. `counts` drives the menu bar's number, the
-        // sidebar badges and every derived figure — leaving it alone after
+        // tile counts and every derived figure — leaving it alone after
         // removing five worktrees from `worktrees` meant the list emptied
         // while the count beside it went on claiming they were there, until
         // the refresh landed eight seconds later. That gap is the whole of
