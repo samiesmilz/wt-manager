@@ -18,6 +18,7 @@ struct MemoryCard: View {
                 card
                 if !memory.simulators.isEmpty { simulators }
             }
+            .fixedSize(horizontal: false, vertical: true)
             if let note = store.memoryNote {
                 Text(note).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
             }
@@ -36,9 +37,7 @@ struct MemoryCard: View {
     /// the memory, since some of it has moved to the disk.
     private var card: some View {
         let apps = top, sum = apps.reduce(0) { $0 + $1.bytes }, all = max(memory.ram, sum, 1)
-        return GridCard(title: memory.short ? "Short of memory" : "Memory",
-                        fact: MemoryReport.size(memory.ram) + (memory.short ? " and \(MemoryReport.size(memory.swap)) moved to the disk" : ""),
-                        factInk: memory.short ? Palette.riskInk : Palette.muted) {
+        return GridCard(title: "What uses it") {
             GeometryReader { geo in
                 HStack(spacing: 2) {
                     ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
@@ -67,11 +66,6 @@ struct MemoryCard: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .accessibilityElement(children: .combine)
                 }
-            }
-            if memory.short {
-                Text("Using the disk as memory is much slower. Closing something big helps most.")
-                    .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-                    .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
             }
         }
     }

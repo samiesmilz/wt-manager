@@ -10,7 +10,7 @@ A native macOS menu-bar app for developers whose disk fills up with worktrees, s
 
 [Install](#install) · [How it works](#your-first-five-minutes) · [Safety](#cleanup-with-a-review-first) · [CLI](#the-same-tool-in-your-terminal)
 
-![The Space page, with example sizes: a map of what fills the disk, caches you can clear now, and what is worth a look](docs/images/overview.png)
+![The Space page, with example sizes: a map of what fills the disk, and caches you can clear now](docs/images/overview.png)
 
 </div>
 
@@ -64,13 +64,13 @@ The app and CLI share the engine inside the installed bundle, so they use the sa
 ## Your first five minutes
 
 1. **Choose watched folders.** Select a parent such as `~/dev`. work-state searches up to three directory levels deep for repositories.
-2. **Press Measure this Mac.** The **Space** page shows free space, a map of what fills the disk, what you can clear now, what is worth a look and what grew. Tick some caches and press **Review**, or click a green tile and press **Clear**; nothing goes before you confirm.
+2. **Press Measure this Mac.** The **Space** page shows free space, a map of what fills the disk, and what you can clear now; its **Worth a look** tab has what only you can decide on and what grew. Tick some caches and press **Review**, or click a green tile and press **Clear**; nothing goes before you confirm.
 3. **Read the Clean up page.** Every worktree folder, its size, and one verdict: safe to delete, in progress, unsaved work, or kept. The header says how much you could free. The first full scan can take a few minutes; counts appear first and disk measurement runs behind them.
 4. **Pick a cleanup.** **Clean caches** removes rebuildable output in every checkout, main ones included. **Delete N safe** removes every folder that loses nothing. Each row has its own **clean** link and delete button.
 5. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
 6. **Confirm deliberately.** Only confirmed completions earn reclaimed-space credit. Results remain available after the modal closes.
 
-The tiles above the list count each verdict; click one to see only those folders. **Made by** narrows the list to the tool that created the folder (Claude Code, Codex, or by hand). A folder a coding agent has locked reads **Agent running** and is left alone until the session ends. **Kept files** lists what was set aside before deletions, with restore, reveal and an optional expiry. Empty locations left behind count as safe to delete. Search by folder, branch or repo name, click a row to open its details (the commits that exist only here, its base and pull request), and hand work off to Terminal or Finder. **Mascots** shows the whole cast, large and animated, with the coat, your own picture and the desktop companion's settings; click the character or the paw in the top bar to open it.
+The icons down the left side are the places in the window (⌘1 to ⌘4), and the tabs along the top are what is inside each one. Pages fit the window instead of scrolling: a list that is too long has pages, turned with its arrows or with ← and →. On Clean up, each verdict is a tab with its count. **Made by** narrows the list to the tool that created the folder (Claude Code, Codex, or by hand). A folder a coding agent has locked reads **Agent running** and is left alone until the session ends. **Kept files** lists what was set aside before deletions, with restore, reveal and an optional expiry. Empty locations left behind count as safe to delete. Search by folder, branch or repo name, click a row to open its details (the commits that exist only here, its base and pull request), and hand work off to Terminal or Finder. **Mascots** shows the whole cast, large and animated, with the coat, your own picture and the desktop companion's settings; click the character in the top bar or **Mascots** at the foot of the icons to open it.
 
 Folders answers what can go. It replaced the old status lists (All worktrees, Needs you, In flight, With others, Forgotten, Finished), which sorted the same worktrees by branch history and left "is it safe to delete?" to you.
 

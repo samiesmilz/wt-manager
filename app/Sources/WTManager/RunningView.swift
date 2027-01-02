@@ -27,22 +27,32 @@ struct RunningView: View {
     }
 
     var body: some View {
-        PageScroll { wide in
-            lead
+        PageFit { wide, _ in
+            switch store.tab {
+            case .memory: memoryLead
+            case .others: othersLead
+            default: lead
+            }
             if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
-            if let error = store.runningError {
+            if let error = store.runningError, store.tab != .memory {
                 Banner(tone: .error, symbol: "exclamationmark.triangle", title: "Running servers could not be read",
                        detail: error, outer: 0) {
                     Button("Try again") { store.refreshRunning() }
                 }
             }
-            if let running = store.running { servers(running.withServers, wide) }
-            if let memory = store.memory { MemoryCard(store: store, memory: memory, wide: wide) }
-            if let running = store.running {
-                Columns(wide: wide) {
-                    if !running.agentPlaces.isEmpty { agents(running.agentPlaces) }
-                    if !running.other.isEmpty { others(running.other) }
+            switch store.tab {
+            case .memory:
+                if let memory = store.memory { MemoryCard(store: store, memory: memory, wide: wide) }
+            case .others:
+                if let running = store.running {
+                    Columns(wide: wide) {
+                        if !running.agentPlaces.isEmpty { agents(running.agentPlaces) }
+                        if !running.other.isEmpty { others(running.other) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
+            default:
+                if let running = store.running { servers(running.withServers, wide) }
             }
         }
         .background(WindowProbe(box: probe))
@@ -75,35 +85,49 @@ struct RunningView: View {
     private var lead: some View {
         let list = store.running?.withServers ?? []
         let n = list.reduce(0) { $0 + $1.devServers.count }
-        let memory = store.memory.map { $0.short ? "This Mac is short of memory" : "Memory is fine" } ?? ""
         return PageLead(title: store.running == nil ? "Running" : n == 0 ? "No servers" : Store.count(n, "server"),
                         unit: store.running == nil ? "" : n == 0 ? "running" : "on, in " + Store.count(list.count, "folder"),
-                        detail: store.running == nil && store.runningError == nil ? "Looking for listening ports…" : memory) { EmptyView() }
+                        detail: store.running == nil && store.runningError == nil ? "Looking for listening ports…"
+                            : "Dev servers started in your worktrees.") { EmptyView() }
+    }
+
+    private var memoryLead: some View {
+        let m = store.memory
+        return PageLead(title: m.map { MemoryReport.size($0.ram) } ?? "Memory", unit: m == nil ? "" : "of memory",
+                        detail: m.map { $0.short ? "Short: \(MemoryReport.size($0.swap)) has moved to the disk, which is much slower. Closing something big helps most."
+                            : "Enough for what is open." } ?? "Reading what uses it…",
+                        tint: m?.short == true ? Palette.riskInk : .primary) { EmptyView() }
+    }
+
+    private var othersLead: some View {
+        let n = store.running?.agentPlaces.count ?? 0, ports = store.running?.other.count ?? 0
+        return PageLead(title: store.running == nil ? "Agents and ports" : n == 0 ? Store.count(ports, "port") : Store.count(n, "folder"),
+                        unit: store.running == nil ? "" : n == 0 ? "in use by other apps" : n == 1 ? "has an agent open" : "have an agent open",
+                        detail: "Shown so you know what is there. Nothing on this page is stopped from here.") { EmptyView() }
+    }
+
+    /// A server and the worktree it runs in.
+    private struct Spot: Identifiable {
+        let wt: RunningWorktree
+        let server: RunningServer
+        var id: String { server.id }
     }
 
     /// A card each, so the port is the first thing read.
+    @ViewBuilder
     private func servers(_ list: [RunningWorktree], _ wide: Bool) -> some View {
-        let all = list.flatMap { wt in wt.devServers.map { (wt, $0) } }
-        return VStack(alignment: .leading, spacing: 10) {
-            if all.isEmpty {
-                GridCard {
-                    Text("Start a dev server in any worktree and it appears here with its port.")
-                        .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
-                }
-            } else {
-                Text("Dev servers").font(.system(size: TypeScale.section, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                let across = wide ? 3 : 2
-                ForEach(Array(stride(from: 0, to: all.count, by: across)), id: \.self) { at in
-                    Across {
-                        ForEach(at..<(at + across), id: \.self) { i in
-                            if i < all.count {
-                                ServerCard(wt: all[i].0, server: all[i].1, behind: store.behind(of: all[i].0.path),
-                                           memory: store.memory?.pids[String(all[i].1.pid)], busy: store.stopping.contains(all[i].1.id)) {
-                                    pending = Pending(server: all[i].1, worktree: all[i].0.name)
-                                }
-                            } else { Color.clear.frame(height: 1).accessibilityHidden(true) }
-                        }
-                    }
+        let all = list.flatMap { wt in wt.devServers.map { Spot(wt: wt, server: $0) } }
+        if all.isEmpty {
+            GridCard {
+                Text("Start a dev server in any worktree and it appears here with its port.")
+                    .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            PagedCards(store: store, items: all, across: wide ? 3 : 2, height: 196, noun: "server") { spot in
+                ServerCard(wt: spot.wt, server: spot.server, behind: store.behind(of: spot.wt.path),
+                           memory: store.memory?.pids[String(spot.server.pid)], busy: store.stopping.contains(spot.server.id)) {
+                    pending = Pending(server: spot.server, worktree: spot.wt.name)
                 }
             }
         }
@@ -142,7 +166,7 @@ struct RunningView: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            note("Apps and system services, listed so a port clash can be explained. Never stopped from here.")
+            note("Apps and system services, listed so a port clash can be explained.")
         }
     }
 
@@ -208,9 +232,10 @@ private struct ServerCard: View {
                 .lineLimit(1).truncationMode(.middle).padding(.top, 2)
             Text(what).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
                 .lineLimit(1).truncationMode(.middle).help(what).padding(.top, 6)
-            ForEach(trouble, id: \.self) {
-                Text($0).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.riskInk)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+            if !trouble.isEmpty {
+                let said = trouble.joined(separator: " · ")
+                Text(said).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.riskInk)
+                    .lineLimit(1).truncationMode(.tail).help(said).padding(.top, 2)
             }
             Spacer(minLength: 12)
             HStack(spacing: 8) {

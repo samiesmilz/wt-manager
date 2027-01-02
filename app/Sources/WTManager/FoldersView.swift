@@ -17,7 +17,9 @@ struct FoldersView: View {
     /// The verdict picked above the list, if any.
     private var only: Verdict? { store.verdictFilter.flatMap(Verdict.init(rawValue:)) }
     /// The folder opened to its details, as a row of the old list opened.
-    @State var open: String? = nil
+    @State private var open: String? = nil
+    /// Which page of the list is showing.
+    @State private var at = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How folders are ordered inside each group.
     @AppStorage("wtmanager.sort") private var sort = "needs"
@@ -96,7 +98,6 @@ struct FoldersView: View {
     }
 
     static let elsewhereID = "Elsewhere"
-    private static let top = "top"
 
     private var allRows: [Row] {
         let home = NSHomeDirectory()
@@ -151,27 +152,20 @@ struct FoldersView: View {
 
     var body: some View {
         let rows = allRows
-        GeometryReader { geo in
-            let wide = geo.size.width >= 880
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        header(rows.filter(searched), wide).id(Self.top)
-                        if !rows.isEmpty { verdicts(rows.filter(searched), wide) }
-                        if rows.count > 1 { tools }
-                        content(rows, wide)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: 1440, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                }
-                .safeAreaInset(edge: .bottom) { if !selected.isEmpty { selectionBar(rows) } }
-                // Another page asked for this folder: open it and
-                // bring it into view, then let go of the request.
-                .onAppear { reveal(store.focusPath, proxy) }
-                .onChange(of: store.focusPath) { reveal($0, proxy) }
+        PageFit { wide, _ in
+            header(rows.filter(searched), wide)
+            // The ticked folders' one button takes the tools' place, so
+            // ticking moves no row.
+            if rows.count > 1 || !selected.isEmpty {
+                SwiftUI.Group { if selected.isEmpty { tools } else { selectionBar(rows) } }.frame(height: 40)
             }
+            if !shownEmpties.isEmpty { emptyCard(shownEmpties) }
+            content(rows, wide)
         }
+        .onChange(of: store.verdictFilter) { _ in at = 0 }
+        .onChange(of: store.query) { _ in at = 0 }
+        .onChange(of: store.madeByFilter) { _ in at = 0 }
+        .onChange(of: sort) { _ in at = 0 }
         // A folder that went, by this page or any other, is no longer ticked.
         // Esc clears the ticks; Delete reviews deleting them. Both go through
         // the same preview as the buttons.
@@ -239,42 +233,9 @@ struct FoldersView: View {
         var parts: [String] = []
         if cacheKb > 0 { parts.append(Store.human(cacheKb) + " of rebuildable caches") }
         if safeCount > 0 { parts.append(Store.human(safeKb) + " in " + Store.count(safeCount, "safe folder") + (overlap > 0 ? ", caches included" : "")) }
-        return parts.isEmpty ? "Your worktree folders, and whether each can go." : parts.joined(separator: " · ")
-    }
-
-    /// How many folders stand where, each a filter. Counted over the search,
-    /// not over the filter itself, so picking one leaves the others readable.
-    private func verdicts(_ rows: [Row], _ wide: Bool) -> some View {
-        let shown = [Verdict.safe, .unsaved, .busy, .agent, .kept].filter { v in
-            v == only || rows.contains { $0.verdict == v } }
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: wide ? 16 : 12),
-                                        count: wide ? max(shown.count, 1) : min(max(shown.count, 1), 3)), spacing: 12) {
-            ForEach(shown, id: \.self) { v in
-                let mine = rows.filter { $0.verdict == v }, on = only == v
-                Button { store.verdictFilter = on ? nil : v.rawValue } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Circle().fill(v.tint).frame(width: 9, height: 9)
-                            Text(v.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                            Spacer(minLength: 4)
-                            let kb = mine.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }
-                            if kb > 0 && wide { Text(Store.human(kb)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Palette.muted) }
-                        }
-                        Text("\(mine.count)").font(.system(size: 26, weight: .bold)).monospacedDigit()
-                        Text(v.meaning).font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(1)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 13)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? Color.primary : Palette.line, lineWidth: on ? 2 : 1))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(on ? "Show every folder" : "Show only these")
-                .accessibilityLabel("\(v.label), \(mine.count)")
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
+        let nothing = safeCount == 0 && !store.folderRows.isEmpty ? "No folder is safe to delete right now." : ""
+        return parts.isEmpty ? (nothing.isEmpty ? "Your worktree folders, and whether each can go." : nothing)
+            : parts.joined(separator: " · ") + (nothing.isEmpty ? "" : ". " + nothing)
     }
 
     /// Search, who made it, and the order: one line, above what they act on.
@@ -344,7 +305,6 @@ struct FoldersView: View {
         let groups = self.groups(rows)
         let empties = shownEmpties
         return VStack(alignment: .leading, spacing: 14) {
-            if !empties.isEmpty { emptyCard(empties) }
             if rows.isEmpty && !empties.isEmpty {
                 // Only the empty folders: nothing more to say.
             } else if rows.isEmpty {
@@ -401,24 +361,7 @@ struct FoldersView: View {
                 }
                 .font(.system(size: 12))
             } else {
-                if only == nil, empties.isEmpty, !rows.contains(where: { $0.verdict == .safe }) {
-                    // After a cleanup this is the usual state, and a page with
-                    // no sweep button and no word about why looks unfinished.
-                    let held = rows.contains { !$0.verdict.lossless }
-                    Text("Nothing is safe to delete right now."
-                         + (held ? " Push or commit the work below, or tick a folder to delete it anyway." : ""))
-                        .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                VStack(alignment: .leading, spacing: 16) {
-                    if wide { columns.padding(.bottom, -8) }
-                    ForEach(groups) { card($0, wide) }
-                }
-                Text("Main checkouts are not listed: they are the repos themselves, and git never deletes one.")
-                    .font(.system(size: 11)).foregroundStyle(Palette.muted)
-            }
-            if only == nil, store.query.isEmpty, !store.leftovers.isEmpty {
-                LeftoversCard(store: store, items: store.leftovers)
+                list(groups, wide)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -438,43 +381,19 @@ struct FoldersView: View {
     /// Folders that held worktrees and hold nothing now. Safe by definition,
     /// so one button, and no preview: there is nothing in them to show.
     private func emptyCard(_ paths: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "folder").font(.system(size: 20))
-                    .foregroundStyle(Palette.reclaim).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Empty folders").font(.system(size: 13, weight: .semibold))
-                    Text("left where worktrees used to be · nothing inside")
-                        .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                }
-                Spacer(minLength: 8)
-                Button { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    store.removeEmptyLocations(paths)
-                } } label: {
-                    Label("Remove \(Store.count(paths.count, "empty folder"))", systemImage: "trash")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .foregroundStyle(Palette.ink(Palette.reclaim))
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.wash(Palette.reclaim)))
-                        .fixedSize()
-                }
-                .buttonStyle(.plain)
-                .help("Each is checked again first; a folder with anything in it is left alone.")
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(paths, id: \.self) { p in
-                    let home = NSHomeDirectory()
-                    Text(p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p)
-                        .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                        .lineLimit(1).truncationMode(.head)
-                }
-            }
-            .padding(.leading, 30)
+        HStack(spacing: 10) {
+            Image(systemName: "folder").foregroundStyle(Palette.reclaim).accessibilityHidden(true)
+            Text(Store.count(paths.count, "empty folder") + " left where worktrees used to be")
+                .font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Text(paths.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: ", "))
+                .font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            Button(paths.count == 1 ? "Remove it" : "Remove them") { store.removeEmptyLocations(paths) }.buttonStyle(.wt(.quiet))
         }
-        .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill)
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
-            .shadow(color: Color.black.opacity(0.05), radius: 2, y: 1))
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .help(paths.joined(separator: "\n"))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
     }
 
     /// What one delete of the ticked folders would do, said on its button.
@@ -500,13 +419,9 @@ struct FoldersView: View {
             clearButton(unsaved > 0 ? "Delete \(rows.count), unsaved work included" : "Delete \(rows.count)",
                         rows: rows, prominent: true, warning: unsaved > 0)
         }
-        // A floating bar over the list, not a strip under it: it belongs to
-        // the ticked rows and goes when they do.
-        .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.leading, 14).padding(.trailing, 3).frame(maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Palette.quiet))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line, lineWidth: 1))
     }
 
     /// One action for any set: the paths, plus the flags the set needs.
@@ -517,15 +432,6 @@ struct FoldersView: View {
                                    },
                                    folders: true,
                                    discardWork: rows.contains { !$0.verdict.lossless }))
-    }
-
-    private func reveal(_ path: String?, _ proxy: ScrollViewProxy) {
-        guard let path else { return }
-        open = path
-        DispatchQueue.main.async {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(path, anchor: .top) }
-            store.focusPath = nil
-        }
     }
 
     /// `warning`: unsaved work is in the set, so it is drawn in the app's
@@ -593,65 +499,91 @@ struct FoldersView: View {
         .accessibilityHidden(true)
     }
 
-    private func card(_ g: Group, _ wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    pathTitle(g)
-                    (Text(groupWhere(g)).font(.system(size: 12, design: .monospaced))
-                     + Text((groupWhere(g).isEmpty ? "" : " · ") + (g.elsewhere
-                         ? (g.rows.count == 1 ? "1 folder · " : "one folder in each of \(g.rows.count) places · ") + Store.human(g.kb)
-                         : Store.count(g.rows.count, "folder") + " · " + Store.human(g.kb)))
-                        .font(.system(size: 12)))
-                        .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
-                // Only folders that lose nothing. Unsaved work is ticked one
-                // at a time: "select all" to clear a card must not sweep up
-                // the one folder that still holds something.
-                let pickable = Set(g.rows.filter(\.verdict.lossless).map(\.id))
-                if pickable.count > 1 {
-                    let all = pickable.isSubset(of: selected)
-                    Button(all ? "Deselect" : "Select all") {
-                        if all { selected.subtract(pickable) } else { selected.formUnion(pickable) }
+    private static let heading: CGFloat = 50, line: CGFloat = 52
+
+    /// Every group in one card, as many rows as the window has height for, and
+    /// pages for the rest.
+    private func list(_ groups: [Group], _ wide: Bool) -> some View {
+        GeometryReader { geo in
+            let pages = Paging.pages(groups: groups.map(\.rows.count), row: Self.line, header: Self.heading,
+                                     room: geo.size.height - Pager.height - (wide ? 46 : 18))
+            let now = min(at, max(pages.count - 1, 0)), total = groups.reduce(0) { $0 + $1.rows.count }
+            let before = pages.prefix(now).joined().reduce(0) { $0 + $1.rows.count }
+            let here = pages.isEmpty ? [] : pages[now], n = here.reduce(0) { $0 + $1.rows.count }
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if wide { columns.frame(height: 28) }
+                    ForEach(here, id: \.group) { part in
+                        let g = groups[part.group]
+                        if wide || part != here.first { Hairline() }
+                        heading(g, part.rows.lowerBound > 0).frame(height: Self.heading - 1).padding(.horizontal, 16)
+                        ForEach(g.rows[part.rows]) { row in
+                            Hairline().padding(.horizontal, 16)
+                            line(row, g, wide).frame(height: Self.line - 1).padding(.horizontal, 16)
+                        }
                     }
-                    .buttonStyle(.wt(.quiet))
-                    .help("Ticks the folders that lose nothing; unsaved work is ticked one at a time")
                 }
-                if !g.safe.isEmpty {
-                    clearButton("Delete \(g.safe.count) safe · "
-                                + Store.human(g.safe.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }),
-                                rows: g.safe)
-                } else if pickable.count > 1 {
-                    // Nothing here is finished, but they may all be done with:
-                    // the review still checks each one and saves what it must.
-                    let rest: [Row] = g.rows.filter(\.verdict.lossless)
-                    clearButton("Delete all \(rest.count) · "
-                                + Store.human(rest.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }) + "…",
-                                rows: rest)
-                }
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
+                Spacer(minLength: 0)
+                Pager(store: store, at: Binding(get: { now }, set: { at = $0; open = nil }), pages: pages.count,
+                      note: (pages.count > 1 ? "\(before + 1)–\(before + n) of " : "") + Store.count(total, "folder")
+                          + " · A repo’s main checkout is never listed")
             }
-            VStack(spacing: 0) {
-                ForEach(Array(g.rows.enumerated()), id: \.element.id) { i, row in
-                    Hairline()
-                    FolderRow(store: store, row: row, elsewhere: g.elsewhere, wide: wide,
-                              selected: Binding(
-                                get: { selected.contains(row.id) },
-                                set: { on in if on { selected.insert(row.id) } else { selected.remove(row.id) } }),
-                              expanded: open == row.id,
-                              toggle: {
-                                  withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86)) {
-                                      open = open == row.id ? nil : row.id
-                                  }
-                              },
-                              delete: { delete([row]) })
-                        .id(row.id)
+            // Another page asked for this folder: turn to it and open it,
+            // then let go of the request.
+            .onAppear { reveal(store.focusPath, groups, pages) }
+            .onChange(of: store.focusPath) { reveal($0, groups, pages) }
+        }
+        .frame(minHeight: 200)
+    }
+
+    private func reveal(_ path: String?, _ groups: [Group], _ pages: [[Paging.Part]]) {
+        guard let path else { return }
+        if let p = pages.firstIndex(where: { $0.contains { groups[$0.group].rows[$0.rows].contains { $0.id == path } } }) { at = p }
+        // Once the row is there for it to point at.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { open = path; store.focusPath = nil }
+    }
+
+    private func heading(_ g: Group, _ carried: Bool) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                pathTitle(g)
+                (Text(groupWhere(g)).font(.system(size: 12, design: .monospaced))
+                 + Text((groupWhere(g).isEmpty ? "" : " · ") + Store.count(g.rows.count, "folder") + " · " + Store.human(g.kb)
+                        + (carried ? " · continued" : "")).font(.system(size: 12)))
+                    .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            // Only folders that lose nothing. Unsaved work is ticked one
+            // at a time: "select all" to clear a card must not sweep up
+            // the one folder that still holds something.
+            let rest = g.rows.filter(\.verdict.lossless), pickable = Set(rest.map(\.id))
+            if pickable.count > 1 && !carried {
+                let all = pickable.isSubset(of: selected)
+                Button(all ? "Deselect" : "Select \(pickable.count)") {
+                    if all { selected.subtract(pickable) } else { selected.formUnion(pickable) }
                 }
+                .buttonStyle(.wt(.quiet))
+                .help("Ticks the folders that lose nothing, on every page; unsaved work is ticked one at a time")
+            }
+            if !g.safe.isEmpty && !carried {
+                Button("Delete \(g.safe.count) safe…") { delete(g.safe) }.buttonStyle(.wt(.quiet))
+                    .help("Preview first: nothing is deleted until you confirm")
             }
         }
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill)
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line)))
+    }
+
+    private func line(_ row: Row, _ g: Group, _ wide: Bool) -> some View {
+        FolderRow(store: store, row: row, wide: wide,
+                  selected: Binding(
+                    get: { selected.contains(row.id) },
+                    set: { on in if on { selected.insert(row.id) } else { selected.remove(row.id) } }),
+                  expanded: open == row.id,
+                  toggle: { open = open == row.id ? nil : row.id },
+                  delete: { delete([row]) })
+            .id(row.id)
     }
 }
 
@@ -673,7 +605,6 @@ private func quick(_ symbol: String, _ label: String, action: @escaping () -> Vo
 private struct FolderRow: View {
     @ObservedObject var store: Store
     let row: FoldersView.Row
-    let elsewhere: Bool
     /// Room for the caches in a column of their own.
     let wide: Bool
     @Binding var selected: Bool
@@ -685,13 +616,8 @@ private struct FolderRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            line
-            if expanded {
-                WorktreeDetail(store: store, worktree: row.worktree)
-                    .padding(.leading, 29).padding(.top, 2).padding(.bottom, 12)
-                    .transition(.opacity.combined(with: .offset(y: -6)))
-            }
+        line.popover(isPresented: Binding(get: { expanded }, set: { if !$0 && expanded { toggle() } }), arrowEdge: .bottom) {
+            WorktreeDetail(store: store, worktree: row.worktree).frame(width: 560).padding(12)
         }
     }
 
@@ -735,8 +661,9 @@ private struct FolderRow: View {
                 .help(v.lossless ? "Select for one delete"
                                  : row.anyway ? "Tick to delete anyway: its work is saved first" : row.reason)
                 .accessibilityLabel("Select \(row.name)")
-            // Name over branch.
-            VStack(alignment: .leading, spacing: 3) {
+            // Name over branch. A button, so the keyboard reaches it; the rest
+            // of the row answers a click too.
+            Button(action: toggle) { VStack(alignment: .leading, spacing: 3) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         Text(row.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
@@ -745,20 +672,15 @@ private struct FolderRow: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line, lineWidth: 1))
                             .fixedSize()
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(row.name).font(.system(size: 13, weight: .semibold))
-                            .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                        Text(row.madeBy ?? "By hand").font(.system(size: 11)).foregroundStyle(Palette.muted)
-                            .padding(.horizontal, 7).padding(.vertical, 1)
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line, lineWidth: 1))
-                            .fixedSize()
-                    }
+                    Text(row.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                 }
                 Text(w.branch ?? "detached")
                     .font(.system(size: 12, design: .monospaced)).foregroundStyle(Palette.muted)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1).truncationMode(.middle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle()) }
+            .buttonStyle(.plain)
             .layoutPriority(1)
             .help(w.path)
             // Verdict over reason, in its own column.
@@ -769,7 +691,7 @@ private struct FolderRow: View {
                         .foregroundStyle(Palette.ink(v.tint))
                 }
                 Text(row.reason.prefix(1).uppercased() + row.reason.dropFirst()).font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(row.reason)
+                    .lineLimit(1).truncationMode(.tail).help(row.reason)
             }
             .frame(width: wide ? 300 : 170, alignment: .leading)
             .overlay(alignment: .trailing) {
@@ -811,7 +733,7 @@ private struct FolderRow: View {
                 }
             }
         }
-        .padding(.vertical, 12)
+        .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 8)
             .fill(selected ? Palette.wash(v.tint) : (hovering ? Palette.hoverFill : Color.clear))
             .padding(.horizontal, -8))

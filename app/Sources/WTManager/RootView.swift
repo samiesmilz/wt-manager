@@ -1,10 +1,9 @@
 import SwiftUI
 import WTManagerKit
 
-/// The window: one bar across the top, and one page with the whole width.
-///
-/// Four pages do not need a column of their own. Drawn by hand on the window's
-/// single backdrop, so it is one surface from edge to edge.
+/// The window: the places down the left, what is inside the one you are in
+/// across the top, and the page. Drawn by hand on the window's single
+/// backdrop, so it is one surface from edge to edge.
 struct RootView: View {
     @ObservedObject var store: Store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -28,14 +27,24 @@ struct RootView: View {
         .sheet(isPresented: $store.showingSettings) { SettingsSheet(store: store).tint(Palette.action) }
     }
 
-    /// The bar, what wants saying, and the page.
     private var page: some View {
         VStack(spacing: 0) {
             TopBar(store: store)
+            HStack(spacing: 0) {
+                Rail(store: store)
+                column
+            }
+        }
+        .background(Palette.ground)
+    }
+
+    /// What wants saying, and the page.
+    private var column: some View {
+        VStack(spacing: 0) {
             UpdateBanner(store: store, updates: store.updates)
             // Not on the page that already shows it.
             if store.diskNotifications, let nudge = store.watch.current, !store.unconfigured,
-               store.page != (nudge.kind == .memory ? .running : .space) {
+               nudge.kind == .memory ? store.tab != .memory : store.page != .space {
                 NudgeBanner(store: store, nudge: nudge)
             }
             // A finished pull request is about a folder, so it waits on Clean up.
@@ -60,7 +69,7 @@ struct RootView: View {
             }
             content
         }
-        .background(Palette.ground)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
@@ -72,9 +81,10 @@ struct RootView: View {
         } else {
             switch store.page {
             case .space: SpaceView(store: store)
-            case .folders: FoldersView(store: store, open: store.focusPath)
+            case .folders:
+                if store.tab == .leftovers { LeftoversView(store: store) } else { FoldersView(store: store) }
             case .running: RunningView(store: store)
-            case .kept: KeptFilesView()
+            case .kept: KeptFilesView(store: store)
             case .mascots: MascotsView(store: store)
             }
         }
@@ -96,6 +106,7 @@ struct TopBar: View {
         ViewThatFits(in: .horizontal) {
             bar(words: true)
             bar(words: false)
+            bar(words: false, tight: true)
         }
         .frame(height: Self.height)
         .frame(maxWidth: .infinity)
@@ -108,7 +119,7 @@ struct TopBar: View {
         }
     }
 
-    private func bar(words: Bool) -> some View {
+    private func bar(words: Bool, tight: Bool = false) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 9) {
                 Button { store.page = .mascots } label: {
@@ -127,7 +138,7 @@ struct TopBar: View {
             }
             .padding(.leading, Self.buttons)
             .frame(minWidth: words ? 300 : nil, maxWidth: .infinity, alignment: .leading)
-            tabs
+            tabs(tight)
             HStack(spacing: 4) {
                 if words, let phase = store.phase {
                     Text(phase + (count.map { " · " + $0 } ?? "")).font(.system(size: TypeScale.caption)).monospacedDigit()
@@ -135,11 +146,9 @@ struct TopBar: View {
                 }
                 // Space has a button of its own: this one reads the project folders.
                 if store.page != .space && store.page != .mascots {
-                    icon("arrow.clockwise", "Refresh, measuring disk (⌘R)", on: false) { store.refresh(measureDisk: true) }
+                    icon("arrow.clockwise", "Refresh, measuring disk (⌘R)") { store.refresh(measureDisk: true) }
                         .disabled(store.busy)
                 }
-                icon("pawprint", "Mascots", on: store.page == .mascots) { store.page = .mascots }
-                icon("gearshape", "Settings (⌘,)", on: false) { store.showingSettings = true }
             }
             .padding(.trailing, 14)
             .frame(minWidth: words ? 300 : nil, maxWidth: .infinity, alignment: .trailing)
@@ -159,32 +168,50 @@ struct TopBar: View {
         }
     }
 
-    private var tabs: some View {
-        HStack(spacing: 2) {
-            tab("Space", .space, 0)
-            tab("Clean up", .folders, store.safeFolderCount)
-            tab("Running", .running, store.runningCount)
-            tab("Kept files", .kept, 0)
+    /// What is inside this place, or its name when it is one page.
+    @ViewBuilder private func tabs(_ tight: Bool) -> some View {
+        if store.page.tabs.isEmpty {
+            Text("Kept files").font(.system(size: 13, weight: .semibold)).fixedSize()
+                .accessibilityAddTraits(.isHeader)
+        } else {
+            HStack(spacing: 2) { ForEach(store.shownTabs, id: \.self) { tab($0, tight) } }
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Palette.track))
+                .fixedSize()
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Palette.track))
-        .fixedSize()
     }
 
-    private func tab(_ title: String, _ page: Store.Page, _ n: Int) -> some View {
-        let on = store.page == page
-        return Button {
-            if page == .folders { store.verdictFilter = nil }
-            store.page = page
-        } label: {
+    private func words(_ t: Store.Tab) -> (title: String, count: Int) {
+        switch t {
+        case .overview: return ("Overview", 0)
+        case .look: return ("Worth a look", store.space?.suggest.count ?? 0)
+        case .folders: return ("All", store.folderRows.count)
+        case .safe: return ("Safe", store.folders(t))
+        case .unsaved: return ("Unsaved", store.folders(t))
+        case .busy: return ("In progress", store.folders(t))
+        case .agent: return ("Agent", store.folders(t))
+        case .kept: return ("Kept", store.folders(t))
+        case .leftovers: return ("Leftovers", store.leftovers.count)
+        case .servers: return ("Servers", store.runningCount)
+        case .memory: return ("Memory", 0)
+        case .others: return ("Agents and ports", 0)
+        case .cast: return ("Characters", 0)
+        case .coat: return ("Look", 0)
+        case .behaviour: return ("Behaviour", 0)
+        }
+    }
+
+    private func tab(_ t: Store.Tab, _ tight: Bool) -> some View {
+        let on = store.tab == t, (title, n) = words(t)
+        return Button { store.go(store.page, t) } label: {
             HStack(spacing: 6) {
                 Text(title).font(.system(size: 13, weight: on ? .semibold : .medium))
-                if n > 0 {
+                if n > 0 && !tight {
                     Text("\(n)").font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.muted)
                 }
             }
             .foregroundStyle(on ? Color.primary : Palette.muted)
-            .padding(.horizontal, 13).frame(height: 26)
+            .padding(.horizontal, tight ? 7 : 12).frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 7).fill(on ? Palette.cardFill : Color.clear)
                 .shadow(color: Color.black.opacity(on ? 0.10 : 0), radius: 1.5, y: 1))
             .contentShape(Rectangle())
@@ -193,15 +220,12 @@ struct TopBar: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private func icon(_ symbol: String, _ label: String, on: Bool, action: @escaping () -> Void) -> some View {
+    private func icon(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .medium))
-                .foregroundStyle(on ? Color.primary : Palette.muted)
-                .frame(width: 30, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.track : Color.clear))
+                .foregroundStyle(Palette.muted).frame(width: 30, height: 28)
         }
         .buttonStyle(RowButtonStyle()).help(label).accessibilityLabel(label)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var count: String? {
@@ -238,6 +262,8 @@ private struct Underline: View {
 struct Across: Layout {
     var weights: [CGFloat] = []
     var gap: CGFloat = 16
+    /// Takes all the height it is offered, not only what the tallest needs.
+    var fills = false
 
     private func widths(_ total: CGFloat, _ n: Int) -> [CGFloat] {
         let w = weights.count == n ? weights : Array(repeating: 1, count: n)
@@ -247,7 +273,8 @@ struct Across: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let w = proposal.width ?? 900
         let h = zip(subviews, widths(w, subviews.count)).map { $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height }.max() ?? 0
-        return CGSize(width: w, height: h)
+        let offered = proposal.height ?? 0
+        return CGSize(width: w, height: fills && offered.isFinite ? max(h, offered) : h)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX
@@ -327,22 +354,6 @@ struct CardLine<Trailing: View>: View {
 extension CardLine where Trailing == EmptyView {
     init(title: String, detail: String = "", amount: String = "", ink: Color = .primary) {
         self.init(title: title, detail: detail, amount: amount, ink: ink) { EmptyView() }
-    }
-}
-
-/// A page: one margin, one widest width, and whether two columns fit.
-struct PageScroll<Content: View>: View {
-    @ViewBuilder let content: (_ wide: Bool) -> Content
-    static var margin: CGFloat { 24 }
-    var body: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) { content(geo.size.width >= 880) }
-                    .padding(Self.margin)
-                    .frame(maxWidth: 1440, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-            }
-        }
     }
 }
 

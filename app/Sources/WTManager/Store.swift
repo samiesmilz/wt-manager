@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WTManagerKit
 
@@ -125,9 +126,49 @@ final class Store: ObservableObject {
     @Published private(set) var focusFilter = 0
 
     /// ⌘F. The filter lives on the folder list, so asking for it there.
-    func focusTheFilter() { page = .folders; focusFilter += 1 }
+    func focusTheFilter() { go(.folders, .folders); focusFilter += 1 }
 
-    enum Page { case space, folders, running, kept, mascots }
+    /// A place in the window, picked on the rail.
+    enum Page { case space, folders, running, kept, mascots
+        /// What is inside it, picked in the top bar; empty when it is one page.
+        var tabs: [Tab] {
+            switch self {
+            case .space: return [.overview, .look]
+            case .folders: return [.folders, .safe, .unsaved, .busy, .agent, .kept, .leftovers]
+            case .running: return [.servers, .memory, .others]
+            case .kept: return []
+            case .mascots: return [.cast, .coat, .behaviour]
+            }
+        }
+    }
+    enum Tab: String {
+        case overview, look
+        /// Every folder, then one for each verdict, by the engine's own name.
+        case folders, safe, unsaved, busy, agent, kept, leftovers
+        case servers, memory, others
+        case cast, coat, behaviour
+    }
+    /// Each place opens where it was left.
+    @Published private var tabs: [Page: Tab] = [:]
+    var tab: Tab? { tabs[page] ?? page.tabs.first }
+    /// How many folders have each verdict.
+    func folders(_ verdict: Tab) -> Int { folderRows.reduce(0) { $0 + ($1.folder?.verdict == verdict.rawValue ? 1 : 0) } }
+    /// The tabs worth showing: the rarer verdicts only when something has one.
+    var shownTabs: [Tab] {
+        page.tabs.filter { t in
+            switch t {
+            case .agent, .kept: return t == tab || folders(t) > 0
+            case .leftovers: return t == tab || !leftovers.isEmpty
+            default: return true
+            }
+        }
+    }
+    /// ← and →: the list on the page turns.
+    let turn = PassthroughSubject<Int, Never>()
+    func go(_ to: Page, _ tab: Tab? = nil) {
+        if let tab { tabs[to] = tab }
+        if page != to { page = to }
+    }
     /// The list's second filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
@@ -139,8 +180,11 @@ final class Store: ObservableObject {
     }
     var leftovers: [Leftover] { envelope?.leftovers ?? [] }
     @Published var page: Page = .space
-    /// The verdict tiles' filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
-    @Published var verdictFilter: String?
+    /// The verdict tab on Clean up (`safe`, `busy`, `unsaved`, `kept`), nil for all.
+    var verdictFilter: String? {
+        get { tabs[.folders].flatMap { [.folders, .leftovers].contains($0) ? nil : $0.rawValue } }
+        set { tabs[.folders] = newValue.flatMap(Tab.init(rawValue:)) ?? .folders }
+    }
 
     /// Every worktree folder the engine judged, main checkouts excluded.
     var folderRows: [Worktree] { (envelope?.worktrees ?? []).filter { $0.folder != nil } }
@@ -538,7 +582,7 @@ final class Store: ObservableObject {
     func showFreeable() {
         query = ""
         madeByFilter = nil
-        page = .folders
+        go(.folders, .folders)
         let hasSafe = folderRows.contains { $0.folder?.verdict == "safe" } || !emptyLocations.isEmpty
         verdictFilter = hasSafe ? "safe" : nil
     }
@@ -638,7 +682,7 @@ final class Store: ObservableObject {
     func show(_ w: Worktree) {
         query = ""
         verdictFilter = nil
-        page = .folders
+        go(.folders, .folders)
         focusPath = w.path
     }
 

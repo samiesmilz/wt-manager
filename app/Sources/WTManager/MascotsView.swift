@@ -21,8 +21,8 @@ struct MascotsView: View {
     ]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+        PageFit { _, _ in
+            VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Mascots")
@@ -43,18 +43,20 @@ struct MascotsView: View {
                         .help("Pick a random character and coat")
                     }
                 }
-                if let mascot = store.mascot {
-                    stage(mascot)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12)], spacing: 12) {
-                        ForEach(mascot.figures) { card($0, mascot) }
-                        if OwnFace.exists { ownCard }
+                switch store.tab {
+                case .behaviour: behaviour
+                case .coat:
+                    if let mascot = store.mascot { stage(mascot); coats(mascot) }
+                default:
+                    if let mascot = store.mascot {
+                        stage(mascot)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12)], spacing: 12) {
+                            ForEach(mascot.figures) { card($0, mascot) }
+                            if OwnFace.exists { ownCard }
+                        }
                     }
-                    coats(mascot)
                 }
-                behaviour
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -235,7 +237,6 @@ struct MascotsView: View {
     /// What it wears: the coat (remembered per character), or a picture of your own instead.
     @ViewBuilder
     private func coats(_ mascot: Mascot) -> some View {
-        divider
         section("Look") {
             if !store.usingOwnImage {
                 row("Coat", "Remembered per character. Swatches show fur, shade and highlight.") { EmptyView() }
@@ -294,7 +295,6 @@ struct MascotsView: View {
 
     private var behaviour: some View {
         VStack(alignment: .leading, spacing: 22) {
-            divider
             section("Behaviour") {
                 toggleRow("Show it on the desktop",
                           "A companion that stays when the window is closed. Click to open, drag to move, rub to pet.",
@@ -332,10 +332,6 @@ struct MascotsView: View {
     }
 
     // MARK: parts
-
-    private var divider: some View {
-        Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
-    }
 
     /// A titled group of rows on one card, the way System Settings does it.
     private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {

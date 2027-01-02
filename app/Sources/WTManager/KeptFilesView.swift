@@ -5,6 +5,7 @@ import WTManagerKit
 /// give back. Read straight from the folder the engine copies them into, so
 /// the page is true even for sets kept by a version that listed nothing.
 struct KeptFilesView: View {
+    @ObservedObject var store: Store
     struct KeptSet: Identifiable, Hashable, Sendable {
         let url: URL
         let repo: String
@@ -41,7 +42,7 @@ struct KeptFilesView: View {
     }
 
     var body: some View {
-        PageScroll { wide in
+        PageFit { wide, _ in
             PageLead(title: sets.isEmpty ? "Kept files" : Store.count(sets.count, "set"),
                      unit: sets.isEmpty ? "" : "kept, " + Store.human(sets.reduce(0) { $0 + $1.kb }),
                      detail: "Files git could not give back, copied here before their folder was deleted. Stored only on this Mac.") {
@@ -62,9 +63,7 @@ struct KeptFilesView: View {
                         .font(.system(size: 13)).foregroundStyle(Palette.muted)
                 }
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: wide ? 3 : 2), spacing: 16) {
-                    ForEach(sets) { card($0) }
-                }
+                PagedCards(store: store, items: sets, across: wide ? 3 : 2, height: 156, noun: "set") { card($0) }
             }
         }
         .onAppear(perform: load)
@@ -115,7 +114,6 @@ struct KeptFilesView: View {
                     .accessibilityLabel("Move \(set.title) to the Trash").help("Move to the Trash")
             }
         }
-        .frame(height: 158)
         .accessibilityElement(children: .contain)
     }
 

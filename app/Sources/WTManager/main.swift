@@ -72,11 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard p.count == 2 else { continue }
             DispatchQueue.main.asyncAfter(deadline: .now() + 7 + 1.5 * Double(i)) { [weak self] in
                 guard let w = self?.window else { return }
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p[0], y: w.frame.height - p[1]), modifierFlags: [],
-                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
-                        NSApp.postEvent(e, atStart: false)
+                // Pressed for a moment, as a hand does: a tap on a row needs that.
+                for (i, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08 * Double(i)) {
+                        if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p[0], y: w.frame.height - p[1]), modifierFlags: [],
+                                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                      context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                            NSApp.postEvent(e, atStart: false)
+                        }
                     }
                 }
             }
@@ -89,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case "mascots"?: store.page = .mascots
         default: break
         }
+        // `WS_APP_TAB=look` picks one of that page's tabs.
+        if let tab = Store.Tab(rawValue: env["WS_APP_TAB"] ?? "") { store.go(store.page, tab) }
         // `WS_APP_MEASURE=1` presses "Measure this Mac" once the window is up.
         if env["WS_APP_MEASURE"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.store.readSpace(measure: true) }
@@ -108,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // `WS_APP_FOCUS=/path/to/worktree` opens that folder's detail on
         // the Folders page.
         if let focus = env["WS_APP_FOCUS"], !focus.isEmpty {
-            store.page = .folders
+            store.go(.folders, .folders)
             store.focusPath = focus
             // `WS_APP_REVIEW=delete` opens that folder's delete review, and
             // `WS_APP_RETURN=1` then presses Return on the sheet: what a stray
@@ -142,6 +147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?
                     .write(to: URL(fileURLWithPath: path), options: .atomic)
+                // So is a popover.
+                if let pop = NSApp.windows.first(where: { $0.isVisible && $0.className.contains("Popover") })?.contentView,
+                   let prep = pop.bitmapImageRepForCachingDisplay(in: pop.bounds) {
+                    pop.cacheDisplay(in: pop.bounds, to: prep)
+                    try? prep.representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: "-pop.png")), options: .atomic)
+                }
                 // A confirm sheet is its own window: written beside it.
                 if let sheet = self?.window?.attachedSheet?.contentView,
                    let srep = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) {
@@ -181,12 +193,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let key = event.charactersIgnoringModifiers?.lowercased()
             // A sheet owns its keys: nothing here may act behind a confirm.
             if window.attachedSheet != nil { return event }
+            // The arrows turn a page, unless someone is typing.
+            if mods.isEmpty, !(window.firstResponder is NSText), let step = [123: -1, 124: 1][Int(event.keyCode)] {
+                self.store.turn.send(step); return nil
+            }
             guard mods == .command else { return event }
             switch key {
             case "q": self.store.quit(); return nil
             case "w": window.orderOut(nil); return nil
             case "r": self.store.refresh(measureDisk: true); return nil
             case "f": self.store.focusTheFilter(); return nil
+            case "1": self.store.go(.space); return nil
+            case "2": self.store.go(.folders); return nil
+            case "3": self.store.go(.running); return nil
+            case "4": self.store.go(.kept); return nil
             case ",": self.store.showingSettings = true; return nil
             default: return event
             }
@@ -420,8 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Narrow enough for one column; below it the bar's tabs would be cut.
         let minW: CGFloat = 660
         let maxW = max(minW, floor(vf.width - 16))
-        let maxH = max(480, floor(vf.height - margin))
-        let minH: CGFloat = 480
+        let maxH = max(600, floor(vf.height - margin))
+        // Short of this a page would have to scroll.
+        let minH: CGFloat = 600
         // A ceiling is not a default: comfortably under it, so there is room
         // to drag either way.
         let idealW = Swift.min(Swift.max(minW, 1180), maxW)
