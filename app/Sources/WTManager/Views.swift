@@ -399,7 +399,7 @@ struct Banner<Actions: View>: View {
     let symbol: String
     let title: String
     let detail: String
-    var outer: CGFloat = 28
+    var outer: CGFloat = 24
     var onDismiss: (() -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
 
@@ -442,83 +442,8 @@ struct Banner<Actions: View>: View {
         .overlay(RoundedRectangle(cornerRadius: 12)
             .strokeBorder(warm ? Palette.warnLine : Palette.line, lineWidth: 1))
         .padding(.horizontal, outer).padding(.top, outer > 0 ? 14 : 0)
+        .frame(maxWidth: outer > 0 ? 1440 : .infinity)
         .accessibilityElement(children: .contain)
-    }
-}
-
-/// The sidebar, folded into a strip of chips for a narrow window.
-struct ChipBar: View {
-    @ObservedObject var store: Store
-
-    private struct Chip {
-        let title: String
-        let dot: Color?
-        let on: Bool
-        let run: () -> Void
-    }
-
-    private var chips: [Chip] {
-        var out: [Chip] = []
-        let rows: [Worktree] = store.folderRows
-        let plain: Bool = store.page == .folders && store.verdictFilter == nil
-        out.append(Chip(title: "Space", dot: nil, on: store.page == .space) { store.page = .space })
-        out.append(Chip(title: "All \(rows.count)", dot: nil, on: plain) {
-            store.page = .folders; store.verdictFilter = nil
-        })
-        for v in FoldersView.Verdict.allCases {
-            let n: Int = rows.filter { $0.folder?.verdict == v.rawValue }.count
-            if n == 0 { continue }
-            let on: Bool = store.page == .folders && store.verdictFilter == v.rawValue
-            let short: String = ["safe": "Safe", "busy": "In progress", "agent": "Agent",
-                                 "unsaved": "Unsaved", "kept": "Kept"][v.rawValue] ?? v.label
-            out.append(Chip(title: short + " \(n)", dot: v.tint, on: on) {
-                store.page = .folders
-                store.verdictFilter = on ? nil : v.rawValue
-            })
-        }
-        let live: Int = store.runningCount
-        out.append(Chip(title: live > 0 ? "Running \(live)" : "Running", dot: live > 0 ? Palette.reclaim : nil,
-                        on: store.page == .running) { store.page = .running })
-        out.append(Chip(title: "Kept files", dot: nil, on: store.page == .kept) { store.page = .kept })
-        out.append(Chip(title: "Mascots", dot: nil, on: store.page == .mascots) { store.page = .mascots })
-        out.append(Chip(title: "Settings", dot: nil, on: false) { store.showingSettings = true })
-        return out
-    }
-
-    private func row(_ items: [Chip]) -> some View {
-        HStack(spacing: 8) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, chip in
-                Button(action: chip.run) {
-                    HStack(spacing: 6) {
-                        if let dot = chip.dot { Circle().fill(dot).frame(width: 8, height: 8) }
-                        Text(chip.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
-                    }
-                    .foregroundStyle(chip.on ? Palette.onAction : Color.primary)
-                    .padding(.horizontal, 11).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(chip.on ? Palette.action : Palette.cardFill))
-                    .overlay(RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(chip.on ? Palette.action : Palette.line, lineWidth: 1))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(chip.on ? .isSelected : [])
-            }
-        }
-    }
-
-    var body: some View {
-        let all: [Chip] = chips
-        let half: Int = (all.count + 1) / 2
-        return ViewThatFits(in: .horizontal) {
-            row(all)
-            VStack(alignment: .leading, spacing: 8) {
-                row(Array(all.prefix(max(half, 5))))
-                row(Array(all.dropFirst(max(half, 5))))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .background(Palette.rail)
     }
 }
 

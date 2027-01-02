@@ -357,8 +357,7 @@ public struct Insight: Decodable, Identifiable, Sendable {
     public let target: String
     public let value: Int
     /// True when this window has nowhere else that carries the same number.
-    /// The window has a sidebar, so most of these are already on screen as a
-    /// count beside their section; the header shows only the ones that are not.
+    /// Most of these are already on screen as a count on a tab or a tile; the header shows only the ones that are not.
     public var solo: Bool = false
     public enum CodingKeys: String, CodingKey { case id, label, tint, target, value, solo }
     public init(from d: Decoder) throws {

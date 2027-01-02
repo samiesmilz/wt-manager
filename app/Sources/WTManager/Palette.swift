@@ -6,7 +6,7 @@ import SwiftUI
 /// Colour here is not decoration — it is the fastest channel the window has, and
 /// spending it on anything other than meaning makes it useless for meaning. So
 /// every hue is owned by exactly one idea: a branch that is blocked is the same
-/// red in the sidebar, in its status dot, in its filter chip and in its row. You
+/// red in the tile that counts it, in its status dot, in its filter chip and in its row. You
 /// learn the vocabulary once.
 ///
 /// Saturated colour is reserved for small marks — dots, icons, bar segments.
@@ -232,6 +232,13 @@ extension Palette {
     /// one step further when pressed: the rail's warm tone, not a grey veil.
     static let hoverFill = dynamic(light: hex(0xF3F0EA), dark: hex(0x2C2926))
     static let pressFill = dynamic(light: hex(0xE9E5DD), dark: hex(0x37332F))
+    /// The groove the page tabs sit in.
+    static let track = dynamic(light: hex(0xE9E4DA), dark: hex(0x0F0E0D))
+    /// The disk map's tiles: green can go, sand wants a look, and the palest
+    /// stays where it is.
+    static let tileClear = dynamic(light: hex(0xBFE3CF), dark: hex(0x24533D))
+    static let tileLook = dynamic(light: hex(0xEDE4D3), dark: hex(0x3E382F))
+    static let tileFixed = dynamic(light: hex(0xF3F1ED), dark: hex(0x272522))
     static let field = dynamic(light: hex(0xFAF9F7), dark: hex(0x262422))
 }
 
@@ -243,6 +250,8 @@ struct WTButtonStyle: ButtonStyle {
     var kind: Kind = .secondary
     /// The quiet button's size on any kind, for tight places like a bubble.
     var compact = false
+    /// As wide as its card, for the one action a card is about.
+    var wide = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hover = false
@@ -253,7 +262,7 @@ struct WTButtonStyle: ButtonStyle {
         let filled: Bool = kind == .primary || kind == .danger
         return configuration.label
             .font(.system(size: small ? 12 : 13, weight: .semibold))
-            .lineLimit(1).fixedSize()
+            .lineLimit(1).fixedSize(horizontal: !wide, vertical: true)
             .foregroundStyle(ink)
             .padding(.horizontal, small ? 11 : 16).padding(.vertical, small ? 6 : 9)
             .background(RoundedRectangle(cornerRadius: 8)
@@ -297,8 +306,8 @@ struct WTButtonStyle: ButtonStyle {
 }
 
 extension ButtonStyle where Self == WTButtonStyle {
-    static func wt(_ kind: WTButtonStyle.Kind, compact: Bool = false) -> WTButtonStyle {
-        WTButtonStyle(kind: kind, compact: compact)
+    static func wt(_ kind: WTButtonStyle.Kind, compact: Bool = false, wide: Bool = false) -> WTButtonStyle {
+        WTButtonStyle(kind: kind, compact: compact, wide: wide)
     }
 }
 

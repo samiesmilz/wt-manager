@@ -128,7 +128,7 @@ final class Store: ObservableObject {
     func focusTheFilter() { page = .folders; focusFilter += 1 }
 
     enum Page { case space, folders, running, kept, mascots }
-    /// The sidebar's third filter: who made the folder, nil for all.
+    /// The list's second filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
     /// Whose convention put a folder where it is, read from its path.
@@ -139,7 +139,7 @@ final class Store: ObservableObject {
     }
     var leftovers: [Leftover] { envelope?.leftovers ?? [] }
     @Published var page: Page = .space
-    /// The sidebar's verdict filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
+    /// The verdict tiles' filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
     @Published var verdictFilter: String?
 
     /// Every worktree folder the engine judged, main checkouts excluded.
@@ -169,7 +169,7 @@ final class Store: ObservableObject {
         envelope?.emptyLocations.removeAll { gone.contains($0) }
     }
 
-    /// Search filter: what a verdict count in the sidebar counts over.
+    /// Search filter: what a verdict tile counts over.
     func inScope(_ w: Worktree) -> Bool { passes(w) }
 
     let mascot: Mascot?
@@ -404,7 +404,7 @@ final class Store: ObservableObject {
     @Published var stopOutcome: (result: StopResult, server: RunningServer)?
     private var readingRunning = false
 
-    /// Dev servers in worktrees: the sidebar's count.
+    /// Dev servers in worktrees: the count on the Running tab.
     var runningCount: Int { running?.serverCount ?? 0 }
 
     /// The full scan's figure for a worktree, which knows about its PR's
@@ -1077,7 +1077,7 @@ extension Store {
         }
         // Keep the envelope internally consistent, or half the window updates
         // and half does not. `counts` drives the menu bar's number, the
-        // sidebar badges and every derived figure — leaving it alone after
+        // tile counts and every derived figure — leaving it alone after
         // removing five worktrees from `worktrees` meant the list emptied
         // while the count beside it went on claiming they were there, until
         // the refresh landed eight seconds later. That gap is the whole of

@@ -65,6 +65,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// `WS_APP_FOCUS=/path` opens one folder's detail. All off unless set.
     private func startTestAffordances() {
         let env = ProcessInfo.processInfo.environment
+        // `WS_APP_CLICK=640,266;747,566`: clicks in the window, in points from
+        // its top left, a second and a half apart once the page has loaded.
+        for (i, at) in (env["WS_APP_CLICK"] ?? "").split(separator: ";").enumerated() {
+            let p = at.split(separator: ",").compactMap { Double($0) }
+            guard p.count == 2 else { continue }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7 + 1.5 * Double(i)) { [weak self] in
+                guard let w = self?.window else { return }
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p[0], y: w.frame.height - p[1]), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        NSApp.postEvent(e, atStart: false)
+                    }
+                }
+            }
+        }
         switch env["WS_APP_PAGE"] {
         case "space"?: store.page = .space
         case "folders"?: store.page = .folders
@@ -401,15 +417,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     static func limits(for screen: NSScreen?, contentNeeds: CGFloat) -> Limits {
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 850)
         let margin: CGFloat = 48
-        // Narrow enough for the chip layout: below 780 the rail folds away.
+        // Narrow enough for one column; below it the bar's tabs would be cut.
         let minW: CGFloat = 660
         let maxW = max(minW, floor(vf.width - 16))
         let maxH = max(480, floor(vf.height - margin))
         let minH: CGFloat = 480
         // A ceiling is not a default: comfortably under it, so there is room
         // to drag either way.
-        let idealW = Swift.min(Swift.max(minW, 1040), maxW)
-        let idealH = Swift.min(Swift.max(760, ceil(contentNeeds)), maxH)
+        let idealW = Swift.min(Swift.max(minW, 1180), maxW)
+        let idealH = Swift.min(Swift.max(800, ceil(contentNeeds)), maxH)
         return Limits(min: NSSize(width: minW, height: minH),
                       max: NSSize(width: maxW, height: maxH),
                       ideal: NSSize(width: idealW, height: idealH))
@@ -480,7 +496,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
+    /// The window's own buttons on the top bar's line. AppKit puts them back
+    /// on every resize, so this is asked again after each.
+    private func seatButtons() {
+        guard let w = window, !w.styleMask.contains(.fullScreen),
+              let close = w.standardWindowButton(.closeButton), let bar = close.superview?.superview else { return }
+        bar.frame = NSRect(x: 0, y: w.frame.height - TopBar.height, width: w.frame.width, height: TopBar.height)
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let b = w.standardWindowButton(kind) else { continue }
+            b.setFrameOrigin(NSPoint(x: b.frame.minX, y: ((TopBar.height - b.frame.height) / 2).rounded()))
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) { seatButtons() }
+
     func windowDidBecomeKey(_ notification: Notification) {
+        seatButtons()
         store.catchUp()
     }
 
@@ -510,7 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             // the backdrop has no size until it becomes the content view, so
             // copying its bounds here pins the content at the wrong size and
             // autoresizing then scales the mistake. That is what clipped the
-            // sidebar on the left and the counts on the right.
+            // left edge and the counts on the right.
             host.translatesAutoresizingMaskIntoConstraints = false
             // The host must never size the window. Its default sizing options
             // report the SwiftUI content's *ideal* size as an intrinsic size,
@@ -523,10 +554,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             // No safe area. A titled window reports its title bar as a top
             // safe-area inset even with `fullSizeContentView`, and SwiftUI
             // honours it — so the header sat 28pt below a title bar that is
-            // not drawn, under traffic lights the sidebar was already making
+            // not drawn, under traffic lights the layout was already making
             // room for. Measured before this: 40pt of nothing above Wity.
-            // The sidebar's own 24pt spacer is the whole of the clearance the
-            // traffic lights need, and it is where the lights actually are.
+            // The top bar leaves room for the lights and sits on their line.
             backdrop.addSubview(host)
             NSLayoutConstraint.activate([
                 host.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
@@ -563,6 +593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             w.setFrameAutosaveName("wtmanager.window.v6")
             clamp(w, contentNeeds: needs)
             window = w
+            seatButtons()
         }
         // `WS_APP_HIDDEN=1` (scratch checks only): drawn, snapshotted, never
         // seen or clicked. A visible test window opens under the owner's
@@ -574,6 +605,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if ProcessInfo.processInfo.environment["WS_APP_TALL"] == "1" {
                 w.contentMaxSize = NSSize(width: 1040, height: 2600)
                 w.setContentSize(NSSize(width: 1040, height: 2600))
+            }
+            // `WS_APP_SIZE=700x900`: how the page sits in that window.
+            let asked = (ProcessInfo.processInfo.environment["WS_APP_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+            if asked.count == 2 {
+                w.contentMaxSize = NSSize(width: 4000, height: 4000)
+                w.setContentSize(NSSize(width: asked[0], height: asked[1]))
             }
             // A hidden window does not pick up the chosen theme by itself.
             if store.theme == "dark" { w.appearance = NSAppearance(named: .darkAqua) }

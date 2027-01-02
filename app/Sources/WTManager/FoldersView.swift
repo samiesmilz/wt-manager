@@ -14,7 +14,7 @@ struct FoldersView: View {
     @ObservedObject var store: Store
     /// The folders ticked for one delete, by path.
     @State var selected: Set<String> = []
-    /// The verdict picked in the sidebar, if any.
+    /// The verdict picked above the list, if any.
     private var only: Verdict? { store.verdictFilter.flatMap(Verdict.init(rawValue:)) }
     /// The folder opened to its details, as a row of the old list opened.
     @State var open: String? = nil
@@ -24,7 +24,7 @@ struct FoldersView: View {
 
     enum Verdict: String, CaseIterable {
         case safe, busy, agent, unsaved, kept
-        /// For the sidebar, where four of them share one list.
+        /// Inside a sentence.
         var short: String {
             switch self {
             case .safe: return "safe"
@@ -47,11 +47,20 @@ struct FoldersView: View {
             switch self {
             case .safe: return Palette.reclaim
             // Grey-blue for yours, the brand blue for an agent's: the two sit
-            // side by side in the sidebar and must not read as one colour.
+            // side by side above the list and must not read as one colour.
             case .busy: return Palette.status("draft")
             case .agent: return Palette.brand
             case .unsaved: return Palette.risk
             case .kept: return Palette.status("empty")
+            }
+        }
+        var meaning: String {
+            switch self {
+            case .safe: return "Nothing would be lost"
+            case .busy: return "Saved, not finished"
+            case .agent: return "Wait for it to finish"
+            case .unsaved: return "Work that is only here"
+            case .kept: return "Left alone"
             }
         }
         /// Deletes without asking you to give anything up. In progress loses
@@ -137,32 +146,30 @@ struct FoldersView: View {
         }
     }
 
-    /// The search field and the sidebar's location, by the one rule in Store.
+    /// The search field, by the one rule in Store.
     private func searched(_ row: Row) -> Bool { store.inScope(row.worktree) }
 
     var body: some View {
         let rows = allRows
-        VStack(spacing: 0) {
-            header(rows.filter(searched))
+        GeometryReader { geo in
+            let wide = geo.size.width >= 880
             ScrollViewReader { proxy in
                 ScrollView {
-                    // No stack spacing under the anchor: it added a gap
-                    // above the first card that nothing else had.
-                    VStack(spacing: 0) {
-                        Color.clear.frame(height: 0).id(Self.top)
-                        content(rows)
+                    VStack(alignment: .leading, spacing: 20) {
+                        header(rows.filter(searched), wide).id(Self.top)
+                        if !rows.isEmpty { verdicts(rows.filter(searched), wide) }
+                        if rows.count > 1 { tools }
+                        content(rows, wide)
                     }
+                    .padding(24)
+                    .frame(maxWidth: 1440, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                 }
                 .safeAreaInset(edge: .bottom) { if !selected.isEmpty { selectionBar(rows) } }
                 // Another page asked for this folder: open it and
                 // bring it into view, then let go of the request.
                 .onAppear { reveal(store.focusPath, proxy) }
                 .onChange(of: store.focusPath) { reveal($0, proxy) }
-                // A filter from the sidebar shortens the list. Left
-                // where it was scrolled, the page showed the space
-                // below two folders: blank, as if the place were empty.
-                .onChange(of: store.verdictFilter) { _ in proxy.scrollTo(Self.top, anchor: .top) }
-                .onChange(of: store.query) { _ in proxy.scrollTo(Self.top, anchor: .top) }
             }
         }
         // A folder that went, by this page or any other, is no longer ticked.
@@ -178,14 +185,19 @@ struct FoldersView: View {
 
     // MARK: header
 
-    /// Title, what could be freed, and the two sweeps: caches everywhere,
-    /// and every folder that loses nothing. It stays put while the folders
-    /// scroll.
-    private func header(_ rows: [Row]) -> some View {
+    /// What could be freed, and the two sweeps: caches everywhere, and every
+    /// folder that loses nothing.
+    private func header(_ rows: [Row], _ wide: Bool) -> some View {
         let safe = rows.filter { $0.verdict == .safe }
         let caches = store.query.isEmpty
             ? store.cacheCandidates : rows.map(\.worktree).filter { $0.reclaimKb > 0 }
-        return VStack(alignment: .leading, spacing: 10) {
+        let cacheKb: Int = caches.reduce(0) { $0 + max($1.reclaimKb, 0) }
+        // A safe folder's caches are already inside its size: count them once.
+        let safePaths: Set<String> = Set(safe.map { $0.id })
+        let overlap: Int = caches.filter { safePaths.contains($0.path) }.reduce(0) { $0 + max($1.reclaimKb, 0) }
+        let safeKb: Int = safe.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }
+        let total: Int = cacheKb - overlap + safeKb
+        return VStack(alignment: .leading, spacing: 12) {
             if let e = store.error { errorCard(e) }
             if let note = store.commandNote {
                 HStack(spacing: 8) {
@@ -202,105 +214,86 @@ struct FoldersView: View {
             if let notices = store.envelope?.notices, !notices.isEmpty {
                 notice(notices.joined(separator: "\n"), tint: Palette.status("stale"))
             }
-            // One line: the two cleanups, each carrying its own size, then
-            // what exists only here. The sizes are the "could free"; saying
-            // it again in a chip above was the same number twice.
-            // The figure on the left, the two sweeps on the right: outlined
-            // for the delete, filled for the one that loses nothing.
-            let actions = HStack(spacing: 10) {
-                if !safe.isEmpty {
-                    clearButton("Delete \(safe.count) safe · "
-                                + Store.human(safe.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }),
-                                rows: safe)
-                }
-                if !caches.isEmpty { cleanButton(caches) }
+            let lead = PageLead(title: total > 0 ? Store.human(total) : "Clean up", unit: total > 0 ? "could go" : "",
+                                detail: leadDetail(cacheKb: cacheKb, safeKb: safeKb, safeCount: safe.count, overlap: overlap)) {
+                if wide { sweeps(safe, caches) }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .bottom, spacing: 16) {
-                    hero(caches: caches, safe: safe); Spacer(minLength: 8); actions
-                }
-                VStack(alignment: .leading, spacing: 10) { hero(caches: caches, safe: safe); actions }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            chips(rows)
-            if rows.count > 1 {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Text("Sort by").font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    Picker("Sort by", selection: $sort) {
-                        Text("What needs you").tag("needs")
-                        Text("Size").tag("size")
-                        Text("Oldest first").tag("age")
-                        Text("Name").tag("name")
-                    }
-                    .labelsHidden().pickerStyle(.menu).fixedSize()
-                }
-            }
-        }
-        .padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 8)
-    }
-
-    /// The number the page exists for, at the size of a headline: everything a
-    /// cleanup could give back, and the two parts it is made of. The same
-    /// figures sit on the two buttons beside it; this is their sum, said once.
-    @ViewBuilder
-    private func hero(caches: [Worktree], safe: [Row]) -> some View {
-        let cacheKb: Int = caches.reduce(0) { $0 + max($1.reclaimKb, 0) }
-        // A safe folder's caches are already inside its size: count them once.
-        let safePaths: Set<String> = Set(safe.map { $0.id })
-        let overlap: Int = caches.filter { safePaths.contains($0.path) }.reduce(0) { $0 + max($1.reclaimKb, 0) }
-        let safeKb: Int = safe.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }
-        let total: Int = cacheKb - overlap + safeKb
-        if total > 0 {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("You could clear up to")
-                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                Text(Store.human(total))
-                    .font(.system(size: 44, weight: .bold)).monospacedDigit()
-                    .foregroundStyle(Palette.inkReclaim)
-                Text(heroParts(cacheKb: cacheKb, safeKb: safeKb, safeCount: safe.count))
-                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
-            }
-            .padding(.vertical, 4)
-            .accessibilityElement(children: .combine)
+            lead
+            if !wide { sweeps(safe, caches) }
         }
     }
 
-    /// "18GB of rebuildable caches · 3.9GB in 6 safe folders", either half alone.
-    private func heroParts(cacheKb: Int, safeKb: Int, safeCount: Int) -> String {
+    private func sweeps(_ safe: [Row], _ caches: [Worktree]) -> some View {
+        HStack(spacing: 10) {
+            if !safe.isEmpty { clearButton("Delete \(safe.count) safe…", rows: safe) }
+            if !caches.isEmpty { cleanButton(caches) }
+        }
+    }
+
+    /// The two halves of the number above it, or why there is none yet.
+    private func leadDetail(cacheKb: Int, safeKb: Int, safeCount: Int, overlap: Int) -> String {
+        if store.envelope == nil { return "Reading your repos…" }
+        if store.scanProgress != nil || (store.disk == nil && store.busy) {
+            return "Names and verdicts are ready. Sizes fill in as each folder is measured."
+        }
         var parts: [String] = []
-        if cacheKb > 0 {
-            let size: String = Store.human(cacheKb)
-            parts.append(size + " of rebuildable caches")
-        }
-        if safeCount > 0 {
-            let size: String = Store.human(safeKb)
-            let folders: String = Store.count(safeCount, "safe folder")
-            parts.append(size + " in " + folders)
-        }
-        return parts.joined(separator: " · ")
+        if cacheKb > 0 { parts.append(Store.human(cacheKb) + " of rebuildable caches") }
+        if safeCount > 0 { parts.append(Store.human(safeKb) + " in " + Store.count(safeCount, "safe folder") + (overlap > 0 ? ", caches included" : "")) }
+        return parts.isEmpty ? "Your worktree folders, and whether each can go." : parts.joined(separator: " · ")
     }
 
-    /// Before the disk is measured, a word saying so.
-    @ViewBuilder
-    private func chips(_ rows: [Row]) -> some View {
-        if store.disk == nil && store.envelope != nil {
-            HStack(spacing: 7) {
-                chip(store.phase == "measuring disk" ? "measuring disk…" : "disk not measured yet",
-                     "internaldrive", Palette.status("empty"))
+    /// How many folders stand where, each a filter. Counted over the search,
+    /// not over the filter itself, so picking one leaves the others readable.
+    private func verdicts(_ rows: [Row], _ wide: Bool) -> some View {
+        let shown = [Verdict.safe, .unsaved, .busy, .agent, .kept].filter { v in
+            v == only || rows.contains { $0.verdict == v } }
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: wide ? 16 : 12),
+                                        count: wide ? max(shown.count, 1) : min(max(shown.count, 1), 3)), spacing: 12) {
+            ForEach(shown, id: \.self) { v in
+                let mine = rows.filter { $0.verdict == v }, on = only == v
+                Button { store.verdictFilter = on ? nil : v.rawValue } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Circle().fill(v.tint).frame(width: 9, height: 9)
+                            Text(v.label).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            Spacer(minLength: 4)
+                            let kb = mine.reduce(0) { $0 + max($1.worktree.sizeKb, 0) }
+                            if kb > 0 && wide { Text(Store.human(kb)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Palette.muted) }
+                        }
+                        Text("\(mine.count)").font(.system(size: 26, weight: .bold)).monospacedDigit()
+                        Text(v.meaning).font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(1)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? Color.primary : Palette.line, lineWidth: on ? 2 : 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(on ? "Show every folder" : "Show only these")
+                .accessibilityLabel("\(v.label), \(mine.count)")
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
     }
 
-    private func chip(_ text: String, _ symbol: String, _ tint: Color) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
-            Text(text).font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Palette.ink(tint)).lineLimit(1)
+    /// Search, who made it, and the order: one line, above what they act on.
+    private var tools: some View {
+        HStack(spacing: 10) {
+            FilterBar(store: store, compact: true)
+            Picker("Made by", selection: $store.madeByFilter) {
+                Text("Made by anyone").tag(String?.none)
+                ForEach(Store.makers, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            .labelsHidden().pickerStyle(.menu).fixedSize()
+            Picker("Sort by", selection: $sort) {
+                Text("What needs you first").tag("needs")
+                Text("Biggest first").tag("size")
+                Text("Oldest first").tag("age")
+                Text("By name").tag("name")
+            }
+            .labelsHidden().pickerStyle(.menu).fixedSize()
         }
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(Capsule().fill(Palette.wash(tint))
-            .overlay(Capsule().strokeBorder(Palette.edge(tint), lineWidth: 1)))
     }
 
     /// What went wrong, what still works, and the one thing to do about it.
@@ -310,29 +303,6 @@ struct FoldersView: View {
                detail: "What is listed below is from the last scan that worked. " + text,
                outer: 0) {
             Button("Try again") { store.refresh(measureDisk: false) }.disabled(store.busy)
-        }
-    }
-
-    /// The scan, as steps: which pass it is on and how far through.
-    private func progressCard(_ p: Engine.Progress) -> some View {
-        let label: String = p.label.isEmpty ? "Working" : String(p.label.prefix(1)).uppercased() + String(p.label.dropFirst())
-        return CardBox {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Step \(p.step) of \(p.steps) · " + label).font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    if p.total > 0 {
-                        Text("\(p.done) of \(p.total)").font(.system(size: 12)).monospacedDigit()
-                            .foregroundStyle(Palette.muted)
-                    }
-                }
-                Bar(fraction: p.fraction, tint: Palette.safeInk)
-                Text("Names and verdicts are ready. Sizes fill in as each folder is measured; you can already open and review rows.")
-                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 20).padding(.vertical, 16)
         }
     }
 
@@ -353,7 +323,7 @@ struct FoldersView: View {
         return Button {
             store.preview(Store.Action(kind: .clean, paths: ws.map(\.path)))
         } label: {
-            Text("Clean caches · \(Store.human(kb))")
+            Text("Clean caches · \(Store.human(kb))…")
                 .font(.system(size: 13, weight: .semibold))
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 // The one filled button on the page: ink on the ground's
@@ -370,11 +340,10 @@ struct FoldersView: View {
 
     // MARK: content
 
-    private func content(_ rows: [Row]) -> some View {
+    private func content(_ rows: [Row], _ wide: Bool) -> some View {
         let groups = self.groups(rows)
         let empties = shownEmpties
         return VStack(alignment: .leading, spacing: 14) {
-            if let p = store.scanProgress { progressCard(p) }
             if !empties.isEmpty { emptyCard(empties) }
             if rows.isEmpty && !empties.isEmpty {
                 // Only the empty folders: nothing more to say.
@@ -441,7 +410,10 @@ struct FoldersView: View {
                         .font(.system(size: 11)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(groups) { card($0) }
+                VStack(alignment: .leading, spacing: 16) {
+                    if wide { columns.padding(.bottom, -8) }
+                    ForEach(groups) { card($0, wide) }
+                }
                 Text("Main checkouts are not listed: they are the repos themselves, and git never deletes one.")
                     .font(.system(size: 11)).foregroundStyle(Palette.muted)
             }
@@ -449,7 +421,6 @@ struct FoldersView: View {
                 LeftoversCard(store: store, items: store.leftovers)
             }
         }
-        .padding(.horizontal, 28).padding(.top, 12).padding(.bottom, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Deleted folders leave, and the rest close up, rather than the page
         // jumping to its new shape.
@@ -608,7 +579,21 @@ struct FoldersView: View {
         return (g.id as NSString).abbreviatingWithTildeInPath
     }
 
-    private func card(_ g: Group) -> some View {
+    /// What the columns are, said once. Widths match `FolderRow`.
+    private var columns: some View {
+        HStack(spacing: 14) {
+            Text("Folder").padding(.leading, 38).frame(maxWidth: .infinity, alignment: .leading)
+            Text("Can it go?").frame(width: 300, alignment: .leading)
+            Text("Size").frame(width: 84, alignment: .trailing)
+            Text("Can be rebuilt").frame(width: 110, alignment: .trailing)
+            Color.clear.frame(width: 32, height: 1)
+        }
+        .font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.muted)
+        .padding(.horizontal, 16)
+        .accessibilityHidden(true)
+    }
+
+    private func card(_ g: Group, _ wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -648,8 +633,8 @@ struct FoldersView: View {
             }
             VStack(spacing: 0) {
                 ForEach(Array(g.rows.enumerated()), id: \.element.id) { i, row in
-                    if i > 0 { Hairline() }
-                    FolderRow(store: store, row: row, elsewhere: g.elsewhere,
+                    Hairline()
+                    FolderRow(store: store, row: row, elsewhere: g.elsewhere, wide: wide,
                               selected: Binding(
                                 get: { selected.contains(row.id) },
                                 set: { on in if on { selected.insert(row.id) } else { selected.remove(row.id) } }),
@@ -664,7 +649,7 @@ struct FoldersView: View {
                 }
             }
         }
-        .padding(15)
+        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
         .background(RoundedRectangle(cornerRadius: 12).fill(Palette.cardFill)
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line)))
     }
@@ -689,6 +674,8 @@ private struct FolderRow: View {
     @ObservedObject var store: Store
     let row: FoldersView.Row
     let elsewhere: Bool
+    /// Room for the caches in a column of their own.
+    let wide: Bool
     @Binding var selected: Bool
     let expanded: Bool
     let toggle: () -> Void
@@ -705,6 +692,22 @@ private struct FolderRow: View {
                     .padding(.leading, 29).padding(.top, 2).padding(.bottom, 12)
                     .transition(.opacity.combined(with: .offset(y: -6)))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func cleanLink(_ w: Worktree) -> some View {
+        if w.reclaimKb > 0 {
+            Button("clean \(Store.human(w.reclaimKb))") {
+                store.preview(Store.Action(kind: .clean, paths: [w.path]))
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Palette.inkReclaim)
+            .help("Clean this folder's caches (preview first). The folder stays.")
+            .accessibilityLabel("Clean \(Store.human(w.reclaimKb)) of caches in \(row.name)")
+        } else {
+            Color.clear.frame(width: 1, height: 1)
         }
     }
 
@@ -768,7 +771,7 @@ private struct FolderRow: View {
                 Text(row.reason.prefix(1).uppercased() + row.reason.dropFirst()).font(.system(size: 12)).foregroundStyle(Palette.muted)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(row.reason)
             }
-            .frame(minWidth: 150, idealWidth: 250, maxWidth: 250, alignment: .leading)
+            .frame(width: wide ? 300 : 170, alignment: .leading)
             .overlay(alignment: .trailing) {
                 if hovering {
                     HStack(spacing: 4) {
@@ -793,18 +796,10 @@ private struct FolderRow: View {
                     Text(w.sizeKb > 0 ? Store.human(w.sizeKb) : "—")
                         .font(.system(size: 13)).monospacedDigit()
                 }
-                if w.reclaimKb > 0 {
-                    Button("clean \(Store.human(w.reclaimKb))") {
-                        store.preview(Store.Action(kind: .clean, paths: [w.path]))
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Palette.inkReclaim)
-                    .help("Clean this folder's caches (preview first). The folder stays.")
-                    .accessibilityLabel("Clean \(Store.human(w.reclaimKb)) of caches in \(row.name)")
-                }
+                if !wide { cleanLink(w) }
             }
-            .frame(width: 92, alignment: .trailing)
+            .frame(width: 84, alignment: .trailing)
+            if wide { cleanLink(w).frame(width: 110, alignment: .trailing) }
             SwiftUI.Group {
                 if v.lossless {
                     Button(action: delete) { Image(systemName: "trash").font(.system(size: 13)) }

@@ -6,36 +6,17 @@ import WTManagerKit
 struct MemoryCard: View {
     @ObservedObject var store: Store
     let memory: MemoryReport
+    let wide: Bool
     @State private var pending: MemoryReport.Simulator?
+    private static let inks: [Color] = [Palette.brand, Palette.rust, Palette.reclaim, Palette.status("draft"), Palette.risk]
+
+    private var top: [MemoryReport.App] { Array(memory.apps.filter { $0.name != "macOS" }.prefix(wide ? 5 : 4)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            GroupLabel("Memory")
-            CardBox {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(memory.short ? "This Mac is short of memory" : "Memory is fine")
-                        .font(.system(size: TypeScale.section, weight: .semibold))
-                        .foregroundStyle(memory.short ? Palette.riskInk : Color.primary)
-                    Text(memory.short
-                         ? "It has \(MemoryReport.size(memory.ram)) and moved \(MemoryReport.size(memory.swap)) more to the disk, which is much slower. Closing something big below helps most."
-                         : "It has \(MemoryReport.size(memory.ram)). These use the most.")
-                        .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-                ForEach(memory.apps.filter { $0.name != "macOS" }.prefix(memory.short ? 6 : 4)) { app in
-                    Hairline().padding(.horizontal, 20)
-                    line(MemoryReport.size(app.bytes), app.name, app.bytes >= 1 << 30 && !(app.name == "iPhone simulators" && !memory.simulators.isEmpty) ? app.tip : "") { EmptyView() }
-                    if app.name == "iPhone simulators" {
-                        ForEach(memory.simulators) { sim in
-                            line("", sim.name + (sim.bytes > 0 ? " · " + MemoryReport.size(sim.bytes) : ""), "") {
-                                let busy = store.shuttingDown.contains(sim.udid)
-                                Button(busy ? "Shutting down…" : "Shut down") { pending = sim }.disabled(busy)
-                                    .help(sim.system).accessibilityLabel("Shut down \(sim.name)")
-                            }
-                        }
-                    }
-                }
+            Columns(wide: wide && !memory.simulators.isEmpty, weights: [2, 1]) {
+                card
+                if !memory.simulators.isEmpty { simulators }
             }
             if let note = store.memoryNote {
                 Text(note).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
@@ -51,21 +32,59 @@ struct MemoryCard: View {
         }
     }
 
-    private func line<B: View>(_ amount: String, _ title: String, _ detail: String, @ViewBuilder button: () -> B) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(amount).font(.system(size: TypeScale.body, weight: .semibold)).monospacedDigit()
-                .frame(width: 64, alignment: .trailing)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: TypeScale.body, weight: amount.isEmpty ? .regular : .medium))
-                    .lineLimit(1).truncationMode(.middle)
-                if !detail.isEmpty {
-                    Text(detail).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+    /// The biggest users against all there is. They can add up to more than
+    /// the memory, since some of it has moved to the disk.
+    private var card: some View {
+        let apps = top, sum = apps.reduce(0) { $0 + $1.bytes }, all = max(memory.ram, sum, 1)
+        return GridCard(title: memory.short ? "Short of memory" : "Memory",
+                        fact: MemoryReport.size(memory.ram) + (memory.short ? " and \(MemoryReport.size(memory.swap)) moved to the disk" : ""),
+                        factInk: memory.short ? Palette.riskInk : Palette.muted) {
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
+                        Rectangle().fill(Self.inks[i % Self.inks.count])
+                            .frame(width: max(2, (geo.size.width - 12) * CGFloat(a.bytes) / CGFloat(all)))
+                    }
+                    Rectangle().fill(Palette.track)
                 }
             }
-            Spacer(minLength: 8)
-            button().buttonStyle(.wt(.quiet))
+            .frame(height: 12).clipShape(Capsule()).accessibilityHidden(true)
+            .padding(.top, 2).padding(.bottom, 14)
+            Across(gap: 14) {
+                ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3).fill(Self.inks[i % Self.inks.count]).frame(width: 9, height: 9)
+                            Text(a.name).font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                                .lineLimit(1).truncationMode(.tail).help(a.name)
+                        }
+                        Text(MemoryReport.size(a.bytes)).font(.system(size: TypeScale.title, weight: .bold)).monospacedDigit().lineLimit(1)
+                        if a.bytes >= 1 << 30, !a.tip.isEmpty, !(a.name == "iPhone simulators" && !memory.simulators.isEmpty) {
+                            Text(a.tip).font(.system(size: TypeScale.caption)).foregroundStyle(Palette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            if memory.short {
+                Text("Using the disk as memory is much slower. Closing something big helps most.")
+                    .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+            }
         }
-        .padding(.horizontal, 20).padding(.vertical, amount.isEmpty ? 4 : 10)
+    }
+
+    private var simulators: some View {
+        GridCard(title: "Simulators that are on", fact: "\(memory.simulators.count)") {
+            ForEach(memory.simulators) { sim in
+                let busy = store.shuttingDown.contains(sim.udid)
+                CardLine(title: sim.name, detail: sim.bytes > 0 ? MemoryReport.size(sim.bytes) : sim.system) {
+                    Button(busy ? "Shutting down…" : "Shut down") { pending = sim }.disabled(busy)
+                        .help(sim.system).accessibilityLabel("Shut down \(sim.name)")
+                }
+            }
+        }
     }
 }
