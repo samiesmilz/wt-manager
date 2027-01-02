@@ -253,7 +253,7 @@ struct FoldersView: View {
         let total: Int = cacheKb - overlap + safeKb
         if total > 0 {
             VStack(alignment: .leading, spacing: 2) {
-                Text("You could free")
+                Text("You could clear up to")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 Text(Store.human(total))
                     .font(.system(size: 44, weight: .bold)).monospacedDigit()
@@ -615,7 +615,7 @@ struct FoldersView: View {
                     pathTitle(g)
                     (Text(groupWhere(g)).font(.system(size: 12, design: .monospaced))
                      + Text((groupWhere(g).isEmpty ? "" : " · ") + (g.elsewhere
-                         ? "one folder in each of \(g.rows.count) places · " + Store.human(g.kb)
+                         ? (g.rows.count == 1 ? "1 folder · " : "one folder in each of \(g.rows.count) places · ") + Store.human(g.kb)
                          : Store.count(g.rows.count, "folder") + " · " + Store.human(g.kb)))
                         .font(.system(size: 12)))
                         .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)

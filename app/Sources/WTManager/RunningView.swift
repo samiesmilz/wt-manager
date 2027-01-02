@@ -12,13 +12,11 @@ import WTManagerKit
 /// it will signal before it does.
 struct RunningView: View {
     @ObservedObject var store: Store
-    /// One task's folder (the Focus pane's Servers tab): only its card, no
-    /// page title, no other apps' ports, no scroll view of its own.
-    var scope: String? = nil
     @State private var pending: Pending? = nil
     @State private var probe = WindowProbe.Box()
     /// Fast enough to feel live, slow enough that reading three process
     /// tables is not itself something running all day.
+    private let slowTick = Timer.publish(every: 30, tolerance: 5, on: .main, in: .common).autoconnect()
     private let tick = Timer.publish(every: 3, tolerance: 0.5, on: .main, in: .common).autoconnect()
 
     struct Pending: Identifiable {
@@ -29,40 +27,32 @@ struct RunningView: View {
     }
 
     var body: some View {
-        if scope != nil {
-            content.padding(0)
-        } else {
-            ScrollView { content.padding(28) }
-        }
+        ScrollView { content.padding(28) }
     }
 
     private var content: some View {
             VStack(alignment: .leading, spacing: 20) {
-                if scope == nil {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Running").font(.system(size: TypeScale.title, weight: .semibold))
-                    Text("Dev servers listening on this Mac, under the worktree they were started in. Checked every few seconds while this page is open.")
+                    Text("What uses this Mac's memory, and the dev servers you have on.")
                         .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                }
                 if let outcome = store.stopOutcome { outcomeBanner(outcome.result, outcome.server) }
-                if let note = store.taskNote {
-                    Banner(tone: .warning, symbol: "terminal", title: note, detail: "", outer: 0,
-                           onDismiss: { store.taskNote = nil }) { EmptyView() }
-                }
                 if let error = store.runningError {
                     Banner(tone: .error, symbol: "exclamationmark.triangle", title: "Running servers could not be read",
                            detail: error, outer: 0) {
                         Button("Try again") { store.refreshRunning() }
                     }
                 }
+                if let memory = store.memory { MemoryCard(store: store, memory: memory) }
                 if let running = store.running {
-                    let shown = running.worktrees.filter { scope == nil || $0.path == scope }
+                    let shown = running.withServers
+                    GroupLabel("Dev servers").padding(.bottom, -12)
                     if shown.isEmpty {
                         CardBox {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Nothing is running").font(.system(size: TypeScale.body, weight: .semibold))
+                                Text("No dev servers are on").font(.system(size: TypeScale.body, weight: .semibold))
                                 Text("Start a dev server in any worktree and it appears here with its port.")
                                     .font(.system(size: TypeScale.secondary)).foregroundStyle(Palette.muted)
                             }
@@ -72,7 +62,8 @@ struct RunningView: View {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(shown) { wt in card(wt) }
                     }
-                    if scope == nil && !running.other.isEmpty { others(running.other) }
+                    if !running.agentPlaces.isEmpty { agents(running.agentPlaces) }
+                    if !running.other.isEmpty { others(running.other) }
                 } else if store.runningError == nil {
                     Text("Looking for listening ports…")
                         .font(.system(size: TypeScale.body)).foregroundStyle(Palette.muted)
@@ -80,7 +71,8 @@ struct RunningView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         .background(WindowProbe(box: probe))
-        .onAppear { store.refreshRunning() }
+        .onAppear { store.refreshRunning(); store.readMemory() }
+        .onReceive(slowTick) { _ in if probe.visible { store.readMemory() } }
         // Only while someone can see it. The view stays mounted when the
         // window is closed to the menu bar, and a poll nobody is reading is
         // three subprocesses every three seconds for nothing.
@@ -117,26 +109,20 @@ struct RunningView: View {
                     subtitle(wt)
                 }
                 Spacer(minLength: 8)
-                if let task = wt.task {
-                    Button("Open terminal") { store.openTaskTerminal(task) }
-                        .buttonStyle(.wt(.quiet))
-                        .help("Attach to tmux session \(task.session) in a new terminal window")
-                    Button("Logs") { store.openTaskLog(task) }
-                        .buttonStyle(.wt(.quiet)).help(task.logPath)
-                }
-                Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) }
-                    .buttonStyle(.wt(.quiet)).help(wt.path)
+                Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: wt.path)]) }
+                    .buttonStyle(.wt(.quiet)).help("Show \(wt.path) in Finder")
             }
             .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-            ForEach(wt.servers) { server in
+            ForEach(wt.devServers) { server in
                 Hairline().padding(.horizontal, 20)
-                ServerRow(server: server, busy: store.stopping.contains(server.id)) {
+                ServerRow(server: server, memory: store.memory?.pids[String(server.pid)], busy: store.stopping.contains(server.id)) {
                     pending = Pending(server: server, worktree: wt.name)
                 }
             }
-            if !wt.env.isEmpty {
+            let missing = wt.env.filter { !$0.complete }
+            if !missing.isEmpty {
                 Hairline().padding(.horizontal, 20)
-                envLine(wt.env)
+                envLine(missing)
             }
         }
     }
@@ -152,15 +138,10 @@ struct RunningView: View {
         return VStack(alignment: .leading, spacing: 3) {
             Text(lead.joined(separator: " · ")).font(.system(size: TypeScale.secondary, design: .monospaced))
                 .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
-            if let label {
+            if behind > 0, let label {
                 Text(label).font(.system(size: TypeScale.secondary))
-                    .foregroundStyle(behind > 0 ? Palette.riskInk : Palette.muted)
+                    .foregroundStyle(Palette.riskInk)
                     .lineLimit(1)
-            }
-            if let task = wt.task {
-                Text(task.label).font(.system(size: TypeScale.secondary, design: .monospaced))
-                    .foregroundStyle(task.sessionAlive == false ? Palette.riskInk : Palette.muted)
-                    .lineLimit(1).truncationMode(.middle)
             }
         }
     }
@@ -199,6 +180,26 @@ struct RunningView: View {
     }
 
     // MARK: everything else
+
+    /// Where coding agents are open. They are ended in their own windows.
+    private func agents(_ places: [RunningWorktree]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GroupLabel("Agent sessions")
+            CardBox {
+                FlowRow(spacing: 14) {
+                    ForEach(places) { wt in
+                        HStack(spacing: 7) {
+                            Circle().fill(Palette.brand).frame(width: 7, height: 7).accessibilityHidden(true)
+                            Text(wt.name).font(.system(size: TypeScale.secondary)).lineLimit(1).truncationMode(.middle)
+                                .frame(maxWidth: 260, alignment: .leading).fixedSize()
+                        }
+                        .help(wt.path)
+                    }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 13)
+            }
+        }
+    }
 
     private func others(_ rows: [RunningServer]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -254,6 +255,7 @@ struct RunningView: View {
 /// One listening process: a live dot, its port, what it is, where it sits.
 private struct ServerRow: View {
     let server: RunningServer
+    let memory: Int?
     let busy: Bool
     let onStop: () -> Void
     @State private var hovering = false
@@ -266,9 +268,9 @@ private struct ServerRow: View {
                 .frame(minWidth: 64, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(server.command).font(.system(size: TypeScale.body)).lineLimit(1).truncationMode(.middle)
-                Text(server.folder.isEmpty ? "top of the worktree" : server.folder)
-                    .font(.system(size: TypeScale.secondary, design: server.folder.isEmpty ? .default : .monospaced))
-                    .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.head)
+                let detail = [server.folder, memory.map(MemoryReport.size) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !detail.isEmpty { Text(detail).font(.system(size: TypeScale.secondary))
+                    .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.head) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if busy {

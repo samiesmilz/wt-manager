@@ -203,7 +203,7 @@ struct CompletionBanner: View {
         if issues, !r.completedPaths.isEmpty, plan.action.kind == .reap {
             return "Deleted \(r.completedPaths.count) of \(r.completedPaths.count + r.failed) folders"
         }
-        if !issues, r.freedKb > 0 { return "Freed " + Store.human(r.freedKb) }
+        if !issues, r.backKb > 0 { return "Freed at least " + Store.human(r.backKb) }
         return title
     }
     private var detail: String {
@@ -217,7 +217,7 @@ struct CompletionBanner: View {
         } else {
             parts.append("Build output only; the folders are still there")
         }
-        if store.history.reclaimedKb > 0 { parts.append(Store.human(store.history.reclaimedKb) + " freed so far") }
+        if store.history.returnedKb > r.backKb { parts.append("at least " + Store.human(store.history.returnedKb) + " freed so far") }
         return parts.joined(separator: " · ")
     }
     var body: some View {
@@ -461,9 +461,7 @@ struct ChipBar: View {
         var out: [Chip] = []
         let rows: [Worktree] = store.folderRows
         let plain: Bool = store.page == .folders && store.verdictFilter == nil
-        let needs: Int = store.inbox.needsYou
-        out.append(Chip(title: needs > 0 ? "Inbox \(needs)" : "Inbox", dot: needs > 0 ? Palette.danger : nil,
-                        on: store.page == .inbox) { store.page = .inbox })
+        out.append(Chip(title: "Space", dot: nil, on: store.page == .space) { store.page = .space })
         out.append(Chip(title: "All \(rows.count)", dot: nil, on: plain) {
             store.page = .folders; store.verdictFilter = nil
         })

@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Settings, as the design draws them: one sheet, grouped by what the choice
-/// affects. Each group is a card, each choice a row with its control on the
+/// Settings. Each group is a card, each choice a row with its control on the
 /// right and one line under it saying what it does.
 struct SettingsSheet: View {
     @ObservedObject var store: Store
@@ -24,11 +23,8 @@ struct SettingsSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Settings").font(.system(size: 20, weight: .semibold))
-                        Text("One sheet, grouped by what the choice affects.")
-                            .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    }
+                    Text("Settings").font(.system(size: 20, weight: .semibold))
+                    care
                     safety
                     notifications
                     openWith
@@ -60,6 +56,18 @@ struct SettingsSheet: View {
 
     // MARK: groups
 
+    private var care: some View {
+        group("This Mac") {
+            switchRow("Say when space or memory runs low",
+                      "One message a day at most, with what would help", isOn: $store.diskNotifications)
+                .onChange(of: store.diskNotifications) { on in if !on { store.dismissNudge() } }
+            Hairline()
+            switchRow("Measure once a day by itself",
+                      "Slowly, in the background, and only on power. Starts after you have measured once",
+                      isOn: $store.quietMeasure)
+        }
+    }
+
     private var safety: some View {
         group("Safety") {
             switchRow("Check the remote before a delete review",
@@ -84,14 +92,9 @@ struct SettingsSheet: View {
             switchRow("A pull request merged and its folder is now safe",
                       "In the app", isOn: $store.mergeNudges)
             Hairline()
-            switchRow("Also in Notification Center",
+            switchRow("Show messages in Notification Center too",
                       "For when the window is closed", isOn: $store.systemNotifications)
-                .disabled(!store.mergeNudges)
                 .onChange(of: store.systemNotifications) { on in if on { Notifier.requestPermission() } }
-            Hairline()
-            switchRow("Disk is over 90% full",
-                      "At most once a day, in Notification Center", isOn: $store.diskNotifications)
-                .disabled(!store.systemNotifications)
             Hairline()
             switchRow("Check for updates automatically",
                       "Updates are announced, never installed for you", isOn: $store.automaticUpdates)

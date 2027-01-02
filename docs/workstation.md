@@ -1,5 +1,9 @@
 # The workstation — vision
 
+> **Dropped on 2026-12-31.** Tasks, agents, the inbox, landing and the daemon were built (M2–M7) and
+> went unused, so they were removed. work-state now does one job: show what fills the Mac and what can
+> be cleared without losing work. This page is kept as a record.
+
 Status: draft for approval, 2026-11-25. M0 and M1 shipped on `review-aware-verdicts`
 (2026-12); M2 (daemon, store, events) and M3 (start, bootstrap, port leases) built 2026-12-10; M4 (tmux supervisor, terminals), M5 (agents, hooks, inbox), M6 (land) and M7 (the three-pane window and ⌘K) built 2026-12-15. A clickable mockup of the Inbox and Task focus lives in
 [`design/workstation-mockup.html`](design/workstation-mockup.html).

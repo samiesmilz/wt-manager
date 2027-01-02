@@ -58,14 +58,13 @@ final class Store: ObservableObject {
         if let data = try? JSONEncoder().encode(history) { UserDefaults.standard.set(data, forKey: historyKey) }
     }
     func prepareToQuit() -> Bool {
-        guard plan?.stage != .committing else { return false }
+        guard !working else { return false }
         timers.forEach { $0.invalidate() }
-        feed.stop()
         engine.shutdown()
         return true
     }
     func quit() {
-        guard plan?.stage != .committing else { return }
+        guard !working else { return }
         NSApplication.shared.terminate(nil)
     }
 
@@ -91,7 +90,19 @@ final class Store: ObservableObject {
     /// The sheet put away while its work carries on. The plan itself stays:
     /// it is what the result lands in, and what keeps Quit off.
     @Published var planHidden = false
+    /// Say so when space or memory runs low. The key is from when this was
+    /// only about the disk.
     @AppStorage("wtmanager.diskNotifications") var diskNotifications = true
+    /// Measure again once a day, slowly, when the Mac has power to spare.
+    @AppStorage("wtmanager.quietMeasure") var quietMeasure = true
+    @Published var watch = SpaceWatch()
+    @Published var clearRun: ClearRun?
+    @Published var memory: MemoryReport?
+    @Published var memoryNote: String?
+    @Published var shuttingDown: Set<String> = []
+    @Published var freeNow: Int? = Store.diskNow()?.free
+    var readingMemory = false
+    @Published var checkingClearable = false
     /// Opt-in: a banner in Notification Center when a pull request merges
     /// while the window is not in front.
     @AppStorage("wtmanager.systemNotifications") var systemNotifications = false
@@ -116,7 +127,7 @@ final class Store: ObservableObject {
     /// ⌘F. The filter lives on the folder list, so asking for it there.
     func focusTheFilter() { page = .folders; focusFilter += 1 }
 
-    enum Page { case inbox, task, folders, running, kept, mascots }
+    enum Page { case space, folders, running, kept, mascots }
     /// The sidebar's third filter: who made the folder, nil for all.
     @Published var madeByFilter: String?
     static let makers: [String] = ["Claude Code", "Codex", "By hand"]
@@ -127,12 +138,16 @@ final class Store: ObservableObject {
         return "By hand"
     }
     var leftovers: [Leftover] { envelope?.leftovers ?? [] }
-    @Published var page: Page = .inbox
+    @Published var page: Page = .space
     /// The sidebar's verdict filter (`safe`, `busy`, `unsaved`, `kept`), nil for all.
     @Published var verdictFilter: String?
 
     /// Every worktree folder the engine judged, main checkouts excluded.
     var folderRows: [Worktree] { (envelope?.worktrees ?? []).filter { $0.folder != nil } }
+
+    var safeFolderCount: Int {
+        folderRows.filter { $0.folder?.verdict == "safe" }.count + emptyLocations.count
+    }
 
     /// Folders that held worktrees and are empty now, as the last scan saw
     /// them, less any removed since.
@@ -159,35 +174,8 @@ final class Store: ObservableObject {
 
     let mascot: Mascot?
     let engine = Engine()
-    private let feed = DaemonFeed()
-    /// While the daemon is connected and its refreshes succeed, it is the
-    /// clock: the app's own timer passes are skipped. When it disconnects the
-    /// app refreshes at once and its timers take over; when its refreshes fail
-    /// or stop, these go stale and the timers take over on their next tick.
-    @Published private(set) var daemonConnected = false
-    /// Set when the daemon goes away, so the first refresh the app then runs
-    /// itself leaves a line in the log saying the fallback worked.
-    private var noteOwnRefresh = false
-    private var daemonOkAt = Date.distantPast
-    private var daemonDiskOkAt = Date.distantPast
-    private var daemonIsClock: Bool {
-        daemonConnected && Date().timeIntervalSince(daemonOkAt) < Engine.fastInterval
-    }
     private var timers: [Timer] = []
 
-    /// What needs you, ranked by the engine (`ws inbox`). Pushed by the daemon
-    /// when it is up; read every few seconds from the CLI when it is not.
-    @Published private(set) var inbox: Inbox = .empty
-    /// False until the first inbox arrives, so the menu bar keeps its old
-    /// count instead of flashing zero beside an engine that has no inbox.
-    @Published private(set) var inboxLoaded = false
-    @Published var inboxNote: String? = nil
-    /// The run a reply is on its way to; its Send button waits.
-    @Published private(set) var replying: String? = nil
-    private var readingInbox = false
-    private var inboxFromDaemon = false
-    /// Seconds between the app's own inbox reads while the daemon is away.
-    static let inboxInterval: TimeInterval = 5
     private var wakeObserver: NSObjectProtocol?
 
     init(mascot: Mascot?) {
@@ -213,10 +201,7 @@ final class Store: ObservableObject {
     /// A cleanup just landed: the character wears the proud face for a few
     /// seconds, in the window, the menu bar and on the desktop alike.
     @Published private(set) var cheer: Face?
-    /// The inbox's mood, when it outranks the engine's (an agent waiting is
-    /// never drawn as "nothing waiting").
-    var inboxMood: InboxMood? { InboxMood.from(inbox, over: envelope?.face) }
-    var face: Face? { cheer ?? inboxMood?.face(over: envelope?.face) ?? envelope?.face }
+    var face: Face? { cheer ?? envelope?.face }
 
     func start() {
         // Counts first, disk second. Reading every repo takes about eight
@@ -229,61 +214,20 @@ final class Store: ObservableObject {
             self?.refresh(measureDisk: true)
         }
         refreshRunning()
+        loadWatch()
+        readSpace(measure: false)
+        // Once the first scan is out of the way.
+        let soon = Timer.scheduledTimer(withTimeInterval: ProcessInfo.processInfo.environment["WS_APP_HIDDEN"] == "1" ? 3 : 60,
+                                        repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookAfter() }
+        }
+        timers.append(soon)
         Pulse.shared.start()
         if automaticUpdates { updates.check() }
-        feed.start(onEnvelope: { [weak self] env in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.applyPushed(env) } }
-        }, onRefresh: { [weak self] ok, disk in
-            DispatchQueue.main.async { MainActor.assumeIsolated {
-                guard let self, ok else { return }
-                self.daemonOkAt = Date()
-                if disk { self.daemonDiskOkAt = self.daemonOkAt }
-            } }
-        }, onConnection: { [weak self] up in
-            if !up { DispatchQueue.main.async { MainActor.assumeIsolated { self?.inboxFromDaemon = false } } }
-            NSLog("work-state: daemon \(up ? "connected; following its events" : "not reachable; refreshing on our own")")
-            DispatchQueue.main.async { MainActor.assumeIsolated {
-                guard let self else { return }
-                let was = self.daemonConnected
-                self.daemonConnected = up
-                // It was the clock and has gone: catch up now rather than at
-                // the next tick, which could be minutes off.
-                if was && !up { self.noteOwnRefresh = true; self.refreshWhenIdle(measureDisk: false) }
-            } }
-        }, onInbox: { [weak self] box in
-            DispatchQueue.main.async { MainActor.assumeIsolated {
-                guard let self else { return }
-                self.inboxFromDaemon = true
-                self.setInbox(box)
-            } }
-        }, onPR: { [weak self] e in
-            DispatchQueue.main.async { MainActor.assumeIsolated {
-                guard let self, !e.path.isEmpty else { return }
-                // The daemon read it; read the whole answer again.
-                if self.land[e.path] != nil { self.readLand(e.path) }
-                self.taskEvent("pr.changed")
-            } }
-        }, onEvent: { [weak self] name in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.taskEvent(name) } }
-        })
-        refreshWork()
-        refreshInbox()
-        let inboxTick = Timer.scheduledTimer(withTimeInterval: Self.inboxInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                // Without the daemon nothing says a task or an agent moved:
-                // read them on the inbox's clock instead.
-                if !self.daemonConnected { self.refreshWork() }
-                guard !self.inboxFromDaemon else { return }
-                self.refreshInbox()
-            }
-        }
-        inboxTick.tolerance = 1
-        timers.append(inboxTick)
         let fast = Timer.scheduledTimer(withTimeInterval: Engine.fastInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if !self.daemonIsClock { self.refresh(measureDisk: false) }
+                self.refresh(measureDisk: false)
                 if self.automaticUpdates { self.updates.check() }
             }
         }
@@ -291,10 +235,8 @@ final class Store: ObservableObject {
         timers.append(fast)
         let disk = Timer.scheduledTimer(withTimeInterval: Engine.diskInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                if !(self.daemonIsClock && Date().timeIntervalSince(self.daemonDiskOkAt) < Engine.diskInterval) {
-                    self.refresh(measureDisk: true)
-                }
+                self?.refresh(measureDisk: true)
+                self?.lookAfter()
             }
         }
         disk.tolerance = 120
@@ -333,7 +275,6 @@ final class Store: ObservableObject {
     /// counts cost about eight seconds, so looking at it is the trigger.
     func catchUp(staleAfter: TimeInterval = 15) {
         refreshRunning()
-        refreshWork(diff: true)
         guard Date().timeIntervalSince(countedAt) > staleAfter else { return }
         refreshWhenIdle(measureDisk: false)
     }
@@ -353,10 +294,6 @@ final class Store: ObservableObject {
             switch result {
             case .success(let env):
                 self.apply(env)
-                if self.noteOwnRefresh {
-                    self.noteOwnRefresh = false
-                    NSLog("work-state: refreshed without the daemon (\(env.worktrees.count) worktrees)")
-                }
             case .failure(let e):
                 self.error = e.localizedDescription
             }
@@ -378,7 +315,7 @@ final class Store: ObservableObject {
     }
 
 
-    /// One envelope landing, whoever ran the engine: this app or the daemon.
+    /// One envelope landing.
     private func apply(_ incoming: Envelope) {
         var env = incoming
         let previous = Dictionary(uniqueKeysWithValues: (envelope?.worktrees ?? []).map { ($0.path, $0) })
@@ -422,67 +359,44 @@ final class Store: ObservableObject {
         envelope = env
         error = nil
         countedAt = Date()
-        announceMerges(); announceReviews(); announceDisk()
+        announceMerges(); announceReviews()
     }
 
-    /// An envelope the daemon pushed. Skipped while this app's own refresh is
-    /// in flight — that one is at least as fresh and lands in a moment — and
-    /// when it is older than what is already showing.
-    func applyPushed(_ env: Envelope) {
-        guard !busy else { return }
-        if let current = envelope, env.generatedAt > 0, env.generatedAt < current.generatedAt { return }
-        apply(env)
-        if env.measuredDisk { engine.noteReclaim(env.reclaimKb) }
-        NSLog("work-state: daemon pushed an envelope (\(env.worktrees.count) worktrees, disk \(env.measuredDisk ? "measured" : "carried"))")
+    // MARK: - space
+
+    /// The whole-Mac report. Nil until one has ever been measured.
+    @Published var space: SpaceReport?
+    @Published private(set) var spaceLoaded = false
+    @Published private(set) var spaceError: String?
+    @Published private(set) var measuringSpace = false
+    @Published var spaceProgress: Engine.Progress?
+
+    /// Show the last report, or measure a new one. macOS may ask for
+    /// permission to some folders, so the first measure is always asked for.
+    func readSpace(measure: Bool, gentle: Bool = false) {
+        guard !measuringSpace, !clearing else { return }
+        measuringSpace = measure
+        spaceError = nil
+        engine.space(last: !measure, gentle: gentle, progress: { [weak self] p in self?.spaceProgress = p }) { [weak self] result in
+            guard let self else { return }
+            if measure { self.measuringSpace = false; self.spaceProgress = nil }
+            self.spaceLoaded = true
+            self.freeNow = Self.diskNow()?.free
+            switch result {
+            case .success(let data):
+                do { if let r = try JSONDecoder().decode(SpaceReport?.self, from: data) { self.space = r }
+                    if measure { self.noteMeasuredHere() } else { self.checkClearable() } }
+                catch { self.spaceError = "The report could not be read." }
+            case .failure(let e): self.spaceError = Store.lastLine(e.localizedDescription)
+            }
+        }
     }
-
-
-    // MARK: - tasks (M7)
-    //
-    // What the three-pane window draws: the store's tasks and agent runs
-    // (`ws task ls`, `ws agent ls`), the focused task's timeline, diff and log
-    // tail. Read through the CLI on daemon events; on the inbox's clock when
-    // there is no daemon. Methods are in Workstation+Store.swift.
-
-    @Published var tasks: [TaskRow] = []
-    @Published var agents: AgentList = .empty
-    @Published var tasksLoaded = false
-    @Published var tasksError: String?
-    @Published var focusTask: String?
-    @Published var focusTab: FocusTab = .agent
-    @Published var timelines: [String: TaskTimeline] = [:]
-    @Published var diffs: [String: TaskDiff] = [:]
-    @Published var diffFile: String?
-    @Published var patch: TaskDiff?
-    @Published var logTail: [String: String] = [:]
-    @Published var workNote: String?
-    @Published var agentNote: String?
-    @Published var agentBusy: Set<String> = []
-    @Published var paletteOpen = false
-    @Published var paletteTasksOnly = false
-    @Published var paletteQuery = ""
-    @Published var paletteIndex = 0
-    @Published var confirmation: Confirmation?
-    @Published var confirmBusy = false
-    @Published var selectedInbox: String?
-    @AppStorage("wtmanager.inspectorShown") var inspectorShown = true
-    var readingWork = false
-    var pendingWork = false
-    var workEventTimer: Timer?
 
     // MARK: - running
 
     /// What is listening right now. Read on its own channel, so it never
     /// waits behind a counts or disk pass.
     @Published private(set) var running: RunningEnvelope?
-    /// Task folders' PR state by path (`task checks`), and what the last
-    /// Land action said. Absent for a folder that is not a task.
-    @Published private(set) var land: [String: LandStatus] = [:]
-    @Published var landNote: [String: String] = [:]
-    @Published private(set) var landBusy: Set<String> = []
-    private var landReading: Set<String> = []
-    /// Test affordance only (`WS_APP_LAND`, with `WS_APP_FOCUS`): unset in use.
-    @Published var autoLand: String?
     @Published private(set) var runningError: String?
     /// Servers a stop has been sent for and not yet answered.
     @Published private(set) var stopping: Set<String> = []
@@ -519,102 +433,6 @@ final class Store: ObservableObject {
         }
     }
 
-    private func setInbox(_ box: Inbox) {
-        if inbox != box { inbox = box }
-        if !inboxLoaded { inboxLoaded = true }
-    }
-
-    /// Read the inbox through the CLI. `--quick` ranks against the engine's
-    /// last saved answer instead of reading every repo again; the CLI still
-    /// asks the daemon first when one is up.
-    func refreshInbox() {
-        guard !readingInbox else { return }
-        readingInbox = true
-        engine.live(["--json", "inbox", "--quick"]) { [weak self] result in
-            guard let self else { return }
-            self.readingInbox = false
-            if case .success(let data) = result, let box = try? JSONDecoder().decode(Inbox.self, from: data) {
-                self.setInbox(box)
-            }
-            // An engine without `inbox` fails here: the page says so, nothing else changes.
-        }
-    }
-
-    /// Type into the agent's own session, exactly as if typed there. The
-    /// engine checks that the process is still the one it started first.
-    func reply(_ item: InboxItem, _ text: String, done: @escaping (Bool) -> Void) {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let run = item.runId, !words.isEmpty, replying == nil else { done(false); return }
-        replying = run
-        inboxNote = nil
-        engine.live(["--json", "agent", "reply", run, words]) { [weak self] result in
-            guard let self else { return }
-            self.replying = nil
-            var ok = false
-            switch result {
-            case .success(let data):
-                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-                ok = (o["status"] as? String) == "sent"
-                self.inboxNote = ok ? "Sent to \(item.tool ?? "the agent")."
-                    : "Not sent: " + ((o["reason"] as? String) ?? (o["status"] as? String) ?? "unknown")
-            case .failure(let error):
-                self.inboxNote = "Not sent: " + error.localizedDescription
-            }
-            done(ok)
-            self.refreshInbox()
-        }
-    }
-
-    /// An item's one action, done the app's way where the app has one: a
-    /// terminal for an agent, the browser for a PR, the folder for a folder.
-    /// Anything that changes something is left to the CLI command, copied.
-    func act(_ item: InboxItem) {
-        inboxNote = nil
-        let argv = item.action.argv ?? []
-        if item.kind.hasPrefix("agent."), let task = item.taskId {
-            var args = ["--json", "task", "open", task]
-            if argv.count > 4, argv[1] == "task", argv[2] == "open" { args.append(argv[4]) }
-            args += ["--terminal", terminalApp]
-            engine.live(args) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let data):
-                    if let r = try? JSONDecoder().decode(TaskOpenResult.self, from: data) {
-                        self.inboxNote = r.ok ? (r.note.isEmpty ? nil : r.note + ".") : "Could not open a terminal: " + r.error
-                    }
-                case .failure(let error): self.inboxNote = error.localizedDescription
-                }
-            }
-            return
-        }
-        if let url = item.url, let u = URL(string: url), u.scheme == "https", u.host != nil {
-            NSWorkspace.shared.open(u); return
-        }
-        if item.kind == "pr.unknown" { refreshWhenIdle(measureDisk: false); refreshInbox(); return }
-        if item.kind == "server.stale" { page = .running; return }
-        if item.kind.hasPrefix("folder."), let p = item.path {
-            query = ""; verdictFilter = nil; page = .folders; focusPath = p; return
-        }
-        if item.kind == "leftover.unlinked", let p = item.path {
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: p); return
-        }
-        copyCommand(item)
-    }
-
-    func copyCommand(_ item: InboxItem) {
-        guard !item.action.command.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.action.command, forType: .string)
-        inboxNote = "Copied: \(item.action.command)"
-    }
-
-    /// Hide an item until it means something new (its key changes).
-    func dismiss(_ item: InboxItem) {
-        inbox = Inbox(items: inbox.items.filter { $0.key != item.key },
-                      needsYou: max(0, inbox.needsYou - (item.rank <= 5 ? 1 : 0)), engine: inbox.engine)
-        engine.live(["inbox", "dismiss", item.key]) { [weak self] _ in self?.refreshInbox() }
-    }
-
     /// Ask the engine to stop one server. It checks again that the pid is
     /// still the process shown here before it signals anything.
     func stop(_ server: RunningServer, force: Bool = false) {
@@ -636,41 +454,6 @@ final class Store: ObservableObject {
             }
             self.refreshRunning()
         }
-    }
-
-    /// What the last "Open terminal" said, when there is something to say:
-    /// the terminal it fell back to, or why it could not open.
-    @Published var taskNote: String? = nil
-
-    /// The task's tmux session in a new window of the terminal chosen in
-    /// Settings. The engine does the opening (`ws task open`), so the CLI and
-    /// the window can never disagree on what "open" runs.
-    func openTaskTerminal(_ task: RunningTask) {
-        taskNote = nil
-        engine.live(task.openArguments(terminal: terminalApp)) { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(let data):
-                if let r = try? JSONDecoder().decode(TaskOpenResult.self, from: data) {
-                    self.taskNote = r.ok ? (r.note.isEmpty ? nil : r.note + ".")
-                        : "Could not open a terminal: " + r.error
-                } else {
-                    self.taskNote = "The engine's answer could not be read."
-                }
-            case .failure(let error):
-                self.taskNote = error.localizedDescription
-            }
-            self.refreshRunning()
-        }
-    }
-
-    /// The task's server output, in whatever opens `.log` files (Console).
-    func openTaskLog(_ task: RunningTask) {
-        guard !task.logPath.isEmpty, FileManager.default.fileExists(atPath: task.logPath) else {
-            taskNote = "Task \(task.id) has no log yet."
-            return
-        }
-        NSWorkspace.shared.open(URL(fileURLWithPath: task.logPath))
     }
 
     /// The id that means "not one of ours".
@@ -1070,6 +853,9 @@ extension Store {
         var removed: Int = 0
         var completedPaths: [String] = []
         var freedKb: Int = 0
+        /// What comes back at the least: `kb` and `freedKb` count files shared
+        /// with other folders in full.
+        var backKb: Int = 0
         var failed: Int = 0
         var rc: Int = 0
         enum CodingKeys: String, CodingKey {
@@ -1079,6 +865,7 @@ extension Store {
             case changesKeptIn = "changes_kept_in"
             case droppedUnknown = "dropped_unknown"
             case freedKb = "freed_kb"
+            case backKb = "back_kb"
             case completedPaths = "completed_paths"
             case keptIn = "kept_in"
             case keepsUnknown = "keeps_unknown"
@@ -1107,6 +894,7 @@ extension Store {
             removed = try c.decodeIfPresent(Int.self, forKey: .removed) ?? 0
             completedPaths = try c.decodeIfPresent([String].self, forKey: .completedPaths) ?? []
             freedKb = try c.decodeIfPresent(Int.self, forKey: .freedKb) ?? 0
+            backKb = try c.decodeIfPresent(Int.self, forKey: .backKb) ?? 0
             failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
             rc = try c.decodeIfPresent(Int.self, forKey: .rc) ?? 0
         }
@@ -1217,10 +1005,10 @@ extension Store {
             if wasHidden, p.stage == .done, (p.result?.failed ?? 0) == 0 { self.plan = nil }
             if p.stage == .done, let r = p.result {
                 self.completion = p
-                if self.history.reward(id: p.id, done: r.done, completed: r.completedPaths.count, freedKb: r.freedKb) {
+                if self.history.reward(id: p.id, done: r.done, completed: r.completedPaths.count, freedKb: r.freedKb, backKb: r.backKb) {
                     self.saveHistory()
-                    if r.failed == 0, r.freedKb > 0 {
-                        let cheer = Face.cheer(freedKb: r.freedKb)
+                    if r.failed == 0, r.backKb > 0 {
+                        let cheer = Face.cheer(freedKb: r.backKb)
                         self.cheer = cheer
                         Task { @MainActor [weak self] in
                             try? await Task.sleep(nanoseconds: 6_000_000_000)
@@ -1413,92 +1201,6 @@ extension Store {
     static func lastLine(_ text: String) -> String {
         let lines: [String] = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         return lines.last { !$0.isEmpty } ?? "Done"
-    }
-
-    // MARK: - land (M6)
-
-    /// Read a task folder's PR state (`task checks`). A folder that is not a
-    /// task answers with an error, and gets no Land line or actions.
-    func readLand(_ path: String) {
-        guard !landReading.contains(path) else { return }
-        landReading.insert(path)
-        engine.live(LandStatus.checksArguments(path: path), timeout: 60) { [weak self] result in
-            guard let self else { return }
-            self.landReading.remove(path)
-            if case .success(let data) = result, let s = try? JSONDecoder().decode(LandStatus.self, from: data) {
-                if self.land[path] != s { self.land[path] = s }
-            } else {
-                self.land[path] = nil
-            }
-        }
-    }
-
-    /// The drafted PR, for the confirm sheet. Opens nothing.
-    func draftPR(_ path: String, done: @escaping (PRDraft?) -> Void) {
-        landNote[path] = nil
-        engine.live(PRDraft.previewArguments(path: path), timeout: 60) { [weak self] result in
-            if case .success(let data) = result, let d = try? JSONDecoder().decode(PRDraft.self, from: data) {
-                done(d)
-            } else {
-                if case .failure(let e) = result { self?.landNote[path] = Store.lastLine(e.localizedDescription) }
-                done(nil)
-            }
-        }
-    }
-
-    func openPR(_ path: String) {
-        guard !landBusy.contains(path) else { return }
-        landBusy.insert(path)
-        engine.live(PRDraft.commitArguments(path: path), timeout: 120) { [weak self] result in
-            guard let self else { return }
-            self.landBusy.remove(path)
-            switch result {
-            case .success(let data):
-                let d = try? JSONDecoder().decode(PRDraft.self, from: data)
-                self.landNote[path] = d?.url.isEmpty == false ? "Opened " + (d?.url ?? "") : "PR: " + (d?.status ?? "no answer")
-            case .failure(let e): self.landNote[path] = Store.lastLine(e.localizedDescription)
-            }
-            self.readLand(path)
-            self.refreshInbox()
-        }
-    }
-
-    /// What would merge, for the confirm sheet: the engine's dry run.
-    func planMerge(_ path: String, done: @escaping (MergePlan?) -> Void) {
-        landNote[path] = nil
-        engine.live(MergePlan.previewArguments(path: path), timeout: 90) { [weak self] result in
-            if case .success(let data) = result, let p = try? JSONDecoder().decode(MergePlan.self, from: data) {
-                if p.status == "refused" { self?.landNote[path] = p.reason }
-                done(p)
-            } else {
-                if case .failure(let e) = result { self?.landNote[path] = Store.lastLine(e.localizedDescription) }
-                done(nil)
-            }
-        }
-    }
-
-    /// Merge exactly the plan that was confirmed, then offer the cleanup: the
-    /// engine's own delete review, which deletes nothing until confirmed there.
-    func merge(_ path: String, _ plan: MergePlan) {
-        guard let args = plan.commitArguments(path: path), !landBusy.contains(path) else { return }
-        landBusy.insert(path)
-        engine.live(args, timeout: 180) { [weak self] result in
-            guard let self else { return }
-            self.landBusy.remove(path)
-            var merged = false
-            switch result {
-            case .success(let data):
-                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-                let status = o["status"] as? String ?? ""
-                merged = status == "merged" || status == "merged_already"
-                self.landNote[path] = merged ? "Merged PR #\(plan.checks?.number ?? 0) by \(plan.method)."
-                    : "Not merged: " + ((o["reason"] as? String) ?? status)
-            case .failure(let e): self.landNote[path] = "Not merged: " + Store.lastLine(e.localizedDescription)
-            }
-            self.readLand(path)
-            self.refreshWhenIdle(measureDisk: false)
-            if merged { self.preview(Store.Action(kind: .reap, paths: [path], folders: true)) }
-        }
     }
 
     func openPR(_ w: Worktree) {

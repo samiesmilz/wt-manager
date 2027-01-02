@@ -1,7 +1,7 @@
 import SwiftUI
 import WTManagerKit
 
-/// The window: Tasks | Focus | Inspector (M7).
+/// The window: the sidebar and one page.
 ///
 /// One surface, laid out by hand. `NavigationSplitView` gives its sidebar and
 /// its detail separate materials, and in a transparent window each rounds its
@@ -13,35 +13,20 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let compactBelow: CGFloat = 780
-    /// Below this the inspector folds away; its toggle brings it back when there is room.
-    static let inspectorFrom: CGFloat = 1000
     @State private var width: CGFloat = 1000
-    /// Pane widths, dragged and remembered.
-    @AppStorage("wtmanager.pane.tasks") private var tasksWidth: Double = Double(Sidebar.railWidth) + 38
-    @AppStorage("wtmanager.pane.inspector") private var inspectorWidth: Double = 280
+    /// The sidebar's width, dragged and remembered.
+    @AppStorage("wtmanager.pane.tasks") private var railWidth: Double = Double(Sidebar.railWidth) + 38
 
     var body: some View {
         let compact: Bool = width < RootView.compactBelow
-        let inspector: Bool = store.page == .task && store.focusedTask != nil && store.inspectorShown
-            && width >= RootView.inspectorFrom
-        return ZStack {
-            HStack(spacing: 0) {
-                if !compact {
-                    Sidebar(store: store)
-                        .frame(width: CGFloat(tasksWidth))
-                        .background(Palette.rail)
-                    PaneDivider(width: $tasksWidth, range: 200...380, paneOnLeft: true, label: "Resize the task list")
-                }
-                page(compact: compact).background(Palette.ground)
-                if inspector {
-                    PaneDivider(width: $inspectorWidth, range: 230...440, paneOnLeft: false, label: "Resize the inspector")
-                    InspectorView(store: store)
-                        .frame(width: CGFloat(inspectorWidth))
-                        .background(Palette.rail)
-                        .accessibilityLabel("Inspector")
-                }
+        return HStack(spacing: 0) {
+            if !compact {
+                Sidebar(store: store)
+                    .frame(width: CGFloat(railWidth))
+                    .background(Palette.rail)
+                PaneDivider(width: $railWidth, range: 200...380, label: "Resize the sidebar")
             }
-            if store.paletteOpen { CommandPaletteView(store: store) }
+            page(compact: compact).background(Palette.ground)
         }
         .background(GeometryReader { geo in
             Color.clear
@@ -59,10 +44,10 @@ struct RootView: View {
                              set: { if $0 == nil && !store.planHidden { store.plan = nil } })) {
             PlanSheet(store: store, plan: $0).tint(Palette.action)
         }
+        .sheet(item: Binding(get: { store.clearRun }, set: { if $0 == nil && !store.clearing { store.clearRun = nil } })) { _ in
+            if let run = store.clearRun { ClearSheet(store: store, run: run).tint(Palette.action) }
+        }
         .sheet(isPresented: $store.showingSettings) { SettingsSheet(store: store).tint(Palette.action) }
-        .background(Color.clear.sheet(item: $store.confirmation) { c in
-            ConfirmSheet(store: store, confirmation: c).tint(Palette.action)
-        })
     }
 
     /// The header, banners, the folder list and the inventory strip.
@@ -76,6 +61,9 @@ struct RootView: View {
                 ChipBar(store: store)
             }
             UpdateBanner(store: store, updates: store.updates)
+            if store.diskNotifications, let nudge = store.watch.current, !store.unconfigured, !(nudge.kind == .memory && store.page == .running) {
+                NudgeBanner(store: store, nudge: nudge).padding(.bottom, 14)
+            }
             if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
                 MergeSpeechBanner(store: store, nudge: nudge)
             } else if store.mergeNudges, let review = store.prLifecycle.pendingReviews.first {
@@ -108,14 +96,49 @@ struct RootView: View {
             FirstRun(store: store)
         } else {
             switch store.page {
-            case .inbox: InboxView(store: store)
-            case .task: FocusView(store: store)
+            case .space: SpaceView(store: store)
             case .folders: FoldersView(store: store, open: store.focusPath)
             case .running: RunningView(store: store)
             case .kept: KeptFilesView()
             case .mascots: MascotsView(store: store)
             }
         }
+    }
+}
+
+// MARK: - pane divider
+
+/// A hairline that resizes the pane beside it; the width is remembered.
+struct PaneDivider: View {
+    @Binding var width: Double
+    let range: ClosedRange<Double>
+    let label: String
+    @State private var start: Double?
+
+    var body: some View {
+        Rectangle().fill(Palette.line).frame(width: 1)
+            .overlay(
+                Color.clear.frame(width: 9).contentShape(Rectangle())
+                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { g in
+                            let s = start ?? width
+                            start = s
+                            let dx = Double(g.translation.width)
+                            width = min(max(s + dx, range.lowerBound), range.upperBound)
+                        }
+                        .onEnded { _ in start = nil })
+            )
+            .accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityValue("\(Int(width)) points")
+            .accessibilityAdjustableAction { dir in
+                switch dir {
+                case .increment: width = min(width + 20, range.upperBound)
+                case .decrement: width = max(width - 20, range.lowerBound)
+                @unknown default: break
+                }
+            }
     }
 }
 
@@ -148,31 +171,12 @@ struct Sidebar: View {
                 .padding(.horizontal, 19).padding(.bottom, 18)
 
             let ready = store.envelope != nil && !store.unconfigured
-            let needs = store.inbox.needsYou
-            entry("Inbox", "tray", store.inbox.items.isEmpty ? nil : "\(needs > 0 ? needs : store.inbox.items.count)",
-                  tint: Palette.rust, on: store.page == .inbox, alert: needs > 0) {
-                store.page = .inbox
+            entry("Space", "internaldrive", nil, tint: Palette.reclaim, on: store.page == .space) {
+                store.page = .space
             }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    // Tasks, grouped by where they stand: in progress, reviewing, done.
-                    ForEach(store.sections) { section in
-                        heading(section.title, count: section.cards.count)
-                        ForEach(section.cards) { card in taskEntry(card) }
-                    }
-                    if store.tasksLoaded && store.tasks.isEmpty {
-                        Text(store.tasksError == nil ? "No tasks yet. ⌘K, then “new task …”." : "Tasks could not be read.")
-                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
-                            .padding(.horizontal, 17).padding(.top, 12)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    heading("This Mac")
-                    entry("Running", "dot.radiowaves.left.and.right", store.runningCount > 0 ? "\(store.runningCount)" : nil,
-                          tint: Palette.reclaim, on: store.page == .running) {
-                        store.page = .running
-                    }
                     let safe = store.safeFolderCount
                     entry("Clean up", "trash", ready && safe > 0 ? "\(safe)" : nil,
                           tint: Palette.reclaim, on: store.page == .folders && store.verdictFilter == nil) {
@@ -184,6 +188,10 @@ struct Sidebar: View {
                     }
                     entry("Kept files", "archivebox", nil, tint: Palette.muted, on: store.page == .kept) {
                         store.page = .kept
+                    }
+                    entry("Running", "dot.radiowaves.left.and.right", store.runningCount > 0 ? "\(store.runningCount)" : nil,
+                          tint: Palette.reclaim, on: store.page == .running) {
+                        store.page = .running
                     }
                 }
             }
@@ -236,35 +244,6 @@ struct Sidebar: View {
         }
     }
 
-    /// One task: its glyph (● working, ◐ review, ? waiting on you, ✓ done),
-    /// its name, and where it stands.
-    private func taskEntry(_ card: TaskCard) -> some View {
-        let on = store.page == .task && store.focusTask == card.id
-        let s = card.status
-        return Button { store.focus(card.id) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(s.glyph).font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(TaskGlyph.ink(s)).frame(width: 16)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(card.task.name).font(.system(size: 13, weight: on ? .semibold : .regular))
-                        .lineLimit(1).truncationMode(.tail)
-                    Text(s.label).font(.system(size: 11))
-                        .foregroundStyle([.waiting, .failed].contains(s) ? TaskGlyph.ink(s) : Palette.muted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.cardFill : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(on ? Palette.line : Color.clear, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(RowButtonStyle())
-        .accessibilityLabel("\(card.task.name), \(s.label)")
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .padding(.horizontal, 9).padding(.vertical, 1)
-    }
-
     /// One row, in the system's own sidebar idiom.
     ///
     /// The selected row used to be a saturated accent slab with white text on
@@ -279,17 +258,6 @@ struct Sidebar: View {
         case "Codex": return "chevron.left.forwardslash.chevron.right"
         default: return "hand.point.up.left"
         }
-    }
-
-    private func heading(_ title: String, count: Int? = nil) -> some View {
-        HStack {
-            Text(title.uppercased())
-            Spacer()
-            if let count { Text("\(count)").monospacedDigit() }
-        }
-            .font(.system(size: 11, weight: .semibold)).tracking(0.6)
-            .foregroundStyle(Palette.muted)
-            .padding(.horizontal, 17).padding(.top, 16).padding(.bottom, 4)
     }
 
     /// `symbol` or `dot`: an icon for a place, the verdict's colour for a
@@ -361,7 +329,7 @@ struct Header: View {
                     Button("Check for updates…") { store.updates.check(manual: true) }
                     Divider()
                     Button("Quit work-state") { store.quit() }
-                        .disabled(store.plan?.stage == .committing)
+                        .disabled(store.working)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(headline)
@@ -402,28 +370,22 @@ struct Header: View {
             return store.phase == "measuring disk" ? "Measuring disk…" : "Reading your repos…"
         }
         if store.page == .running, let running = store.running { return running.headline }
-        return store.inboxMood?.headline ?? env.headline
+        let safe = store.safeFolderCount
+        if store.page == .folders, safe > 0 { return Store.count(safe, "folder") + " can go, nothing would be lost" }
+        // The engine's own sentence is about work in progress; only a fault
+        // in it is worth this line.
+        if !env.notices.isEmpty && store.page == .folders { return env.headline }
+        return store.freeNow.map { SpaceReport.size($0) + " free on this Mac" } ?? env.headline
     }
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Button { store.openPalette() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11))
-                    Text("Tasks, PRs, actions").font(.system(size: 12))
-                    Text("⌘K").font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted)
-                }
+            // Space has its own button: this one reads the project folders.
+            if store.page != .space {
+                Button("Refresh") { store.refresh(measureDisk: true) }
+                    .buttonStyle(.wt(.quiet))
+                    .help("Refresh, measuring disk").disabled(store.busy)
             }
-            .buttonStyle(.wt(.quiet))
-            .accessibilityLabel("Command palette")
-            .help("⌘K command · ⌘J switch task · ⌘. stop · ⌘↩ act on the inbox item")
-            if !store.daemonConnected {
-                Text("daemon off").font(.system(size: 11)).foregroundStyle(Palette.muted)
-                    .help("Live updates come from the daemon (ws daemon). Without it the window reads every few seconds.")
-            }
-            Button("Refresh") { store.refresh(measureDisk: true) }
-                .buttonStyle(.wt(.quiet))
-                .help("Refresh, measuring disk").disabled(store.busy)
         }
     }
 }

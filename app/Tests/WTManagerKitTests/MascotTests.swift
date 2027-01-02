@@ -342,6 +342,6 @@ final class MascotTests: XCTestCase {
         let f = Face.cheer(freedKb: 4 * 1_048_576)
         XCTAssertEqual(f.mood, "proud")
         XCTAssertTrue(MascotSignal.moods.contains(f.mood))
-        XCTAssertEqual(f.meaning, "Freed " + DiskSize.human(4 * 1_048_576))
+        XCTAssertEqual(f.meaning, "Freed at least " + DiskSize.human(4 * 1_048_576))
     }
 }

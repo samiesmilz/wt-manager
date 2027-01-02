@@ -1,4 +1,4 @@
-# work-state (`ws`) - what am I in the middle of, and what is it costing me?
+# work-state (`ws`) - what is filling this Mac, and what can I clear safely?
 #
 # `make install` puts work-state.app in /Applications, registers it as a login item,
 # and links the CLI onto PATH from inside the bundle. One installed artifact
@@ -23,19 +23,15 @@ OLD_AGENT   := $(HOME)/Library/LaunchAgents/com.samiesmilz.wtmanager.plist
 OLD2_DEST   := /Applications/work-station.app
 OLD2_AGENT  := $(HOME)/Library/LaunchAgents/com.samiesmilz.workstation.plist
 OLD2_DAGENT := $(HOME)/Library/LaunchAgents/com.samiesmilz.workstation.daemon.plist
-# Set while installing over a work-station whose daemon was on, so the
-# work-state daemon is turned on in its place: a rename must not quietly
-# switch off a service someone chose to run.
-CARRY       := $(HOME)/Library/LaunchAgents/.work-state-carry-daemon
 LOG      := $(HOME)/Library/Logs/work-state.log
 AGENT    := $(HOME)/Library/LaunchAgents/$(BUNDLE).plist
-DAEMON   := $(BUNDLE).daemon
-DAGENT   := $(HOME)/Library/LaunchAgents/$(DAEMON).plist
-DLOG     := $(HOME)/Library/Logs/work-state-daemon.log
+# The background service earlier versions could run. It is gone; installing
+# or uninstalling takes its login item away.
+DAGENT   := $(HOME)/Library/LaunchAgents/$(BUNDLE).daemon.plist
 BINDIR   := $(HOME)/.local/bin
 LSREG    := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old daemon-on daemon-off daemon-status
+.PHONY: help build bundle install uninstall run cli check clean stop start login-on login-off retire-old
 
 help:
 	@echo "make bundle     build work-state.app"
@@ -46,8 +42,6 @@ help:
 	@echo "make login-off  stop launching it at login (leaves the app installed)"
 	@echo "make login-on   launch it at login again"
 	@echo "make cli        link only the CLI (no app)"
-	@echo "make daemon-on  run the optional background service (launchd), for live updates"
-	@echo "make daemon-off stop it and remove its launchd agent; everything still works"
 	@echo "make uninstall  remove all of it"
 	@echo "make run        run the app from the checkout"
 	@echo "make check      exercise the engine without installing"
@@ -64,9 +58,9 @@ bundle:
 # the code in front of you is broken. That is exactly how a missing method
 # shipped.
 check:
-	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','wsdaemon.py','wstask.py','wstmux.py','wsagent.py','wshooks.py','wshook.py','wsinbox.py','wsland.py','fake_gh.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
+	@python3 -c "import ast; [ast.parse(open(f).read()) for f in ('wtmanager.py','wsspace.py','wsclear.py','wsold.py','wsmemory.py','wsback.py','mascot.py','companion_art.py','walk_art.py','menu_art.py')]" \
 		&& echo "  parses"
-	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art test_wsdaemon test_wstask test_wstmux test_wsagent test_wsland
+	@python3 -m unittest -q test_wtmanager test_pr_history test_companion_art test_wsspace test_wsclear test_wsold test_wsback
 	@swift test --package-path app
 	@python3 mascot.py - > /dev/null && echo "  character exports"
 	@python3 wtmanager.py --here --json > /dev/null && echo "  default view"
@@ -75,10 +69,6 @@ check:
 	@python3 wtmanager.py --here clean --list-unknown > /dev/null && echo "  clean"
 	@python3 wtmanager.py --here doctor > /dev/null && echo "  doctor"
 	@python3 wtmanager.py --here size > /dev/null && echo "  size"
-	@# The daemon is optional; asking after one that is not there must be an
-	@# answer (exit 1, "not running"), never a traceback.
-	@WS_SOCKET=/tmp/ws-check-$$$$.sock python3 wtmanager.py daemon status > /dev/null; \
-		test $$? -eq 1 && echo "  daemon status (none running)"
 	@echo "engine ok"
 
 install: bundle
@@ -88,7 +78,6 @@ install: bundle
 	@# a second, giving two status items at once.
 	@pkill -f '(wt-manager|work-station|work-state)\.app/Contents/MacOS/' 2>/dev/null || true
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
-	@if [ -e "$(OLD2_DAGENT)" ]; then touch "$(CARRY)"; fi
 	@$(MAKE) --no-print-directory retire-old
 	@cp -R $(APP) $(DEST)
 	@# Replacing a bundle in place does not invalidate the LaunchServices icon
@@ -116,9 +105,6 @@ install: bundle
 		> /dev/null 2>/tmp/work-state-install-check.err \
 		&& echo "ok" \
 		|| { echo "FAILED"; tail -5 /tmp/work-state-install-check.err; exit 1; }
-	@if [ -e "$(CARRY)" ]; then rm "$(CARRY)"; \
-		echo "==> the work-station daemon was on; turning the work-state daemon on in its place"; \
-		$(MAKE) --no-print-directory daemon-on; fi
 	@echo "==> running. Wity is on screen; the CLI is \`ws\` (\`wt-manager\` still works)."
 
 # Linked from inside the bundle when installed, from the checkout otherwise, so
@@ -172,7 +158,6 @@ uninstall:
 	@pkill -f '(wt-manager|work-station|work-state)\.app/Contents/MacOS/' 2>/dev/null || true
 	@launchctl unload $(AGENT) 2>/dev/null || true
 	@if [ -e "$(AGENT)" ]; then rm "$(AGENT)"; fi
-	@$(MAKE) --no-print-directory daemon-off >/dev/null
 	@if [ -e "$(DEST)" ]; then rm -r "$(DEST)"; fi
 	@if [ -L "$(BINDIR)/ws" ]; then rm "$(BINDIR)/ws"; fi
 	@if [ -L "$(BINDIR)/wt-manager" ]; then rm "$(BINDIR)/wt-manager"; fi
@@ -202,46 +187,5 @@ retire-old:
 	@launchctl unload $(OLD2_DAGENT) 2>/dev/null || true
 	@if [ -e "$(OLD2_DAGENT)" ]; then rm "$(OLD2_DAGENT)"; echo "==> removed the old work-station daemon"; fi
 	@if [ -e "$(OLD2_DEST)" ]; then rm -r "$(OLD2_DEST)"; echo "==> removed the old work-station.app"; fi
-
-# The daemon: optional, and off unless asked for. It runs the engine inside
-# the installed bundle (or this checkout when nothing is installed), keeps the
-# task store, and pushes changes to the app over a Unix socket. KeepAlive is
-# true, unlike the app's login item: a service that a crash quietly ends is a
-# window that silently stops updating. With it off, the app and the CLI run
-# the engine themselves, as they always have.
-DAEMON_ENGINE ?= $(if $(wildcard $(DEST)/Contents/Resources/engine/wsdaemon.py),$(DEST)/Contents/Resources/engine/wtmanager.py,$(CURDIR)/wtmanager.py)
-daemon-on:
-	@echo "==> registering the work-state daemon ($(DAEMON_ENGINE))"
-	@mkdir -p $(HOME)/Library/LaunchAgents
-	@/usr/libexec/PlistBuddy -c "Clear dict" \
-		-c "Add :Label string $(DAEMON)" \
-		-c "Add :ProgramArguments array" \
-		-c "Add :ProgramArguments:0 string /usr/bin/env" \
-		-c "Add :ProgramArguments:1 string python3" \
-		-c "Add :ProgramArguments:2 string $(DAEMON_ENGINE)" \
-		-c "Add :ProgramArguments:3 string daemon" \
-		-c "Add :ProgramArguments:4 string run" \
-		-c "Add :EnvironmentVariables dict" \
-		-c "Add :EnvironmentVariables:PATH string /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-		$(DAGENT) >/dev/null
-	@# Two calls, not one: PlistBuddy on macOS 27 aborts (SIGABRT) when given
-	@# 15 or more -c commands in a single run, after writing the file.
-	@/usr/libexec/PlistBuddy \
-		-c "Add :RunAtLoad bool true" \
-		-c "Add :KeepAlive bool true" \
-		-c "Add :ThrottleInterval integer 10" \
-		-c "Add :ProcessType string Background" \
-		-c "Add :StandardOutPath string $(DLOG)" \
-		-c "Add :StandardErrorPath string $(DLOG)" \
-		$(DAGENT) >/dev/null
 	@launchctl unload $(DAGENT) 2>/dev/null || true
-	@launchctl load $(DAGENT)
-	@sleep 1; python3 $(DAEMON_ENGINE) daemon status || echo "    not answering yet; see $(DLOG)"
-
-daemon-off:
-	@launchctl unload $(DAGENT) 2>/dev/null || true
-	@if [ -e "$(DAGENT)" ]; then rm "$(DAGENT)"; fi
-	@echo "==> daemon off. the app and \`ws\` run the engine themselves."
-
-daemon-status:
-	@python3 wtmanager.py daemon status
+	@if [ -e "$(DAGENT)" ]; then rm "$(DAGENT)"; echo "==> removed the old background service"; fi

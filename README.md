@@ -4,23 +4,26 @@
 
 *Formerly wt-manager. The CLI is `ws`; `wt-manager` still works as an alias, and settings, caches and kept files stay where they were.*
 
-**Too many worktrees. Too much disk. One clear next step.**
+**What is filling this Mac, and what can I clear without losing work?**
 
-A native macOS menu-bar companion for developers working across Git branches, projects, and coding agents.
+A native macOS menu-bar app for developers whose disk fills up with worktrees, simulators, caches and agent leftovers.
 
 [Install](#install) · [How it works](#your-first-five-minutes) · [Safety](#cleanup-with-a-review-first) · [CLI](#the-same-tool-in-your-terminal)
 
-![work-state overview with example projects](docs/images/overview.png)
+![The Space page, with example sizes: free space, caches you can clear now, and what is worth a look](docs/images/overview.png)
 
 </div>
 
 A Git worktree is another checkout of a repository, with its own files and branch. It makes parallel work easy. It also makes it easy to forget a finished branch, leave a dependency folder behind, or lose track of work that exists only on your laptop.
 
-work-state answers three questions:
+Worktrees are only part of it. Docker, simulators, emulators, package stores and old agent sessions fill a disk just as fast, and no single tool adds them up.
 
-- **What needs me?** See active work, review requests, failing checks, forgotten branches, and finished checkouts.
-- **Where did my space go?** Measure checkout sizes, find rebuildable output, and watch disk usage change between full scans.
-- **What can I safely clean?** Review the exact paths first. Keep work at risk in place. Preserve protected files before removing eligible worktrees.
+work-state answers four questions:
+
+- **Where did my space go?** Measure the whole Mac in about a minute, see the biggest users, and see what grew since last time.
+- **Why is this Mac slow?** See what holds its memory, and switch off simulators you forgot.
+- **What can I safely clear?** Review the exact paths first. Work that exists only on this Mac stays. Protected files are kept before a folder goes.
+- **How much will I really get back?** Folders share files, so their sizes overstate it. Cleanup says the least that comes back, not what the folder weighs.
 
 No hosted account. No subscription. A Python standard-library engine, a native SwiftUI app, and a pixel companion that lives in your menu bar.
 
@@ -61,20 +64,33 @@ The app and CLI share the engine inside the installed bundle, so they use the sa
 ## Your first five minutes
 
 1. **Choose watched folders.** Select a parent such as `~/dev`. work-state searches up to three directory levels deep for repositories.
-2. **Read the Folders page.** Every worktree folder, its size, and one verdict: safe to delete, in progress, unsaved work, or kept. The header says how much you could free. The first full scan can take a few minutes; counts appear first and disk measurement runs behind them.
-3. **Pick a cleanup.** **Clean caches** removes rebuildable output in every checkout, main ones included. **Delete N safe** removes every folder that loses nothing. Each row has its own **clean** link and delete button.
-4. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
-5. **Confirm deliberately.** Only confirmed completions earn reclaimed-space credit. Results remain available after the modal closes.
+2. **Press Measure this Mac.** The **Space** page shows free space, what you can clear now, what is worth a look, what grew and the biggest users. Tick some caches and press **Review**; nothing goes before you confirm.
+3. **Read the Clean up page.** Every worktree folder, its size, and one verdict: safe to delete, in progress, unsaved work, or kept. The header says how much you could free. The first full scan can take a few minutes; counts appear first and disk measurement runs behind them.
+4. **Pick a cleanup.** **Clean caches** removes rebuildable output in every checkout, main ones included. **Delete N safe** removes every folder that loses nothing. Each row has its own **clean** link and delete button.
+5. **Review cleanup.** Read the exact paths and preservation details. Nothing is deleted during the preview.
+6. **Confirm deliberately.** Only confirmed completions earn reclaimed-space credit. Results remain available after the modal closes.
 
 The sidebar holds the filters: **Show** narrows the list to one verdict, and **Made by** to the tool that created the folder (Claude Code, Codex, or by hand). A folder a coding agent has locked reads **Agent running** and is left alone until the session ends. **Kept files** lists what was set aside before deletions, with restore, reveal and an optional expiry. **Locations** lists every place your worktree folders live, biggest first, with its size, verdicts and caches; open one to see only its folders. Empty locations left behind count as safe to delete. Search by folder, branch or repo name, click a row to open its details (the commits that exist only here, its base and pull request), and hand work off to Terminal or Finder. **Mascots** shows the whole cast, large and animated, with the coat, your own picture and the desktop companion's settings; clicking the character in the header opens it too.
 
 Folders answers what can go. It replaced the old status lists (All worktrees, Needs you, In flight, With others, Forgotten, Finished), which sorted the same worktrees by branch history and left "is it safe to delete?" to you.
 
-## The window: tasks, focus, inspector
+## What fills this Mac
 
-The window opens on the **Inbox**. On the left, your tasks, grouped In progress, Reviewing and Done, each with its state (`?` waiting on you, `●` working, `◐` your review, `✓` finished); under them Running, Clean up and Kept files. Click a task for its focus: Agent (reply, stop), Diff (commits and files against base, one file's patch), Checks (your failures apart from repo-wide ones, Create PR and Merge), Servers, Timeline and Terminal, which opens the task's tmux session in your own terminal app and shows the server log read-only. The Inspector on the right lists the branch, base, PR, port, env files, disk and the engine's verdict in its own words. Drag the dividers to resize; the widths are kept.
+**Space** is the first page. It measures the whole startup disk, not only your repositories: Docker, simulators, emulators, app data, caches, old agent sessions, temporary folders and swap.
 
-Press **⌘K** for tasks, actions and repos: "stop 3001", "review 812", "clean safe", "land checkout", "new task Fix the footer". Anything that pushes, opens a PR, merges, cleans up, stops or starts asks first in a sheet. Live updates come from the daemon; without it the window refreshes on its own and says "daemon off".
+- **You can clear now** lists caches that come back by themselves: package downloads, build caches, browser caches, leftover app updates. The ones you would not notice are ticked. **Review** shows the exact folders, or the tool's own command such as `docker builder prune`. These are deleted, not moved to the Trash.
+- **Anything in use waits.** A browser that is open, a build or an install that is running keeps its cache. This is checked again just before clearing.
+- **Worth a look** points at things only you can decide on, such as old agent work, leftover temporary folders and installers. work-state never deletes these.
+- **Since last time** lists what grew or shrank by 500 MB or more.
+- **It stops after about a minute.** On a busy Mac, folders it did not reach show their last known size, and the page says so.
+- **Sizes marked `*`** may count files shared with other folders more than once.
+- **macOS may ask for permission** to some folders. Ones you refuse are left out.
+
+## Speaking up, and measuring by itself
+
+At most once a day, work-state says when the disk is nearly full, when space went quickly, when caches piled up or when memory is short, and what would help. The message is in the window and the menu-bar menu, and in Notification Center if you turn that on.
+
+Once you have measured, it measures again once a day: slowly, in the background, and only on power. After an update it waits until you measure yourself, because macOS may ask for folder permissions again. Both have a switch in **Settings → This Mac**.
 
 ## Cleanup with a review first
 
@@ -89,6 +105,8 @@ work-state has two different actions:
 **Folders** shows every worktree as what it is on disk: a folder, grouped by where it lives, with one verdict each. A folder is *safe to delete* when deleting it loses nothing: its PR merged, or its branch is on GitHub. It is *in progress* when it has an open PR or was worked on this week, and has *unsaved work* when commits or edits exist only on this Mac. **Clear everything safe** is the start-of-sprint cleanup people do by hand in Finder, with the check in front of it. `git worktree remove` keeps the branch, so an unmerged branch on GitHub survives its folder. Tick several folders to delete them together. A folder with unsaved work can still go when you are done with it ("delete anyway"): its edits are saved as a patch, its commits stay on their branch or are bundled when they are on none, and the preview names anything that is deleted outright. From the terminal: `ws reap --folders`, plus `--discard-work` to delete anyway.
 
 Removal checks local changes, unpushed work, base resolution, locks, submodules, and unknown-file size. Primary/base checkouts are kept. Protected ignored files, such as environment files, are copied to `~/.local/share/wt-manager/kept/` and verified byte for byte before removal. Recognized output containing protected descendants preserves those descendants without archiving the whole build folder. Truly unclassified data over the backup limit (100 MB) blocks removal.
+
+**At least this much comes back.** macOS can store one copy of a file for several folders, and pnpm links packages instead of copying them. Deleting one of those folders frees less than its size. The review therefore shows two numbers: the folder's size, and the least that comes back, counting only what no other folder shares. The real figure can be higher, never lower, unless a Time Machine snapshot on this Mac still holds the files; that space returns when macOS drops the snapshot.
 
 The preview and confirmation are bound to the same reviewed set. If that set changes, the operation asks for another review. Execution can still refuse if permissions, files, or Git state change. A Git warning about skipped directories, or a failed status command, blocks cleanup/removal for that checkout and is shown in the preview; overrides do not bypass an incomplete inventory. Partial results list only confirmed completions and show what failed.
 
@@ -180,19 +198,6 @@ Stop is deliberate about what it touches:
 
 The page checks every few seconds while it is on screen and not otherwise, on its own channel, so it never waits behind a scan or a disk measurement.
 
-## Design compare
-
-**Design compare** puts a design image beside the page your dev server is really serving. Pick a running server and a path, pick a width (390, 600, 900 or 1440), and **Capture**: the page is loaded from `localhost` in a hidden web view at that width and photographed top to bottom. Drop, paste or choose the design image. Then look at the two **side by side**, drag a **slider** across them, lay the design over the page as an **overlay** with adjustable opacity, or see the **difference** (black where they agree).
-
-Both images are scaled to the same width before they are compared; when their proportions differ, the page says by how much instead of stretching either one. Each pair is kept per worktree, path and width, so coming back to a page shows its last design and capture.
-
-- Capture needs no Screen Recording permission: it is the app's own web view, not a picture of your screen.
-- A page behind a login is captured as whoever is signed in. **Sign in…** opens the same page in a window so you can do that yourself; the capture never fills in a form.
-- Only local images are used as designs. There is no design-tool integration and no network call.
-- A capture is at most 12,000pt tall, and a page shorter than 900pt is captured at 900pt, the height of the view it was loaded in.
-
-**Simulator or device** compares a design with a phone screen instead: pick a booted iOS simulator or a connected Android device, name the screen it is showing (`checkout`, `settings`) so each screen keeps its own design, and Capture. The screen comes from `xcrun simctl io … screenshot` or `adb exec-out screencap`, so this needs no Screen Recording permission either. An Android device has to be authorised for debugging; one that is `unauthorized` or `offline` is not listed.
-
 ## The same tool in your terminal
 
 For a source installation, the CLI is linked automatically. For a downloaded app, optionally link its embedded engine:
@@ -205,7 +210,12 @@ ln -sf /Applications/work-state.app/Contents/Resources/engine/wtmanager.py "$HOM
 Add `~/.local/bin` to your `PATH`, then:
 
 ```sh
-ws                            # work across watched repositories
+ws space                      # what fills this Mac, and what grew (about a minute)
+ws space --last               # the last report again, without measuring
+ws clear                      # caches, and old projects' packages and builds, that can go now (lists only)
+ws clear npm homebrew --yes   # clear the ones you name
+ws memory                     # what uses this Mac's memory
+ws                            # worktrees across watched repositories
 ws --all                      # include finished and primary checkouts
 ws --here                     # just the current repository
 ws size                       # measure checkout and rebuildable sizes
@@ -232,97 +242,25 @@ ws stop --pid 4101 --started "Fri Nov 20 09:14:02 2026" --command node
 
 For scripts, bind confirmation to the preview hash with `--json` and `--plan HASH`. Read `ws --help`, `ws clean --help`, and `ws reap --help` for the complete options, including advanced overrides. The app uses the conservative defaults.
 
-Start a task: one command from intent to a ready checkout. It shows the plan, then makes the branch and worktree (where the repo's worktrees already live), links the main checkout's env files by name, runs the install step, leases a port nothing else holds, and with `--serve` starts the dev server on it:
-
-```sh
-ws task new "Guest checkout keeps the address"     # a title: a new feat/ branch from the base
-ws task new '#388'                                  # an issue: fix/388-…; a PR number: its head
-ws task new feat/search-fuzzy --serve               # an existing branch, server on $PORT
-ws task new acme/web#812 --dry-run                  # the plan only
-ws task ls                                          # tasks, their ports, servers and sessions
-ws task attach search-fuzzy                         # join its tmux session here (server window: add `server`)
-ws task open search-fuzzy                           # the same, in a new Terminal window
-ws task logs search-fuzzy -f                        # the dev server's output
-ws task sh search-fuzzy -- pnpm test                # a command in a new window of the session
-ws task done guest-checkout-keeps-the-address       # stop its server, free its port, end its session, show the delete review
-```
-
-Each task's shell and dev server live in a tmux session (`ws-<task>`) on a tmux server of their own, `tmux -L work-state`, never the one your own `tmux` uses. Quitting the app or restarting the daemon leaves them running; attach from any terminal or over SSH. `done` keeps a session that is still running something other than a shell prompt and says which window (`--kill-session` ends it anyway). Without tmux (`brew install tmux`) a task still starts, without a session, and `--serve` is refused rather than run unmanaged. In the app, a task's card on the Running page has **Open terminal** (in the terminal chosen in Settings; apps other than Terminal fall back to Terminal, and say so) and **Logs**.
-
-### Agents and the inbox
-
-```sh
-ws hooks install                                    # show the diff for Claude Code and Codex hooks
-ws hooks install --yes                              # write it (a backup is kept beside each file)
-ws task new "Fix flaky test" --agent claude --brief "find and fix the flaky checkout test"
-ws agent ls                                         # runs, their state and cost
-ws agent reply fix-flaky-test "yes, go ahead"       # type into the live session
-ws agent stop fix-flaky-test --yes                  # shows what it stops first without --yes
-ws inbox                                            # what needs you, most urgent first
-ws config --agent-max-running 2 --agent-cost-cap-day 20
-```
-
-The agents tell work-state what they are doing through their own hooks (Claude Code's `settings.json` hooks, Codex's `notify`); nothing reads their screens. `ws hooks install` adds its own entries and never changes yours, and `uninstall` removes only those. An agent started with `--agent … --brief` runs in the task's tmux session, so replies and stop are checked against the process that was started. Beyond `agent_max_running`, runs queue and start oldest first. Cost is read from Claude's transcript; when it cannot be priced it says "cost unknown". A cost cap marks a run or holds the queue; it never kills an agent.
-
-`ws inbox` ranks: agents waiting for you, agents that failed or hit a cap, your PRs with real failures or changes requested, reviews back or requested, finished agent work, what can be cleaned up, PRs that could not be checked, and stale servers. The app's **Inbox** page shows the same list, with a reply field for an agent that asked, and the menu-bar count is the number of items that need you.
-
-```sh
-ws task timeline checkout-v2          # what happened to a task, newest first
-ws task diff checkout-v2              # commits and files against base, read-only
-ws task diff checkout-v2 --file src/checkout.js
-```
-
-### Land: from commits to a merged PR
-
-```sh
-ws land fix-flaky-test                  # each step shown, nothing done: push, PR draft, checks, merge
-ws land fix-flaky-test --yes            # push and open the PR, then stop: its checks start now
-ws task checks fix-flaky-test           # your failures vs repo-wide ones, review, mergeability
-ws land fix-flaky-test                  # once green: shows exactly what would merge, and its commit
-ws land fix-flaky-test --yes --sha 3f2c9a1b7d4e   # merge that commit, then the cleanup review
-ws task pr fix-flaky-test [--draft] [--yes]       # or step by step
-ws task merge fix-flaky-test [--squash|--merge|--rebase] [--yes]
-```
-
-Push is the ordinary `ws push`. The PR's title is the task's (the issue's, when it came from one), and its body is drafted from what is recorded: the commits since base, the issue it closes, and the last message an agent left on the task. A PR already open for the branch is adopted, not duplicated. A check that fails on most of the repo's open PRs is shown as repo-wide and never blocks you. Merge happens only when checks are green apart from those, required reviews are in and GitHub says it can merge, and always as `gh pr merge --match-head-commit <sha>` with the commit whose checks were shown: anything pushed after that is refused by GitHub. The method is the repo's default unless you pick an allowed one. No auto-merge, no `--admin`. After the merge you get the folder's delete review, and nothing is deleted. `gh` acts as whichever account it uses for that host; if that fails for auth, the message names the account and the `gh auth switch` to run. work-state never switches it.
-
-In the app, a task's folder shows its PR line (checks, review, what blocks it) with **Create PR** and **Merge**. Each opens a sheet that shows exactly what will be sent (the drafted PR, or the PR, commit and method), and neither is the sheet's default button. After a merge the delete review opens. The daemon re-reads open task PRs on its clock and sends `pr.changed`. A task PR with a failure of its own, changes requested or a conflict is a rank-3 inbox item.
-
-`done` deletes nothing: it prints the engine's own review for that folder and the `ws reap --folders --path … --yes` that would remove it. A repo can commit a `.wt.toml` (every key optional; absent means detected from lockfiles and `package.json`):
-
-```toml
-bootstrap   = "pnpm install --frozen-lockfile"   # or a list; else .wt/bootstrap, else detected
-dev         = "pnpm dev"                          # what --serve runs, with $PORT set
-ports       = "3100-3199"                         # the range leases come from (default 3100-3199)
-env         = [".env.local", "apps/web/.env"]     # files to link; default: every env file the main checkout has
-rebuildable = ["node_modules", ".next"]           # folders that rebuild themselves
-```
-
-Optional live updates: a background service that refreshes on its own and pushes changes to the app. Nothing needs it; with it off the app and `ws` run the engine themselves.
-
-```sh
-make daemon-on                # run it under launchd (make daemon-off to remove)
-ws daemon status              # is one running
-```
-
 Configure folders and bases:
 
 ```sh
 ws config --init
 ws config --roots ~/dev --roots ~/projects
+ws config --backups https://github.com/you/backups.git
 ws config --clear-cache
 ```
+
+`--backups` names repositories where you keep copies of other projects. A commit on any branch or tag there, or an uncommitted file saved there with the same path and contents, is no longer listed as work that is only on this Mac. A file you edit afterwards is listed again.
 
 ## What is read, stored, and sent
 
 - **Git repositories:** local refs, status, worktree metadata, and directory sizes. work-state performs `git fetch` only when you turn on **Check the remote first** in Settings (or pass `reap --fetch`), and then once per repo, capped at a few seconds, before a delete review. It changes no branch's history; with **Delete its branch too** on, a branch that merged or has no commit of its own is deleted with its folder, and the review names it first.
-- **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works. `ws task pr` and `ws task merge` (and `ws land`, and the app's Create PR and Merge) are the only writes, each after you confirm, as the account `gh` itself uses for the host.
+- **Backup repositories:** only if you set them, measuring this Mac asks each one what it holds, when old projects have work to check. It keeps a copy of its history, and where the server allows it no file contents, in the cache. If the server cannot be reached, its last answer counts for a week.
+- **GitHub PRs:** optional queries through `gh`. Multiple signed-in accounts are tried per repository without changing your active CLI account. Without `gh`, local Git inventory still works. work-state never writes to GitHub.
 - **Update checks:** the public release endpoint for this project. No scanned paths, branch names, disk measurements, reward data, or PR data are included in update requests.
+- **Folder sizes:** measuring this Mac reads folder names and sizes with `du`, never file contents. The reports stay in `~/.local/state/wt-manager/`.
 - **Running processes:** the Running page reads which of your processes are listening on a TCP port, their working directories, start times and parent processes, with `lsof` and `ps`. It reads the *names* of env files (`.env`, `.env.local`, `.env.development*`) to say whether they are present, and never opens one. Nothing is signalled until you confirm a Stop.
-- **Local pages:** Design compare loads `http://localhost:<port>` pages in a web view inside the app, hidden for a capture and visible for **Sign in…**. It keeps that web view's cookies so a sign-in lasts, and loads nothing you did not point it at.
-- **Simulators and devices:** in Design compare's device mode, `xcrun simctl` and `adb` are asked which simulators are booted and which devices are connected, and for one screenshot when you press Capture.
-- **Design images and captures:** copied into Application Support (`wt-manager/compare/`) and never sent anywhere.
-- **Tasks:** `ws task new` runs `git fetch` for that one repo, creates a branch and a worktree, and runs the install command your `.wt.toml` names or your lockfile implies, in that worktree. Env files are *symlinked* from the main checkout by name; their contents are never read or copied. Tasks, their timeline, port leases and the last read of each task's PR are kept in `~/.local/share/wt-manager/ws.db`. With `gh`, an issue's or PR's title and head are looked up as for PR status.
 - **Local settings:** watched folders/base pins under `~/.config/wt-manager/`; caches under `~/.cache/wt-manager/`; preserved files under `~/.local/share/wt-manager/kept/`; native appearance, rewards, and measurements in app preferences. Custom images live in Application Support.
 
 Counts refresh about every five minutes, disk measurements about hourly. Opening the window catches up on stale counts. Cached sizes can lag changes outside the app; Refresh requests a full measurement. Duplicate/shared repository content means summed checkout estimates are not an exact measure of unique physical bytes.
@@ -331,11 +269,6 @@ Counts refresh about every five minutes, disk measurements about hourly. Opening
 
 | Shortcut | Action |
 |---|---|
-| `⌘K` | Tasks, actions and repos |
-| `⌘J` | Switch to a task |
-| `⌘.` | Stop the focused task's agent or server (asks first) |
-| `⌘↩` | Primary action of the selected Inbox item |
-| `⌘1`–`⌘6` | Agent, Diff, Checks, Servers, Timeline, Terminal |
 | `⌘R` | Refresh and measure disk |
 | `⌘F` | Find a checkout |
 | `⌘,` | Settings |
@@ -355,21 +288,9 @@ Uninstall intentionally leaves settings, caches, reward history, and preserved f
 ## Development
 
 ```sh
-python3 -m unittest -q test_wtmanager
-swift test --package-path app
-make bundle
-make snapshots
+make check      # every test, and each command once
+make bundle     # build the app
 ```
-
-`make snapshots` draws Running and Design compare from `docs/running-envelope.json` and two fixture images, never from this machine's ports or a live page. Two checks cover what that cannot, against a server you start yourself inside a worktree:
-
-```sh
-app/.build/debug/WTManager --check-stop 8765                         # read it, stop it, see it gone
-app/.build/debug/WTManager --check-capture /tmp/out http://localhost:8765/   # capture at all four widths
-app/.build/debug/WTManager --check-devices /tmp/out                          # photograph each booted simulator or device
-```
-
-The native render harness covers light/dark appearance, normal/minimum window sizes, setup, every section, safety/refusal states, progress, success, and partial failures. Documentation screenshots use fictional projects. Accessibility support includes named controls, keyboard shortcuts, persistent text results, and Reduce Motion; a complete VoiceOver certification has not been performed.
 
 See [CONTRIBUTING](CONTRIBUTING.md) for development and [RELEASING](RELEASING.md) for publishing a release. Report reproducible bugs through [Issues](https://github.com/samiesmilz/wt-manager/issues). When reporting cleanup problems, redact private paths and file contents.
 

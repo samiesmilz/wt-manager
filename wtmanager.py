@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""work-state (`ws`, formerly wt-manager) — what am I in the middle of, and what is it costing me?
+"""work-state (`ws`, formerly wt-manager) — what is filling this Mac, and what can I clear without losing work?
 
 A read-only census of every git worktree on this machine: which are alive,
 which are finished, which you forgot, and how much disk each one is holding.
@@ -443,11 +443,12 @@ def hidden_precious(root: str, entry: str) -> List[str]:
 DEFAULT_CONFIG = {
     "roots": [],            # dirs to scan for repos; empty => current repo only
     "base": {},             # repo name -> base branch override (resolution rule 1)
+    "backups": [],          # addresses of repos that hold copies of other projects' work
     "stale_days": 14,
     "min_base_votes": 5,    # rule-3 confidence floor; an ABSOLUTE count, not a share
     # Before a delete review, ask each repo's remote what it has now (capped at
     # a few seconds), so "merged" and "on GitHub" are today's answer and not
-    # the last fetch's. Off by default: the tool otherwise never fetches.
+    # the last fetch's. Off by default: otherwise it goes by your last fetch.
     "fetch_before_review": False,
     # When a folder is deleted and its branch merged or has nothing of its
     # own, delete the branch too. Off by default: a kept branch loses nothing.
@@ -557,6 +558,12 @@ def clear_cache() -> Tuple[int, int]:
                     files += 1
                 except OSError:
                     pass
+        for top, _, names in os.walk(cache_dir() / "backups"):      # copies of backup repositories
+            for n in names:
+                files += 1
+                with contextlib.suppress(OSError):
+                    size += os.lstat(os.path.join(top, n)).st_size
+        shutil.rmtree(cache_dir() / "backups", ignore_errors=True)
     except OSError:
         pass
     return files, size
@@ -585,6 +592,14 @@ def sh(args: Sequence[str], cwd: Optional[str] = None, timeout: int = 30,
         return 127, "", "not found"
     except OSError as e:
         return 126, "", str(e)
+
+
+def stay_in_background() -> None:
+    """macOS's own background setting for this process and what it starts:
+    efficiency cores, and the disk only when nothing else wants it."""
+    import ctypes
+    with contextlib.suppress(Exception):
+        ctypes.CDLL(None).setpriority(4, 0, 0x1000)     # PRIO_DARWIN_PROCESS, this one, PRIO_DARWIN_BG
 
 
 def git(args: Sequence[str], cwd: Optional[str] = None, gitdir: Optional[str] = None,
@@ -880,6 +895,21 @@ def discover_roots(max_roots: int = 4) -> List[Tuple[str, int]]:
 
 def write_roots(roots: Sequence[str]) -> Path:
     """Set `roots`, keeping whatever else is already in the file."""
+    return _write_config(roots=list(dict.fromkeys(os.path.realpath(os.path.expanduser(str(r))) for r in roots)))
+
+
+def is_backup_url(url: str) -> bool:
+    """An address on a server. A folder on this Mac is no backup of this Mac,
+    and git's other forms can run commands."""
+    return bool(re.match(r"(https|ssh)://[^/\s-]|[\w.]+@[\w.][\w.-]*:", url)) and not re.search(r"\s", url)
+
+
+def write_backups(urls: Sequence[str]) -> Path:
+    """Set `backups`, keeping whatever else is already in the file."""
+    return _write_config(backups=list(dict.fromkeys(urls)))
+
+
+def _write_config(**changes) -> Path:
     p = config_path()
     cfg = dict(DEFAULT_CONFIG)
     if p.exists():
@@ -887,8 +917,7 @@ def write_roots(roots: Sequence[str]) -> Path:
             cfg.update(json.loads(p.read_text()))
         except (OSError, ValueError):
             pass            # an unreadable config is replaced, not inherited
-    cfg["roots"] = list(dict.fromkeys(os.path.realpath(os.path.expanduser(str(r)))
-                                     for r in roots))
+    cfg.update(changes)
     p.parent.mkdir(parents=True, exist_ok=True)
     # A crash between truncating and writing the config must not erase the
     # user's watched folders. Keep the temporary file private as paths can be
@@ -2718,7 +2747,8 @@ def probe_worktree(gitdir: str, repo: str, main_wt: str, path: str,
         head_rc, head, _ = git(["rev-parse", "HEAD"], cwd=path)
         if head_rc != 0 or not head:
             head = ""
-            w.uncertain = w.uncertain or "cannot read HEAD commit"
+            unborn = git(["symbolic-ref", "-q", "HEAD"], cwd=path)[0] == 0
+            w.uncertain = w.uncertain or (NO_COMMITS if unborn else "cannot read HEAD commit")
         w.landed = bool(merged) and landed(gitdir, head, merged_oid, merge_oid)
         if base and head and ref_exists(gitdir, base):
             rc, ab, _ = git(["rev-list", "--left-right", "--count", f"{base}...{head}"],
@@ -2923,7 +2953,7 @@ def gather(cfg: dict, roots: Sequence[str], sizes: bool, detail: bool = True,
         save_size_cache()
 
     for w in wts:
-        if w.uncertain:
+        if w.uncertain and w.uncertain != NO_COMMITS:      # a new repo is not a fault
             NOTICES.append(("local", w.repo, f"{w.name}: {w.uncertain}"))
     wts.sort(key=lambda w: (ORDER.index(w.status) if w.status in ORDER else 99,
                             -w.last_commit))
@@ -3336,6 +3366,26 @@ def plan_mismatch(kind: str, args, actual: str) -> bool:
     print(f"{C.red}the plan changed since it was reviewed — nothing {did}.{C.off} "
           f"{C.dim}review it again.{C.off}")
     return True
+
+
+BACK_SECONDS = 8                # a review waits this long at most for the figure below
+
+
+def comes_back(jobs: Dict[str, Tuple[List[str], List[str]]]) -> Dict[str, int]:
+    """KB each folder gives back at the least: {folder: (what goes, what is
+    copied out first)}. Sizes elsewhere are `du`'s, which counts a file shared
+    with another folder in full though deleting one of them returns nothing."""
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import wsback
+    deadline = time.monotonic() + BACK_SECONDS
+    with futures.ThreadPoolExecutor(max_workers=4) as pool:
+        sizes = pool.map(lambda j: wsback.at_least(j[0], j[1], deadline), jobs.values())
+        return {path: n // 1024 for path, n in zip(jobs, sizes)}
+
+
+def back_words(kb: int) -> str:
+    return f"at least {human(kb)} comes back" if kb > 0 else \
+        "how much comes back is not known: its files are shared with other folders"
 
 
 KEEP_UNKNOWN_KB = 100 * 1024    # past this, unclassified files are refused, not copied
@@ -4201,6 +4251,11 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
     plan["kb"] = sum(w.size_kb for w in cands if w.size_kb > 0)
     if plan_mismatch("reap", args, plan["plan"]):
         return 3
+    back = comes_back({w.path: ([w.path], [os.path.join(w.path, e) for e in (
+        ([] if discard else list(w.precious_hits))
+        + ([] if discard_unknown or w.path in dropped else list(w.unknown_paths))
+        + (changes.get(w.path) or []))]) for w in cands})
+    plan["back_kb"] = sum(back.values())
     if not cands:
         print(f"{C.dim}nothing to reap.{C.off}")
         return 0
@@ -4247,7 +4302,8 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             verb = f"{C.yellow}discarding{C.off}" if discard_unknown else f"{C.cyan}keeping{C.off}"
             print(f"           {verb} {len(unknown)} unclassified ignored path"
                   f"{'s' if len(unknown) != 1 else ''} not recognised as build output: {shown}{C.off}")
-    print(f"\n{len(cands)} worktrees" + (f", {human(total)}" if total > 0 else ""))
+    print(f"\n{len(cands)} worktrees" + (f", {human(total)} on disk; {back_words(plan['back_kb'])}"
+                                         if total > 0 else ""))
     if plan["kept_in"] or plan["keeps_unknown"]:
         print(f"{C.dim}files git cannot give back are copied to {kept_root()} "
               f"first — --discard-precious and --discard-unknown delete them instead{C.off}")
@@ -4349,9 +4405,11 @@ def _reap(wts: List[Worktree], args, plan: dict) -> int:
             print(f"{C.red}failed{C.off}  {w.repo}/{w.name} {C.dim}{err[:90]}{C.off}")
     progress(len(cands), len(cands), "")
     save_size_cache()
-    plan.update(done=True, removed=removed, failed=failed, freed_kb=freed, completed_paths=completed)
+    plan.update(done=True, removed=removed, failed=failed, freed_kb=freed, completed_paths=completed,
+                back_kb=sum(back[path] for path in completed))
     print(f"\n{removed} removed" + (f", {failed} failed" if failed else "")
-          + (f", {human(freed)} returned" if removed and total > 0 else ""))
+          + (f", {human(freed)} off the disk count; {back_words(plan['back_kb'])}"
+             if removed and total > 0 else ""))
     return 1 if failed else 0
 
 
@@ -4582,6 +4640,9 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
     if not targets:
         print(f"{C.dim}nothing reclaimable under that filter.{C.off}")
         return 0
+    back = comes_back({w.path: ([os.path.join(w.path, rel) for rel in w.reclaim_paths], [])
+                       for w in targets})
+    plan["back_kb"] = sum(back.values())
 
     total = plan["kb"]
     for w in targets:
@@ -4594,7 +4655,8 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
             print(f"           {C.yellow}keeping{C.off} {C.dim}"
                   f"{', '.join(w.precious_hits[:5])}{C.off}")
 
-    print(f"\n{C.green}{human(total)}{C.off} reclaimable from {len(targets)} worktrees")
+    print(f"\n{C.green}{human(total)}{C.off} reclaimable from {len(targets)} worktrees; "
+          f"{back_words(plan['back_kb'])}")
     protected = sorted({p for w in targets for p in w.precious_hits})
     if protected:
         print(f"{C.dim}never touched: {', '.join(protected[:6])}"
@@ -4648,8 +4710,9 @@ def _clean(wts: List[Worktree], args, plan: dict) -> int:
             print(f"{C.green}cleaned{C.off} {w.repo}/{w.name}")
     progress(len(targets), len(targets), "")
     save_size_cache()
-    plan.update(done=True, freed_kb=freed, failed=failed, completed_paths=completed)
-    print(f"\n{C.bold}{human(freed)}{C.off} returned"
+    plan.update(done=True, freed_kb=freed, failed=failed, completed_paths=completed,
+                back_kb=sum(back[path] for path in completed))
+    print(f"\n{C.bold}{human(freed)}{C.off} deleted; {back_words(plan['back_kb'])}"
           + (f", {failed} failures" if failed else ""))
     return 1 if failed else 0
 
@@ -5219,33 +5282,6 @@ def running(cfg: dict, here: bool = False) -> dict:
                 "env": env_presence(wt["path"], main), "servers": []}
             g["behind"], g["base"] = behind_base(wt, repo, cfg)
         g["servers"].append(row)
-    # Tasks (M4): a worktree with a task says so, and one whose tmux session
-    # is alive is shown even with nothing listening -- its shell and windows
-    # are running, and "Open terminal" is how to reach them.
-    try:
-        import wstask
-        wstask.bind(sys.modules[__name__])
-        tasks = wstask.running_tasks()
-    except Exception:
-        tasks = {}
-    by_real = {os.path.realpath(p): p for p in groups}
-    for real, task in tasks.items():
-        if real in by_real:
-            groups[by_real[real]]["task"] = task
-            continue
-        if not task.get("session_alive"):
-            continue
-        wt = worktree_of(real)
-        if not wt or (known is not None and wt["gitdir"].lower() not in known):
-            continue
-        main = main_of(wt)
-        repo = os.path.basename(os.path.dirname(wt["gitdir"])) \
-            if os.path.basename(wt["gitdir"]) == ".git" else os.path.basename(wt["gitdir"])
-        g = groups[wt["path"]] = {
-            "path": wt["path"], "name": os.path.basename(wt["path"]), "repo": repo,
-            "branch": wt["branch"], "primary": wt["primary"],
-            "env": env_presence(wt["path"], main), "servers": [], "task": task}
-        g["behind"], g["base"] = behind_base(wt, repo, cfg)
     for g in groups.values():
         g["servers"].sort(key=lambda r: r["ports"][0])
     other.sort(key=lambda r: r["ports"][0])
@@ -5266,10 +5302,6 @@ def cmd_ports(args, cfg: dict) -> int:
         return 0
     for g in report["worktrees"]:
         print(f"{C.bold}{g['repo']}/{g['name']}{C.off} {C.dim}{g['branch'] or 'detached'}{C.off}")
-        t = g.get("task")
-        if t:
-            ses = ("session " + t["session"]) if t.get("session_alive") else "no session"
-            print(f"  {C.dim}task {t['id']} · {ses} · ws task attach {t['id']}{C.off}")
         for s in g["servers"]:
             ports = " ".join(f":{p}" for p in s["ports"])
             print(f"  {ports:<12} {s['command']:<16} {C.dim}{s['folder'] or '.'}  pid {s['pid']}{C.off}")
@@ -5430,6 +5462,9 @@ def cmd_doctor(wts: List[Worktree]) -> int:
                   f"account first.{C.off}")
     print_notices()
     return 0
+
+
+NO_COMMITS = "it has no commits yet"
 
 
 def notice_lines() -> List[str]:
@@ -5743,72 +5778,19 @@ def cmd_agent(wts: List[Worktree], args) -> int:
              "locked": w.locked, "origin": w.origin, "in_use": w.in_use,
              "created": w.created, "head_moved": w.head_moved,
              "size_kb": w.size_kb, "reclaim_kb": w.reclaim_kb,
-             # Why this repo's PR data is incomplete, if it is: the inbox's
-             # "couldn't check" row. Empty when it was read in full.
+             # Why this repo's PR data is incomplete, if it is.
+             # Empty when it was read in full.
              "pr_unknown": w.pr_unknown,
              "pr": (asdict(w.pr) if w.pr else None),
              "pr_activity": (asdict(w.pr_activity) if w.pr_activity else None)}
             for w in wts],
     }
     print(json.dumps(envelope))
-    # The last whole answer, for `ws inbox --quick` (and the app without the
-    # daemon) to rank PRs and cleanup without running all of this again.
-    if not partial:
-        try:
-            _atomic_write(cache_dir() / "last-envelope.json", json.dumps(envelope))
-        except OSError:
-            pass
     return 0
-
-
-def write_config_keys(values: Dict[str, Any]) -> Path:
-    """Set or (with None) remove keys, keeping the rest of the file."""
-    p = config_path()
-    cfg: Dict[str, Any] = {}
-    if p.exists():
-        try:
-            cfg = json.loads(p.read_text())
-        except (OSError, ValueError):
-            cfg = {}
-    for k, v in values.items():
-        if v is None:
-            cfg.pop(k, None)
-        else:
-            cfg[k] = v
-    _atomic_write(p, json.dumps(cfg, indent=2) + "\n")
-    return p
-
-
-def _usd_arg(v: str, flag: str) -> Optional[float]:
-    if v.strip().lower() in ("off", "none", "0", ""):
-        return None
-    try:
-        f = float(v.lstrip("$"))
-    except ValueError:
-        die(f"{flag} takes dollars (like 5 or 2.50) or off")
-    if f <= 0:
-        die(f"{flag} must be more than 0, or off")
-    return f
 
 
 def cmd_config(args) -> int:
     p = config_path()
-    caps = {}
-    if getattr(args, "agent_max_running", None) is not None:
-        if args.agent_max_running < 1:
-            die("--agent-max-running must be 1 or more")
-        caps["agent_max_running"] = args.agent_max_running
-    if getattr(args, "agent_cost_cap_session", None) is not None:
-        caps["agent_cost_cap_session"] = _usd_arg(args.agent_cost_cap_session,
-                                                  "--agent-cost-cap-session")
-    if getattr(args, "agent_cost_cap_day", None) is not None:
-        caps["agent_cost_cap_day"] = _usd_arg(args.agent_cost_cap_day, "--agent-cost-cap-day")
-    if caps:
-        written = write_config_keys(caps)
-        for k, v in caps.items():
-            print(f"{k} = {'off' if v is None else v}")
-        print(f"{C.dim}in {written}{C.off}")
-        return 0
     if getattr(args, "clear_roots", False):
         written = write_roots([])
         print(f"roots cleared in {written}")
@@ -5818,6 +5800,17 @@ def cmd_config(args) -> int:
         print(f"removed {files} cache file{'s' if files != 1 else ''} "
               f"({human(size // 1024)}) from {cache_dir()}")
         print(f"{C.dim}config at {p} was not touched.{C.off}")
+        return 0
+    if getattr(args, "clear_backups", False):
+        print(f"backup repositories cleared in {write_backups([])}")
+        return 0
+    if getattr(args, "backups", None):
+        for url in args.backups:
+            if not is_backup_url(url):
+                die(f"{url} is not a repository on a server (https://, ssh:// or git@host:)")
+        print(f"backup repositories set in {write_backups(args.backups)}")
+        for url in args.backups:
+            print(f"  {url}")
         return 0
     if getattr(args, "roots", None):
         written = write_roots(args.roots)
@@ -5857,7 +5850,8 @@ HIDDEN_BY_DEFAULT = (MERGED, EMPTY, TRUNK)
 
 EPILOG = """\
 examples
-  ws                     what is in flight, here or everywhere
+  ws space               what fills this Mac, and what grew since last time
+  ws                     every worktree and where it stands
   ws --all               include finished, empty and trunk
   ws size                disk held per worktree, and what is reclaimable
   ws clean --stale       free build output from forgotten work (dry run)
@@ -5867,8 +5861,9 @@ examples
   ws doctor              show how each repo's base branch was resolved
   ws config --init       scan every repo under a set of roots
 
-ws never fetches, never writes to a repo except through `git worktree remove`,
-and never deletes an ignored file it does not recognise as reproducible.
+ws fetches only if you turned that on, never writes to a repo except through
+`git worktree remove`, and never deletes an ignored file it does not recognise
+as reproducible.
 """
 
 
@@ -5907,7 +5902,7 @@ def add_global_flags(p: argparse.ArgumentParser, after_verb: bool = False) -> No
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="ws", description="what am I in the middle of, and what is it costing me?",
+        prog="ws", description="what is filling this Mac, and what can I clear without losing work?",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"ws (work-state) {VERSION}")
     add_global_flags(p)
@@ -5997,6 +5992,18 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[after],
                    help="explain base-branch resolution per repo")
 
+    sp = sub.add_parser("space", parents=[after],
+                        help="what fills this whole Mac, what grew, and what is usually safe to clear")
+    sp.add_argument("--seconds", type=int, metavar="N", help="stop measuring after N seconds (default 60)")
+    sp.add_argument("--last", action="store_true", help="show the last report again without measuring")
+    sp.add_argument("--gentle", action="store_true", help="measure slowly, out of the way of other work")
+    cr = sub.add_parser("clear", parents=[after],
+                        help="clear caches that come back by themselves (lists them first; --yes clears those you name)")
+    cr.add_argument("names", nargs="*", metavar="NAME", help="from the list `ws clear` prints")
+    cr.add_argument("--yes", action="store_true", help="really clear them")
+    cr.add_argument("--plan", action="append", default=[], metavar="HASH", help="only if it is still what was reviewed")
+    me = sub.add_parser("memory", parents=[after], help="what is using this Mac's memory")
+    me.add_argument("--shutdown", metavar="UDID", help="switch off one running iPhone simulator; its apps stay")
     sub.add_parser("disk", parents=[after],
                    help="developer disk outside worktrees: simulators, Xcode, build and app caches")
     sub.add_parser("ports", parents=[after],
@@ -6022,150 +6029,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --no-size: measure only these worktrees (repeatable). "
                          "lets a client that holds the other sizes see a new "
                          "worktree's size now instead of at the next full measure")
-    # `ws agent` alone is the envelope (what the app and the daemon run);
-    # `ws agent <verb>` drives coding agents (M5, `wsagent.py`).
-    asub = ag.add_subparsers(dest="agent_cmd", parser_class=argparse.ArgumentParser)
-    a_st = asub.add_parser("start", parents=[after],
-                           help="start Claude Code or Codex in a task's tmux session with a brief")
-    a_st.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    a_st.add_argument("--agent", dest="tool", choices=["claude", "codex"], required=True)
-    a_st.add_argument("--brief", required=True, help="the agent's first message")
-    asub.add_parser("ls", parents=[after], help="agent runs, their state and cost (--all: ended too)")
-    a_rp = asub.add_parser("reply", parents=[after], help="type a reply into a waiting agent")
-    a_rp.add_argument("run", metavar="TASK|RUN")
-    a_rp.add_argument("text", nargs="+", help="what to send (Enter is pressed after it)")
-    a_rp.add_argument("--force", action="store_true", help="send even past a reached cost cap")
-    a_sp = asub.add_parser("stop", parents=[after],
-                           help="stop an agent work-state started (shows what first; --yes does it)")
-    a_sp.add_argument("run", metavar="TASK|RUN")
-    a_sp.add_argument("--yes", action="store_true", help="actually stop it")
-    a_sp.add_argument("--if-queued", action="store_true",
-                      help="only if it is still queued: refuse once it has started")
-    a_dr = asub.add_parser("drain", parents=[after], help="start queued runs that have a free slot")
-    a_dr.add_argument("--quiet", action="store_true")
-
-    hk = sub.add_parser("hook", help="what agent hooks run: ws hook claude|codex [event] (always exits 0)")
-    hk.add_argument("hook_args", nargs=argparse.REMAINDER)
-    hs = sub.add_parser("hooks", parents=[after],
-                        help="add work-state's hooks to Claude Code and Codex configs (diff first)")
-    hs.add_argument("hooks_cmd", nargs="?", choices=["install", "status", "uninstall"],
-                    default="status")
-    hs.add_argument("--yes", action="store_true", help="write the change (default: show the diff)")
-    hs.add_argument("--only", choices=["claude", "codex"], help="one tool only")
-    hs.add_argument("--claude-settings", metavar="PATH",
-                    help="default $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json")
-    hs.add_argument("--codex-config", metavar="PATH",
-                    help="default $CODEX_HOME/config.toml, else ~/.codex/config.toml")
-    ib = sub.add_parser("inbox", parents=[after], help="what needs you, ranked")
-    ib.add_argument("inbox_cmd", nargs="?", choices=["dismiss"], help="dismiss KEY: hide one item")
-    ib.add_argument("key", nargs="?", help="the item's key (from --json)")
-    ib.add_argument("--quick", action="store_true",
-                    help="agents and tasks only, without running the engine (no PRs or cleanup)")
-
-    tk = sub.add_parser("task", parents=[after],
-                        help="start a task: branch, worktree, env, install, port, server")
-    tsub = tk.add_subparsers(dest="task_cmd", parser_class=argparse.ArgumentParser)
-    tn = tsub.add_parser("new", parents=[after],
-                         help="from an issue, a PR, a branch or a title to a ready checkout")
-    tn.add_argument("intent", metavar="ISSUE|PR|BRANCH|TITLE",
-                    help='"#388", "acme/web#388", a PR or issue URL, a branch name, '
-                         'or a title in quotes')
-    tn.add_argument("--serve", action="store_true",
-                    help="start the dev command (.wt.toml `dev`) on the leased $PORT")
-    tn.add_argument("--no-install", action="store_true", help="skip the install step")
-    tn.add_argument("--dry-run", action="store_true", help="show the plan and stop")
-    tn.add_argument("--kind", choices=["feature", "review", "fix", "spike"],
-                    help="what sort of work (default: from the source)")
-    tn.add_argument("--agent", choices=["claude", "codex"],
-                    help="with --brief, start this agent in the task's session")
-    tn.add_argument("--brief", help="the agent's first message (needs --agent)")
-    tsub.add_parser("ls", parents=[after], help="tasks in the store (--all includes done ones)")
-    td = tsub.add_parser("done", parents=[after],
-                         help="stop its server, release its port, show the delete review")
-    td.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    td.add_argument("--kill-session", action="store_true",
-                    help="end its tmux session even if a window is still running something")
-    ta = tsub.add_parser("attach", parents=[after], help="join the task's tmux session here")
-    ta.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    ta.add_argument("window", nargs="?", help="a window to land on (shell, server, ...)")
-    ta.add_argument("--print", action="store_true", help="print the tmux command instead")
-    to = tsub.add_parser("open", parents=[after],
-                         help="the task's session in a new window of your terminal app")
-    to.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    to.add_argument("window", nargs="?", help="a window to land on")
-    to.add_argument("--terminal", metavar="BUNDLE_ID",
-                    help="the terminal app the window is wanted in (default $WS_TERMINAL, "
-                         "else Terminal); only Terminal can be told what to run, others fall "
-                         "back to it and say so")
-    to.add_argument("--print", action="store_true", help="print what would run instead")
-    tl = tsub.add_parser("logs", parents=[after], help="the task's server output")
-    tl.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    tl.add_argument("-f", "--follow", action="store_true", help="keep reading as it grows")
-    tl.add_argument("-n", "--lines", type=int, default=100, metavar="N",
-                    help="how many lines from the end (default 100)")
-    tsh = tsub.add_parser("sh", parents=[after],
-                          help="run a command in a new window of the task's session")
-    tsh.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    tsh.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND",
-                     help="what to run, after --")
-
-    ttl = tsub.add_parser("timeline", parents=[after],
-                          help="what happened to the task, newest first (read-only)")
-    ttl.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    ttl.add_argument("-n", "--lines", type=int, default=100, metavar="N",
-                     help="how many events (default 100)")
-    tdf = tsub.add_parser("diff", parents=[after],
-                          help="the task's commits and changed files against its base (read-only)")
-    tdf.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    tdf.add_argument("--file", metavar="PATH", help="that one file's patch")
-
-    def merge_flags(sp: argparse.ArgumentParser) -> None:
-        g = sp.add_mutually_exclusive_group()
-        for m in ("merge", "squash", "rebase"):
-            g.add_argument(f"--{m}", dest="method", action="store_const", const=m,
-                           help=f"merge by {m} (default: the repo's own default method)")
-        sp.add_argument("--sha", metavar="SHA",
-                        help="merge only if the PR's head is still this commit (the one "
-                             "you were shown)")
-
-    tpr = tsub.add_parser("pr", parents=[after],
-                          help="open the task's PR (title and body drafted from the task), "
-                               "or adopt the one already open")
-    tpr.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    tpr.add_argument("--draft", action="store_true", help="open it as a draft")
-    tpr.add_argument("--yes", action="store_true", help="actually open it (default: show the draft)")
-    tck = tsub.add_parser("checks", parents=[after],
-                          help="the PR's checks (yours vs repo-wide), review and mergeability")
-    tck.add_argument("task", metavar="TASK", nargs="?", help="task id, branch or worktree path")
-    tmg = tsub.add_parser("merge", parents=[after],
-                          help="merge the task's PR when green and reviewed, at the head "
-                               "whose checks were read")
-    tmg.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    tmg.add_argument("--yes", action="store_true", help="actually merge (default: show what would)")
-    merge_flags(tmg)
-
-    ld = sub.add_parser("land", parents=[after],
-                        help="push → PR → checks → merge → cleanup offer, one step at a time")
-    ld.add_argument("task", metavar="TASK", help="task id, branch or worktree path")
-    ld.add_argument("--yes", action="store_true",
-                    help="act (default: show each step and stop before the first that acts)")
-    ld.add_argument("--draft", action="store_true", help="open the PR as a draft")
-    ld.add_argument("--wait", type=float, default=0, metavar="SECONDS",
-                    help="wait up to this long for running checks before stopping")
-    merge_flags(ld)
-
-    dm = sub.add_parser("daemon", help="the optional background service the app can subscribe to")
-    dm.add_argument("action", choices=["run", "status", "stop"],
-                    help="run: serve in the foreground (launchd runs this); "
-                         "status: is one listening; stop: ask it to exit")
-    dm.add_argument("--socket", metavar="PATH",
-                    help="socket path (default: $WS_SOCKET, else ~/.local/share/wt-manager/ws.sock)")
-    dm.add_argument("--db", metavar="PATH", help="task store (default: beside the socket's default)")
-    dm.add_argument("--interval", type=float, default=60.0, metavar="S",
-                    help="seconds between counts refreshes (default 60)")
-    dm.add_argument("--disk-interval", type=float, default=3600.0, metavar="S",
-                    help="seconds between disk measures (default 3600)")
-
     cf = sub.add_parser("config", help="show or create the config file")
     cf.add_argument("--init", action="store_true", help="write a starter config")
     cf.add_argument("--force", action="store_true", help="overwrite an existing one")
@@ -6174,14 +6037,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "everything else in the config is kept")
     cf.add_argument("--clear-roots", action="store_true",
                     help="stop watching all folders; other settings are kept")
+    cf.add_argument("--backups", metavar="URL", action="append",
+                    help="set the repositories that hold backups of other projects "
+                         "(repeatable). what is in them is not listed as only on this Mac")
+    cf.add_argument("--clear-backups", action="store_true",
+                    help="forget the backup repositories; other settings are kept")
     cf.add_argument("--clear-cache", action="store_true",
                     help="remove every cache file (PR data, sizes, history); config stays")
-    cf.add_argument("--agent-max-running", type=int, metavar="N",
-                    help="agents work-state runs at once before it queues (default 2)")
-    cf.add_argument("--agent-cost-cap-session", metavar="USD|off",
-                    help="per-run cost at which a run is marked capped (replies need --force)")
-    cf.add_argument("--agent-cost-cap-day", metavar="USD|off",
-                    help="daily cost after which queued runs wait")
     return p
 
 
@@ -6276,7 +6138,7 @@ def disk_plan(home: str, sims: Optional[dict], env: Dict[str, str]) -> List[dict
     add("Build caches", "Gradle", h(".gradle", "caches"), REBUILDS,
         "dependency and build caches for every Gradle project", "delete ~/.gradle/caches (stop Gradle daemons first)")
     add("Build caches", "pnpm store", h("Library", "pnpm", "store"), REBUILDS,
-        "content-addressed packages every pnpm project links to", "pnpm store prune")
+        "packages every pnpm project links to; prune removes only the unused ones", "pnpm store prune")
     add("Build caches", "npm cache", h(".npm"), REBUILDS, "downloaded packages", "npm cache clean --force")
     add("Build caches", "SwiftPM", h("Library", "Caches", "org.swift.swiftpm"), REBUILDS,
         "Swift package checkouts and manifests", "")
@@ -6374,152 +6236,26 @@ def cmd_disk(args) -> int:
     return 0
 
 
-def cmd_daemon(args) -> int:
-    """`ws daemon run|status|stop`.
-
-    Optional by design: every other command reads git itself and never asks
-    whether a daemon is up, so stopping it changes nothing for the terminal.
-    """
-    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-    import wsdaemon
-    path = Path(args.socket).expanduser() if args.socket else wsdaemon.default_socket_path()
-    if args.action == "run":
-        try:
-            d = wsdaemon.Daemon(socket_path=path, db_path=args.db and Path(args.db).expanduser(),
-                                interval=args.interval, disk_interval=args.disk_interval,
-                                version=VERSION)
-            d.bind()
-        except (RuntimeError, OSError) as e:
-            die(f"daemon: {e}")
-        # launchd stops an agent with SIGTERM; answer it like `daemon stop`,
-        # so the socket file goes with the process instead of outliving it.
-        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=d.stop, daemon=True).start())
-        print(f"ws daemon {VERSION} listening on {path}", file=sys.stderr, flush=True)
-        try:
-            d.serve()
-        except KeyboardInterrupt:
-            pass
-        return 0
-    try:
-        if args.action == "status":
-            st = wsdaemon.request("status", path=path)
-        else:
-            st = wsdaemon.request("shutdown", path=path)
-    except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
-        if args.json:
-            print(json.dumps({"running": False, "socket": str(path)}))
-        else:
-            print(f"ws daemon: not running ({path}). Every command still works without it.")
-        return 1
-    if args.json:
-        print(json.dumps(dict(st, running=True) if args.action == "status" else st))
-    elif args.action == "status":
-        last = st.get("last_refresh") or {}
-        when = time.strftime("%H:%M:%S", time.localtime(last["at"])) if last.get("at") else "not yet"
-        print(f"ws daemon {st.get('version')} running, pid {st.get('pid')}, "
-              f"{st.get('subscribers', 0)} subscribed, last refresh {when}"
-              + ("" if last.get("ok", True) else f" (failed: {last.get('error')})"))
-    else:
-        print("ws daemon: stopping")
-    return 0
-
-
-def cmd_task(args, cfg: dict) -> int:
-    """`ws task new|ls|done`, in the sibling module `wstask.py`.
-
-    It is handed this module rather than importing it: run as a script this
-    file is `__main__`, and a second import would be a second engine.
-    """
-    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-    import wstask
-    wstask.bind(sys.modules[__name__])
-    if not getattr(args, "task_cmd", None):
-        args.task_cmd = "ls"
-    if args.cmd == "land" or args.task_cmd in ("pr", "checks", "merge"):
-        import wsland
-        wsland.bind(sys.modules[__name__], wstask)
-        if args.cmd == "land":
-            args.land_cmd = "land"
-        return wsland.run(args)
-    return wstask.run(args, cfg)
-
-
-def cmd_inbox(args, cfg: dict) -> int:
-    """`ws inbox`: from the daemon when it runs (it holds the envelope already),
-    else assembled here -- agents and tasks from the store, the rest from one
-    engine run (skipped with --quick)."""
-    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-    import wsdaemon
-    import wsagent
-    import wsinbox
-    import wstask
-    wsagent.bind(sys.modules[__name__])
-    if getattr(args, "inbox_cmd", None) == "dismiss":
-        if not args.key:
-            die("ws inbox dismiss KEY  (keys are in `ws inbox --json`)")
-        try:
-            wsdaemon.request("inbox.dismiss", {"key": args.key})
-        except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
-            store = wstask.open_store()
-            store.mark_seen("inbox:" + args.key)
-            store.close()
-        print(f"dismissed {args.key}")
-        return 0
-    inbox = None
-    try:
-        inbox = wsdaemon.request("inbox", {"refresh_agents": True}, timeout=10)
-    except (OSError, ConnectionError, ValueError, wsdaemon.RpcError):
-        inbox = None
-    if inbox is None:
-        env = None
-        cached = cache_dir() / "last-envelope.json"
-        if args.quick and cached.exists():
-            # The last whole engine answer, however old; the inbox says so.
-            try:
-                env = json.loads(cached.read_text())
-            except (OSError, ValueError):
-                env = None
-        elif not args.quick:
-            try:
-                env = wsdaemon.run_engine([sys.executable, os.path.realpath(__file__)],
-                                          ["--no-size"], timeout=180)
-            except wsdaemon.RpcError as e:
-                warn(f"engine: {e.message}; showing agents and tasks only")
-        try:
-            store = wstask.open_store()
-        except wstask.TaskError as e:
-            die(str(e))
-        try:
-            agents = wsagent.view(store, cfg=cfg)
-            tasks = store.tasks(include_done=False)
-            for t in tasks:
-                t["server"] = wstask.server_state(t)
-            inbox = wsinbox.build(env, agents, tasks, store.seen_keys("inbox:"))
-        finally:
-            store.close()
-    if args.json:
-        print(json.dumps(inbox, indent=2))
-    else:
-        print(wsinbox.render(inbox, C))
-    return 0
-
-
 def main(argv: Optional[List[str]] = None) -> int:
-    raw = sys.argv[1:] if argv is None else argv
-    # Before argparse and before anything else: a hook must exit 0 whatever
-    # it was handed, and as fast as possible (`wshook.py` is faster still).
-    if raw[:1] == ["hook"]:
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import wsagent
-        return wsagent.hook_main(raw[1:])
     args = build_parser().parse_args(argv)
     C.setup({"always": True, "never": False}.get(args.color))
     init_colors()
 
     if args.cmd == "config":
         return cmd_config(args)
-    if args.cmd == "daemon":
-        return cmd_daemon(args)
+
+    if args.cmd == "space":
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import wsspace
+        return wsspace.run(args.seconds or wsspace.DEFAULT_SECONDS, everything=args.all, as_json=args.json,
+                           last=args.last, color=args.color, progress=args.progress, gentle=args.gentle)
+    if args.cmd in ("clear", "memory"):
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        if args.cmd == "clear":
+            import wsclear
+            return wsclear.run(args.names, args.yes, args.plan, as_json=args.json, progress=args.progress)
+        import wsmemory
+        return wsmemory.shut_down(args.shutdown, args.json) if args.shutdown else wsmemory.run(args.json)
 
     global _SIZE_CACHE_TTL, _REPO_SCAN_TTL, _UNSEEN_TTL, _state_ignore_file
     if args.refresh:
@@ -6533,19 +6269,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         cfg["stale_days"] = args.stale_days
     sweep_cache()
 
-    if args.cmd in ("task", "land"):
-        return cmd_task(args, cfg)
-    if args.cmd == "agent" and getattr(args, "agent_cmd", None):
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import wsagent
-        wsagent.bind(sys.modules[__name__])
-        return wsagent.run_cli(args, cfg)
-    if args.cmd == "hooks":
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import wshooks
-        return wshooks.run_cli(args)
-    if args.cmd == "inbox":
-        return cmd_inbox(args, cfg)
     if args.cmd == "unlock":
         return cmd_unlock(args)
     if args.cmd == "prune":

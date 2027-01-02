@@ -11,7 +11,7 @@ repositories. Never exercise destructive tests on your own working projects.
 Run the Python and Swift suites listed in the README. Regenerate `mascot.json`
 with `python3 mascot.py mascot.json` after art changes.
 
-Use `make snapshots` to check both appearances and minimum widths. Use fictional
+Check UI changes in both appearances and at the smallest window size. Use fictional
 fixtures in public screenshots and bug reports; never publish private branch names,
 file contents, tokens, or repository paths. Check partial failure and changed-plan
 states as carefully as success. Keep progress and rewards tied to confirmed results.

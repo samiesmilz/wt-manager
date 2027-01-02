@@ -45,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         store.onPetMascot = { [weak self] in self?.petFloating() }
         store.onStrollNow = { [weak self] in self?.strollFloating() }
         store.onResetMascotPosition = { [weak self] in self?.resetFloating() }
+        Pulse.shared.audience = { [weak self] in
+            guard let self, let w = self.window, w.isVisible, w.occlusionState.contains(.visible) else { return .nobody }
+            return self.store.page == .mascots ? .everyTick : .everyPicture
+        }
         installKeyboardShortcuts()
         Notifier.center?.delegate = self
         store.start()
@@ -55,28 +59,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// For checking a scratch copy from a shell, where a menu-bar app's
-    /// window cannot be screenshotted or clicked: `WS_APP_PAGE=inbox` opens
+    /// window cannot be screenshotted or clicked: `WS_APP_PAGE=space` opens
     /// on that page, and `WS_APP_SNAPSHOT=/path.png` writes the window's own
     /// drawing there every two seconds (no screen-recording permission needed),
     /// `WS_APP_FOCUS=/path` opens one folder's detail. All off unless set.
     private func startTestAffordances() {
         let env = ProcessInfo.processInfo.environment
         switch env["WS_APP_PAGE"] {
-        case "inbox"?: store.page = .inbox
+        case "space"?: store.page = .space
         case "folders"?: store.page = .folders
         case "running"?: store.page = .running
         case "kept"?: store.page = .kept
         case "mascots"?: store.page = .mascots
         default: break
         }
-        // `WS_APP_FOCUS=/path/to/worktree` opens that folder's detail (the
-        // Land line and actions) on the Folders page.
+        // `WS_APP_MEASURE=1` presses "Measure this Mac" once the window is up.
+        if env["WS_APP_MEASURE"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.store.readSpace(measure: true) }
+        }
+        // `WS_APP_CLEAR=npm,yarn` opens the review for those caches, and
+        // `WS_APP_SETTINGS=1` opens Settings.
+        if let names = env["WS_APP_CLEAR"], !names.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.store.reviewClear(names.split(separator: ",").map(String.init))
+            }
+            // `WS_APP_CLEAR_YES=1` then really clears them: made-up homes only.
+            if env["WS_APP_CLEAR_YES"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self] in self?.store.commitClear() }
+            }
+        }
+        if env["WS_APP_SETTINGS"] == "1" { store.showingSettings = true }
+        // `WS_APP_FOCUS=/path/to/worktree` opens that folder's detail on
+        // the Folders page.
         if let focus = env["WS_APP_FOCUS"], !focus.isEmpty {
             store.page = .folders
             store.focusPath = focus
-            // `WS_APP_LAND=pr|merge` presses that button once it is offered;
-            // `pr-confirm|merge-confirm` also presses the sheet's confirm.
-            store.autoLand = env["WS_APP_LAND"]
             // `WS_APP_REVIEW=delete` opens that folder's delete review, and
             // `WS_APP_RETURN=1` then presses Return on the sheet: what a stray
             // keystroke would do. Nothing on the sheet should act on it.
@@ -101,7 +118,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 }
             }
         }
-        startWorkstationAffordances(env)
         guard let path = env["WS_APP_SNAPSHOT"], !path.isEmpty else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -121,49 +137,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
         }
         t.tolerance = 0.2
-    }
-
-    /// M7's: `WS_APP_TASK=<id>` focuses a task once tasks are read, on
-    /// `WS_APP_TAB` (agent|diff|checks|servers|timeline|terminal), with
-    /// `WS_APP_DIFF_FILE` opened; `WS_APP_PALETTE=<query>` opens ⌘K with that
-    /// query (`WS_APP_PALETTE_TASKS=1` for ⌘J); `WS_APP_ACTION` does what a
-    /// key would: `stop` (⌘.), `land`, `inbox` (⌘↩), `run` (↩ in the
-    /// palette), `new:<title>`. Each ends at a confirm sheet, never past it.
-    private func startWorkstationAffordances(_ env: [String: String]) {
-        let task = env["WS_APP_TASK"] ?? ""
-        let palette = env["WS_APP_PALETTE"]
-        let action = env["WS_APP_ACTION"] ?? ""
-        guard !task.isEmpty || palette != nil || !action.isEmpty else { return }
-        var done = false
-        let t = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self, self.store.tasksLoaded, !done else { return }
-                done = true
-                timer.invalidate()
-                let store: Store = self.store
-                if !task.isEmpty {
-                    store.focus(task, tab: env["WS_APP_TAB"].flatMap(FocusTab.init(rawValue:)) ?? .agent)
-                    if let f = env["WS_APP_DIFF_FILE"], !f.isEmpty { store.readPatch(task, f) }
-                }
-                if let palette {
-                    store.openPalette(tasksOnly: env["WS_APP_PALETTE_TASKS"] == "1")
-                    store.paletteQuery = palette
-                }
-                guard !action.isEmpty else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                    switch action {
-                    case "stop": store.stopFocused()
-                    case "land": if !task.isEmpty { store.askLand(task) }
-                    case "inbox": store.page = .inbox; store.primaryInboxAction()
-                    case "run": store.paletteRun()
-                    default:
-                        if action.hasPrefix("new:") { store.askNewTask(String(action.dropFirst(4))) }
-                    }
-                    NSLog("ws-test: action \(action) sent")
-                }
-            }
-        }
-        t.tolerance = 0.1
     }
 
     nonisolated func userNotificationCenter(
@@ -189,47 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 .subtracting([.function, .numericPad, .capsLock])
             guard let self, let window = self.window, window.isKeyWindow else { return event }
-            let store: Store = self.store
             let key = event.charactersIgnoringModifiers?.lowercased()
-            // ⌘K is open: its keys work while its field has focus.
-            if store.paletteOpen {
-                if mods.isEmpty {
-                    switch event.keyCode {
-                    case 125: store.paletteMove(1); return nil          // ↓
-                    case 126: store.paletteMove(-1); return nil         // ↑
-                    case 36, 76: store.paletteRun(); return nil         // ↩
-                    case 53: store.closePalette(); return nil           // esc
-                    default: return event
-                    }
-                }
-                if mods == .command, key == "k" || key == "j" { store.closePalette(); return nil }
-                return event
-            }
             // A sheet owns its keys: nothing here may act behind a confirm.
             if window.attachedSheet != nil { return event }
-            let editing = window.firstResponder is NSTextView
-            if mods.isEmpty && !editing && store.page == .inbox {
-                switch event.keyCode {
-                case 125: store.moveInboxSelection(1); return nil
-                case 126: store.moveInboxSelection(-1); return nil
-                default: break
-                }
-            }
             guard mods == .command else { return event }
-            switch key {
-            case "k": store.openPalette(); return nil
-            case "j": store.openPalette(tasksOnly: true); return nil
-            case ".": store.stopFocused(); return nil
-            case "\r":
-                // ⌘↩ answers the selected inbox item. In a text field it is
-                // the field's own (the reply box's Send).
-                guard store.page == .inbox, !editing else { return event }
-                store.primaryInboxAction(); return nil
-            case "1", "2", "3", "4", "5", "6":
-                guard store.page == .task, let n = Int(key ?? ""), n <= FocusTab.allCases.count else { return event }
-                store.select(tab: FocusTab.allCases[n - 1]); return nil
-            default: break
-            }
             switch key {
             case "q": self.store.quit(); return nil
             case "w": window.orderOut(nil); return nil
@@ -304,11 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func drawStatusItem() {
         guard let button = statusItem.button else { return }
-        // Only what needs you: the inbox's top five ranks (agents waiting,
-        // failures, broken PRs, reviews, finished work). Before the first
-        // inbox arrives, or beside an engine without one, unsaved work as before.
-        let n = store.inboxLoaded ? store.inbox.needsYou
-            : store.folderRows.filter { $0.folder?.verdict == "unsaved" }.count
+        // Only what needs you: folders with work saved nowhere else.
+        let n = store.folderRows.filter { $0.folder?.verdict == "unsaved" }.count
         let wag = Pulse.shared.wag, blinking = Pulse.shared.blinking
         let key = "\(store.face?.gauge ?? -1)/\(blinking ? "shut" : store.face?.eyes ?? "")"
             + "/\(wag)/\(store.skin)/\(store.figure)/\(store.face?.tint ?? "")/\(store.face?.mood ?? "working")/\(n)"
@@ -367,6 +300,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             menu.addItem(m)
             menu.addItem(.separator())
         }
+        if store.diskNotifications, let nudge = store.watch.current {
+            let m = item(nudge.title, #selector(followNudge), key: "")
+            menu.addItem(m)
+            menu.addItem(.separator())
+        }
         if store.mergeNudges, let nudge = store.prLifecycle.pending.first {
             let name: String = nudge.paths.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? nudge.repo
             menu.addItem(item("PR #\(nudge.number) merged · \(name) · Review", #selector(openWindow), key: ""))
@@ -402,10 +340,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         menu.addItem(.separator())
         let quitItem = item("Quit", #selector(quitApp), key: "q")
-        quitItem.isEnabled = store.plan?.stage != .committing
+        quitItem.isEnabled = !store.working
         menu.addItem(quitItem)
     }
 
+    @objc private func followNudge() { openWindow(); store.watch.current.map(store.follow) }
     @objc private func toggleFloating() { store.floatingMascot.toggle(); floating?.sync() }
     @objc private func toggleWandering() { store.mascotWanders.toggle(); floating?.sync() }
     @objc private func petFloating() { store.floatingMascot = true; floating?.pet() }
@@ -462,18 +401,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     static func limits(for screen: NSScreen?, contentNeeds: CGFloat) -> Limits {
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 850)
         let margin: CGFloat = 48
-        // Three panes (M7): tasks, focus, inspector. The window may take the
-        // whole screen's width; it was half the screen plus the rail when it
-        // held one list. Narrow enough for the chip layout: below 780 the
-        // rail folds away, below 1000 the inspector does.
+        // Narrow enough for the chip layout: below 780 the rail folds away.
         let minW: CGFloat = 660
         let maxW = max(minW, floor(vf.width - 16))
         let maxH = max(480, floor(vf.height - margin))
         let minH: CGFloat = 480
         // A ceiling is not a default: comfortably under it, so there is room
         // to drag either way.
-        let idealW = Swift.min(Swift.max(minW, 1240), maxW)
-        let idealH = Swift.min(Swift.max(minH, ceil(contentNeeds)), maxH)
+        let idealW = Swift.min(Swift.max(minW, 1040), maxW)
+        let idealH = Swift.min(Swift.max(760, ceil(contentNeeds)), maxH)
         return Limits(min: NSSize(width: minW, height: minH),
                       max: NSSize(width: maxW, height: maxH),
                       ideal: NSSize(width: idealW, height: idealH))
@@ -623,8 +559,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             // Bumped three times: v2 for a frame narrower than the layout; v3
             // for frames saved by a window that had grown itself off screen;
             // v4 for the screen-relative limits, so no earlier frame is
-            // restored unclamped; v5 for the three-pane window's width.
-            w.setFrameAutosaveName("wtmanager.window.v5")
+            // restored unclamped; v6 for two panes again.
+            w.setFrameAutosaveName("wtmanager.window.v6")
             clamp(w, contentNeeds: needs)
             window = w
         }
@@ -634,6 +570,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if ProcessInfo.processInfo.environment["WS_APP_HIDDEN"] == "1", let w = window {
             w.alphaValue = 0
             w.ignoresMouseEvents = true
+            // `WS_APP_TALL=1`: the whole page in one picture.
+            if ProcessInfo.processInfo.environment["WS_APP_TALL"] == "1" {
+                w.contentMaxSize = NSSize(width: 1040, height: 2600)
+                w.setContentSize(NSSize(width: 1040, height: 2600))
+            }
+            // A hidden window does not pick up the chosen theme by itself.
+            if store.theme == "dark" { w.appearance = NSAppearance(named: .darkAqua) }
             w.orderFront(nil)
             return
         }
