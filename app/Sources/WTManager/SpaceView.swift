@@ -27,7 +27,7 @@ struct SpaceView: View {
                        detail: error, outer: 0) { EmptyView() }
             }
             if let report = store.space {
-                if store.tab == .look { lookPage(report, wide) } else { page(report, wide, height) }
+                if store.tab == .look { lookPage(report, wide, height) } else { page(report, wide, height) }
             } else if store.spaceLoaded && !store.measuringSpace && store.spaceError == nil {
                 GridCard(title: "Not measured yet") {
                     Text("Measuring reads folder sizes across the whole Mac. It takes about a minute and changes nothing. macOS may ask for permission to some folders; any you refuse are left out and named.")
@@ -92,10 +92,13 @@ struct SpaceView: View {
     }
 
     /// What needs a person, what moved, and what has to wait. Each card is as
-    /// tall as what it holds.
-    private func lookPage(_ r: SpaceReport, _ wide: Bool) -> some View {
+    /// tall as what it holds. A narrow window stacks them, unless it is also
+    /// too short for that: side by side is tighter, but nothing is out of sight.
+    private func lookPage(_ r: SpaceReport, _ wide: Bool, _ height: CGFloat) -> some View {
         let waiting = r.clear.filter { !$0.ready }
-        return Columns(wide: !r.suggest.isEmpty, weights: wide ? [3, 2] : [1, 1]) {
+        let rows = [r.suggest.count, r.previous.map { min(max($0.changes.count, 1), 5) } ?? 0, waiting.count]
+        let stacks = Paging.stacks(rows: rows, row: 52, header: 60, gap: 16, room: height - 122)
+        return Columns(wide: !r.suggest.isEmpty && (wide || !stacks), weights: wide ? [3, 2] : [1, 1]) {
             if !r.suggest.isEmpty { look(r.suggest).fixedSize(horizontal: false, vertical: true) }
             VStack(spacing: 16) {
                 if let p = r.previous { changed(p) }

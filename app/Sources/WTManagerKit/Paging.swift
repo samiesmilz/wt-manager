@@ -34,4 +34,12 @@ public enum Paging {
     public static func cards(across: Int, height: CGFloat, gap: CGFloat, room: CGFloat) -> Int {
         max(1, Int(((room + gap) / max(height + gap, 1)).rounded(.down))) * max(across, 1)
     }
+
+    /// Whether cards with this many rows each fit one above the other. A card
+    /// with no rows is not shown, so it takes no room.
+    public static func stacks(rows: [Int], row: CGFloat, header: CGFloat, gap: CGFloat, room: CGFloat) -> Bool {
+        let shown = rows.filter { $0 > 0 }
+        let tall = shown.reduce(0) { $0 + header + CGFloat($1) * row }
+        return tall + CGFloat(max(shown.count - 1, 0)) * gap <= room
+    }
 }

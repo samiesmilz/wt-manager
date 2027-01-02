@@ -35,4 +35,12 @@ final class PagingTests: XCTestCase {
         XCTAssertEqual(Paging.cards(across: 3, height: 100, gap: 16, room: 215), 3)
         XCTAssertEqual(Paging.cards(across: 3, height: 100, gap: 16, room: 10), 3)
     }
+
+    func testCardsStackOnlyWhenAllOfThemFit() {
+        // 60 + 3 × 50, a gap of 16, 60 + 2 × 50; the empty card takes nothing.
+        func stacks(_ room: CGFloat) -> Bool { Paging.stacks(rows: [3, 0, 2], row: 50, header: 60, gap: 16, room: room) }
+        XCTAssertTrue(stacks(386))
+        XCTAssertFalse(stacks(385))
+        XCTAssertTrue(Paging.stacks(rows: [], row: 50, header: 60, gap: 16, room: 0))
+    }
 }
